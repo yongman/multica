@@ -6,13 +6,7 @@
 
 const TITLE_RE = /(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))/;
 
-/** The title in a fence's meta (the info string after the language). Double, single or no quotes. */
-export function parseFenceTitle(meta: string | null | undefined): string | null {
-  if (!meta) return null;
-  const match = TITLE_RE.exec(meta);
-  const title = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
-  return title || null;
-}
+export { parseFenceTitle } from "@multica/core/markdown/fence";
 
 function quoteTitle(title: string): string {
   if (!title.includes('"')) return `"${title}"`;
