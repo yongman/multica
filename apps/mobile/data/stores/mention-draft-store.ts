@@ -1,7 +1,7 @@
 /**
  * Cross-route draft store for the comment composer's @mention chips.
  *
- * The mention picker route (`app/(app)/[workspace]/issue/[id]/picker/mention.tsx`)
+ * The mention picker route (`app/(app)/[workspace]/mention-picker.tsx`)
  * lives in its own formSheet and cannot share callbacks with the composer
  * that opened it. Same pattern as how label / assignee pickers
  * communicate with their issue-detail screen — except those write straight

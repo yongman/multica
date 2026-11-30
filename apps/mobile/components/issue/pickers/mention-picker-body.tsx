@@ -1,10 +1,8 @@
 /**
  * Pure picker body for the comment composer's @mention chips.
  *
- * Mirrors `LabelPickerBody`: multi-select with tap-to-toggle, sheet stays
- * open across toggles, user dismisses via grabber drag-down or Back. The
- * composer's chip row reflects the store live (sheet is presented over
- * the composer; the row is partly visible behind the sheet).
+ * Each tap toggles one mention and returns to the composer. Open the
+ * picker again with `@` to choose another target.
  *
  * Sections (alphabetical within each):
  *   1. `@all` (pinned top, filtered by query)
@@ -24,6 +22,7 @@ import { FlatList, Pressable, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
+import { router } from "expo-router";
 import type {
   Agent,
   Issue,
@@ -220,7 +219,10 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
         id: row.issue.id,
         name: row.issue.identifier,
       };
-    if (chip) toggle(chip);
+    if (chip) {
+      toggle(chip);
+      router.back();
+    }
   };
 
   // FlatList returned as the route's direct child so RNSScreenContentWrapper
