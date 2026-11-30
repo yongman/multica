@@ -1,17 +1,21 @@
 // @vitest-environment node
 import type { ReactElement, ReactNode } from "react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { router } from "expo-router";
 import { MessageComposer } from "./message-composer";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 
-const hooks = vi.hoisted(() => ({ setters: [] as ReturnType<typeof vi.fn>[] }));
+const hooks = vi.hoisted(() => ({
+  setters: [] as ReturnType<typeof vi.fn>[],
+  focusEffects: [] as (() => void | (() => void))[],
+}));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useCallback: (fn: unknown) => fn,
   useEffect: () => {},
-  useRef: () => ({ current: null }),
+  useRef: (initial: unknown) => ({ current: initial }),
   useState: (initial: unknown) => {
     const n = hooks.setters.length;
     const set = vi.fn();
@@ -25,8 +29,15 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: "KeyboardStickyView" }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
-vi.mock("expo-router", () => ({ router: { push: vi.fn() } }));
-vi.mock("expo-haptics", () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: { Light: "light" } }));
+vi.mock("expo-router", () => ({
+  router: { push: vi.fn() },
+  useFocusEffect: (effect: () => void | (() => void)) => hooks.focusEffects.push(effect),
+}));
+vi.mock("expo-haptics", () => ({
+  impactAsync: async () => {},
+  selectionAsync: async () => {},
+  ImpactFeedbackStyle: { Light: "light" },
+}));
 vi.mock("expo-image-picker", () => ({}));
 vi.mock("expo-document-picker", () => ({}));
 vi.mock("@/data/api", () => ({ api: {}, MAX_FILE_SIZE: 1000 }));
@@ -41,20 +52,108 @@ vi.mock("@/data/stores/mention-draft-store", async (original) => {
   return { useMentionDraftStore: Object.assign((select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store) };
 });
 
-function findSend(node: ReactNode): ReactElement<{ onPress: () => void }> | undefined {
+function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => boolean): ReactElement<P> | undefined {
   if (!node || typeof node !== "object" || !("props" in node)) return;
-  const element = node as ReactElement<{ accessibilityLabel?: string; children?: ReactNode; onPress: () => void }>;
-  if (element.props.accessibilityLabel === "composer.send") return element;
+  const element = node as ReactElement<P & { children?: ReactNode }>;
+  if (matches(element)) return element;
   for (const child of [element.props.children].flat()) {
-    const found = findSend(child);
+    const found = findElement(child, matches);
     if (found) return found;
   }
 }
 
+function findButton(node: ReactNode, label: string) {
+  return findElement<{ accessibilityLabel?: string; onPress: () => void }>(
+    node, (element) => element.props.accessibilityLabel === label,
+  )!;
+}
+
+function renderComposer(disabled = false) {
+  const onClearReplyTarget = vi.fn();
+  const tree = MessageComposer({
+    onSubmit: async () => {},
+    mentionPickerPath: "/select-workspace",
+    manageKeyboard: false,
+    disabled,
+    onClearReplyTarget,
+  });
+  const input = findElement<{
+    ref: { current: unknown };
+    onBlur: () => void;
+  }>(tree, (element) => element.type === "TextInput")!;
+  const nativeInput = {
+    focus: vi.fn(),
+    blur: vi.fn(),
+    isFocused: vi.fn(() => false),
+  };
+  input.props.ref.current = nativeInput;
+  return { tree, input, nativeInput, onClearReplyTarget };
+}
+
 beforeEach(() => {
   hooks.setters = [];
+  hooks.focusEffects = [];
+  vi.clearAllMocks();
   useMentionDraftStore.getState().clear();
   useChatDraftsStore.setState({ drafts: {} });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it("keeps an empty composer expanded and resumes focus after each mention picker return", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 16));
+  vi.stubGlobal("cancelAnimationFrame", (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  const { tree, input, nativeInput, onClearReplyTarget } = renderComposer();
+  const focusEffect = hooks.focusEffects[0];
+  focusEffect();
+  vi.advanceTimersByTime(16);
+  expect(nativeInput.focus).not.toHaveBeenCalled();
+
+  for (let count = 1; count <= 3; count++) {
+    input.props.onBlur();
+    findButton(tree, "composer.mention").props.onPress();
+    vi.advanceTimersByTime(80);
+    expect(hooks.setters[0]).not.toHaveBeenCalledWith(false);
+    expect(onClearReplyTarget).not.toHaveBeenCalled();
+    expect(router.push).toHaveBeenCalledTimes(count);
+    expect(nativeInput.blur).toHaveBeenCalledTimes(count);
+    expect(nativeInput.focus).toHaveBeenCalledTimes(count - 1);
+
+    focusEffect();
+    vi.advanceTimersByTime(16);
+    expect(nativeInput.focus).toHaveBeenCalledTimes(count);
+  }
+
+  // Once the picker has returned, normal empty-input blur still collapses.
+  input.props.onBlur();
+  vi.advanceTimersByTime(80);
+  expect(hooks.setters[0]).toHaveBeenCalledWith(false);
+});
+
+it("cancels pending focus if the composer leaves before the next frame", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 16));
+  vi.stubGlobal("cancelAnimationFrame", (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  const { tree, nativeInput } = renderComposer();
+  findButton(tree, "composer.mention").props.onPress();
+  const cleanup = hooks.focusEffects[0]();
+  cleanup?.();
+  vi.advanceTimersByTime(16);
+  expect(nativeInput.focus).not.toHaveBeenCalled();
+});
+
+it("does not focus a disabled composer on picker return", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 16));
+  const { tree, nativeInput } = renderComposer(true);
+  findButton(tree, "composer.mention").props.onPress();
+  hooks.focusEffects[0]();
+  vi.advanceTimersByTime(16);
+  expect(nativeInput.focus).not.toHaveBeenCalled();
 });
 
 // Invoke the real composer's submit callback; native drawing and hooks are
@@ -72,7 +171,7 @@ it.each([false, true])("restores a failed draft only in its originating session 
     mentionPickerPath: "/select-workspace",
     manageKeyboard: false,
   });
-  findSend(tree)!.props.onPress();
+  findButton(tree, "composer.send").props.onPress();
   expect(useMentionDraftStore.getState().mentions).toEqual([]);
   if (switched) {
     invalidateSessionEpoch();
