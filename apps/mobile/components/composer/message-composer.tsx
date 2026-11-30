@@ -51,7 +51,7 @@ import { Alert, Keyboard, Pressable, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { router, type Href } from "expo-router";
+import { router, useFocusEffect, type Href } from "expo-router";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
@@ -197,6 +197,7 @@ export function MessageComposer({
   const resolvedPillLabel = pillLabel ?? t("composer.default_placeholder");
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
+  const mentionPickerOpen = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [internalText, setInternalText] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
@@ -230,6 +231,17 @@ export function MessageComposer({
       clearMentions();
     };
   }, [clearMentions]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!mentionPickerOpen.current) return;
+      const frame = requestAnimationFrame(() => {
+        mentionPickerOpen.current = false;
+        if (!disabled) inputRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [disabled]),
+  );
 
   // Auto-expand + focus when an `expandTrigger` changes. Comment uses
   // this to react to the long-press → reply flow setting a reply target.
@@ -475,6 +487,10 @@ export function MessageComposer({
 
   const onAtPress = useCallback(() => {
     Haptics.selectionAsync().catch(() => {});
+    // Keep an empty composer mounted while the picker owns focus. Explicitly
+    // blur so Android can reopen the keyboard when the composer is focused again.
+    mentionPickerOpen.current = true;
+    inputRef.current?.blur();
     router.push(mentionPickerPath);
   }, [mentionPickerPath]);
 
@@ -484,6 +500,7 @@ export function MessageComposer({
    *  trigger a collapse before its onPress runs. */
   const onBlur = useCallback(() => {
     setTimeout(() => {
+      if (mentionPickerOpen.current) return;
       const empty =
         text.trim().length === 0 &&
         attachments.length === 0 &&
