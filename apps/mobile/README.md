@@ -12,8 +12,9 @@ Pinned opens the pinned issues and projects list with the tab bar still visible.
 My Issues is hidden from the bar. More contains account settings, the workspace
 switcher and another entry to the same pinned items.
 
-New issue keeps **Create manually** and **Create with agent** at the bottom of
-the form, above the system safe area or keyboard. Switching modes preserves
+On Android, New issue opens in **Create with agent** each time. **Create manually**
+and **Create with agent** stay at the bottom of the form, above the system
+safe area or keyboard. Switching modes preserves
 both inputs and the shared project. Agent mode's searchable picker groups
 squads and individual agents; squads show their leader and member count when
 available. Only actors the current user can invoke with an available runtime

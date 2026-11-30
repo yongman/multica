@@ -120,7 +120,7 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const [agentMode, setAgentMode] = useState(false);
+  const [agentMode, setAgentMode] = useState(Platform.OS === "android");
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
   const [contentHeight, setContentHeight] = useState(0);
