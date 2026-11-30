@@ -1,0 +1,5 @@
+<resources>
+  <string name="task_push_channel">Task notifications</string>
+  <string name="task_push_title">Multica</string>
+  <string name="task_push_body">You have a task update. Open Multica to view it.</string>
+</resources>

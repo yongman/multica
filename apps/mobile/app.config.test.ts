@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigContext } from "expo/config";
@@ -99,5 +100,29 @@ describe("Android build identity", () => {
     ]);
     vi.stubEnv("APP_ENV", "prodution");
     expect(() => createConfig({ config: {} } as ConfigContext)).toThrow("Unsupported APP_ENV");
+  });
+});
+
+describe("Firebase Android configuration", () => {
+  it("supports an unconfigured build and rejects server credentials or a foreign package", () => {
+    vi.stubEnv("MULTICA_ANDROID_GOOGLE_SERVICES_FILE", undefined);
+    expect(createConfig({ config: {} } as ConfigContext).android?.googleServicesFile).toBeUndefined();
+    const dir = mkdtempSync(join(tmpdir(), "multica-firebase-config-"));
+    const file = join(dir, "client.json");
+    vi.stubEnv("MULTICA_ANDROID_GOOGLE_SERVICES_FILE", file);
+    vi.stubEnv("APP_ENV", "production");
+    try {
+      writeFileSync(file, JSON.stringify({ type: "service_account", private_key: "synthetic-not-a-real-key" }));
+      expect(() => createConfig({ config: {} } as ConfigContext)).toThrow("never server credentials");
+      const client = {
+        project_info: { project_id: "synthetic-project", project_number: "123" },
+        client: [{ client_info: { android_client_info: { package_name: "ai.multica.mobile.staging" } } }],
+      };
+      writeFileSync(file, JSON.stringify(client));
+      expect(() => createConfig({ config: {} } as ConfigContext)).toThrow("matching this package");
+      client.client[0].client_info.android_client_info.package_name = "ai.multica.mobile";
+      writeFileSync(file, JSON.stringify(client));
+      expect(createConfig({ config: {} } as ConfigContext).android?.googleServicesFile).toBe(file);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

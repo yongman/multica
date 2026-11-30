@@ -1,0 +1,73 @@
+package ai.multica.taskpush
+
+import java.io.File
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32], manifest = Config.NONE)
+class PushStateTest {
+  private val context get() = RuntimeEnvironment.getApplication()
+
+  @Before fun reset() {
+    File(context.noBackupFilesDir, "task-push.json").delete()
+    PushState.write(context, PushState.read(context).put("enabled", true))
+  }
+
+  private fun message(s: JSONObject) = mapOf(
+    "v" to "1", "delivery_id" to "ac5ecdd0-4f13-4c42-9622-558405322705",
+    "binding_id" to s.getString("binding_id"), "backend_id" to s.getString("backend_id"),
+    "generation" to s.getLong("generation").toString(),
+    "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()
+  )
+
+  @Test fun offlineLogoutPersistsRevocationAndRejectsOldAlerts() {
+    val bound = PushState.binding(context, "user-a", "backend-a", "https://old.example/api-root")
+    val data = message(bound)
+    assertTrue(PushState.accept(context, data, false))
+    PushState.retire(context)
+    assertFalse(PushState.accept(context, data, false))
+    val retired = PushState.read(context)
+    val revoke = retired.getJSONArray("revocations").getJSONObject(0)
+    assertEquals("https://old.example/api-root", revoke.getString("api_url"))
+    assertEquals(bound.getString("installation_id"), revoke.getString("installation_id"))
+    assertTrue(revoke.getLong("generation") > bound.getLong("generation"))
+    assertFalse(retired.has("user_id"))
+    assertFalse(retired.has("binding_id"))
+    val next = PushState.binding(context, "user-b", "backend-b", "https://new.example")
+    assertTrue(next.getLong("generation") > revoke.getLong("generation"))
+    assertFalse(PushState.accept(context, data, false))
+    assertNotEquals(bound.getString("secret"), next.getString("secret"))
+    assertNotEquals(bound.getString("installation_id"), next.getString("installation_id"))
+    val returned = PushState.binding(context, "user-a", "backend-a", "https://old.example/api-root")
+    assertEquals(bound.getString("secret"), returned.getString("secret"))
+    assertEquals(bound.getString("installation_id"), returned.getString("installation_id"))
+  }
+
+  @Test fun retirementAlsoInvalidatesAnUnboundPendingTokenCallback() {
+    val before = PushState.read(context).getLong("generation")
+    PushState.retire(context)
+    assertTrue(PushState.read(context).getLong("generation") > before)
+  }
+
+  @Test fun tokenRotationAndDuplicateCallbacks() {
+    val before = PushState.binding(context, "user", "backend", "https://api.example")
+    val oldMessage = message(before)
+    assertTrue(PushState.accept(context, oldMessage, true))
+    assertFalse(PushState.accept(context, oldMessage, true))
+    PushState.rotateToken(context, "new-fcm-token")
+    val after = PushState.read(context)
+    assertTrue(after.getLong("generation") > before.getLong("generation"))
+    assertNotEquals(before.getString("binding_id"), after.getString("binding_id"))
+    assertFalse(PushState.accept(context, oldMessage, false))
+    val generation = after.getLong("generation")
+    PushState.rotateToken(context, "new-fcm-token")
+    assertEquals(generation, PushState.read(context).getLong("generation"))
+  }
+}

@@ -17,6 +17,30 @@ vi.mock("react-native", () => ({
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1" } } }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 
+describe("mobile push response compatibility", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([{}, { enabled: "true" }, { enabled: true, config: { backend_id: "invalid" } }])(
+    "disables registration for malformed configuration %j", async (body) => {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+      expect(await api.getPushConfig()).toEqual({ enabled: false });
+    },
+  );
+
+  it("refuses navigation from malformed resolved targets", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: "../private", issue_id: "invalid" })));
+    expect(await api.getPushTarget("notification")).toBeNull();
+  });
+
+  it("acknowledges a loaded issue through the existing group-read endpoint", async () => {
+    const fetch = vi.fn(async () => Response.json({ count: 2 }));
+    vi.stubGlobal("fetch", fetch);
+    await api.markIssueInboxRead("issue");
+    expect(fetch).toHaveBeenCalledWith("https://api.example.test/api/inbox/issues/issue/read",
+      expect.objectContaining({ method: "POST" }));
+  });
+});
+
 describe("api.listAgents", () => {
   afterEach(() => vi.unstubAllGlobals());
 

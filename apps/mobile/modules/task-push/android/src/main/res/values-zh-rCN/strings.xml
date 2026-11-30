@@ -1,0 +1,5 @@
+<resources>
+  <string name="task_push_channel">任务通知</string>
+  <string name="task_push_title">Multica</string>
+  <string name="task_push_body">你有一条任务更新，打开 Multica 查看。</string>
+</resources>

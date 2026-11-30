@@ -11,14 +11,14 @@ import { issueWebUrl } from "@/lib/issue-web-url";
  * Stack.Screen with title "Issue". We override that here once the data
  * lands so the navigation bar shows `MUL-123` (Linear-style).
  */
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
   Linking,
   View,
 } from "react-native";
-import { Stack, router, useLocalSearchParams } from "expo-router";
+import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import type { Issue } from "@multica/core/types";
@@ -33,7 +33,9 @@ import {
   issueKeys,
   issueTimelineOptions,
 } from "@/data/queries/issues";
-import { ApiError } from "@/data/api";
+import { api, ApiError } from "@/data/api";
+import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
+import { refreshInboxList, refreshInboxUnreadSummary } from "@/data/realtime/inbox-ws-updaters";
 import { useDeleteIssue } from "@/data/mutations/issues";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
@@ -63,6 +65,23 @@ export default function IssueDetail() {
 
   const detail = useQuery(issueDetailOptions(wsId, id));
   const timeline = useQuery(issueTimelineOptions(wsId, id));
+  const openedID = detail.data?.id;
+  const readOpening = useRef<string | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!wsId || !openedID || openedID !== id) return;
+    const opening = `${wsId}|${openedID}|${h ?? ""}`;
+    if (readOpening.current === opening) return;
+    readOpening.current = opening;
+    const at = currentSessionEpoch();
+    // Navigation resolution and receiving a push never read anything. Only a
+    // focused, successfully loaded issue acknowledges the entire inbox group.
+    void api.markIssueInboxRead(openedID).then(() => {
+      if (sessionEpochChanged(at)) return;
+      void refreshInboxList(qc, wsId);
+      void refreshInboxUnreadSummary(qc);
+    }).catch(() => { /* Retry on the next opening. */ });
+    return () => { readOpening.current = null; };
+  }, [wsId, openedID, id, h, qc]));
 
   // Subscribe to per-issue WS events: status/priority/assignee/label
   // changes, comments, activity, reactions, agent task progress.

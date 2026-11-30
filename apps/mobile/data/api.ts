@@ -145,6 +145,7 @@ import { buildCommentUpdateBody } from "./revision";
 import { getServerConfig, initializeServerConfig, useServerConfigStore } from "./server-config-store";
 import { joinServerPath } from "@/lib/server-url";
 import { initializeNativeSession } from "./native-session";
+import { PushConfigSchema, PushTargetSchema, type PushConfig, type PushTarget, type Registration } from "./push/schemas";
 
 export interface LoginResponse {
   token: string;
@@ -362,6 +363,22 @@ class ApiClient {
   }
 
   // --- Auth ---
+  async getPushConfig(): Promise<PushConfig> {
+    return this.fetchValidated("/api/mobile-push/config", PushConfigSchema, { enabled: false });
+  }
+
+  async registerPush(input: Registration): Promise<void> {
+    await this.fetch<void>("/api/mobile-push/registration", { method: "PUT", body: JSON.stringify(input) });
+  }
+
+  async markIssueInboxRead(id: string): Promise<void> {
+    await this.fetch<void>(`/api/inbox/issues/${id}/read`, { method: "POST" });
+  }
+
+  async getPushTarget(id: string): Promise<PushTarget | null> {
+    return this.fetchValidated(`/api/mobile-push/deliveries/${id}`, PushTargetSchema.nullable(), null);
+  }
+
   async sendCode(email: string): Promise<void> {
     await this.fetch<void>("/auth/send-code", {
       method: "POST",
