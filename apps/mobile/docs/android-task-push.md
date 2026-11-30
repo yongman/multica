@@ -88,7 +88,7 @@ a binding generation and expiry.
 A cold or warm tap is checked against the current native binding and expiry,
 then resolved through an authenticated backend lookup which rechecks recipient,
 workspace membership and private-project access. The server supplies the current
-workspace slug, issue and optional comment anchor. Receiving or resolving an
+workspace slug, issue and optional comment or failed-run anchor. Receiving or resolving an
 alert does not read the inbox. A focused, successfully loaded issue reads its
 active unsnoozed notification group through the existing issue-read endpoint;
 normal inbox events refresh other clients and authoritative unread counts.

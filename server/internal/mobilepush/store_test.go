@@ -262,3 +262,16 @@ func TestWorkspaceQueueCleanupKeepsAccountInstallation(t *testing.T) {
 		t.Fatalf("account installation removed: %d %v", count, err)
 	}
 }
+
+func TestTargetPreservesFailedRunAnchor(t *testing.T) {
+	s, f, _, _ := pushFixture(t)
+	issue := f.Issue(t, "Run anchor")
+	id := notification(t, f, issue)
+	taskID := uuid.NewString()
+	f.Exec(t, `UPDATE inbox_item SET type='task_failed',details=jsonb_build_object('task_id',$2::text) WHERE id=$1`, id, taskID)
+	d := deliveryFor(t, s, id)
+	target, err := s.Target(context.Background(), d.ID, f.UserID)
+	if err != nil || target.CommentID == nil || *target.CommentID != taskID {
+		t.Fatalf("failed run anchor missing: %+v %v", target, err)
+	}
+}

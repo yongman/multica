@@ -97,7 +97,9 @@ const visibleTarget = `
 func (s *Service) Target(ctx context.Context, deliveryID, user string) (Target, error) {
 	var t Target
 	err := s.Pool.QueryRow(ctx, `
-SELECT w.id::text,w.slug,iss.id::text,NULLIF(i.details->>'comment_id','')
+SELECT w.id::text,w.slug,iss.id::text,COALESCE(
+ NULLIF(i.details->>'comment_id',''),
+ CASE WHEN i.type='task_failed' THEN NULLIF(i.details->>'task_id','') END)
 FROM mobile_push_delivery q`+visibleTarget+`
 AND q.id=$1 AND i.recipient_id=$2 AND q.expires_at>now()`,
 		deliveryID, user).Scan(&t.WorkspaceID, &t.Workspace, &t.IssueID, &t.CommentID)
