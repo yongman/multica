@@ -8,6 +8,7 @@
  */
 import { ActivityIndicator, PermissionsAndroid, Platform, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
   NotificationGroupKey,
   NotificationPreferences,
@@ -72,6 +73,7 @@ const INBOX_GROUPS: {
 ];
 
 export default function NotificationsSettingsScreen() {
+  const insets = useSafeAreaInsets();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { t } = useT("settings");
   const { data, isLoading, error } = useQuery(
@@ -130,6 +132,7 @@ export default function NotificationsSettingsScreen() {
     <ScrollView
       className="flex-1 bg-background"
       contentContainerClassName="px-4 py-4 gap-6"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
     >
       {taskPush ? (
         <Section title={t("push.title")}>
