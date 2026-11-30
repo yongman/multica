@@ -1,7 +1,9 @@
 // @vitest-environment node
 import type { ReactElement, ReactNode } from "react";
+import { Alert } from "react-native";
+import { router } from "expo-router";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import type { Agent, RuntimeDevice, Squad } from "@multica/core/types";
+import type { Agent, Project, RuntimeDevice, Squad } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewIssueModal from "@/app/(app)/[workspace]/new-issue";
 import { api } from "@/data/api";
@@ -17,6 +19,8 @@ const state = vi.hoisted(() => ({
   platform: "android",
   qc: undefined as unknown as QueryClient,
   setups: [] as ((ws: unknown, wsId: string) => unknown)[],
+  createIssue: vi.fn(),
+  quickCreate: vi.fn(),
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -108,8 +112,14 @@ vi.mock("@/data/stores/new-issue-draft-store", async (original) => {
   };
 });
 vi.mock("@/data/mutations/issues", () => ({
-  useCreateIssue: () => ({ isPending: false }),
-  useQuickCreateIssue: () => ({ isPending: false }),
+  useCreateIssue: () => ({
+    isPending: false,
+    mutateAsync: state.createIssue,
+  }),
+  useQuickCreateIssue: () => ({
+    isPending: false,
+    mutateAsync: state.quickCreate,
+  }),
 }));
 vi.mock("@/data/api", () => ({
   api: { listSquads: vi.fn(), listRuntimes: vi.fn() },
@@ -180,13 +190,26 @@ function prompt(tree: ReactNode) {
   )!.props;
 }
 
+function mode(tree: ReactNode, key: "new.manual_mode" | "new.agent_mode") {
+  return find(
+    tree,
+    (node) =>
+      node.type === "Button" &&
+      node.props.role === "tab" &&
+      (node.props.children as Node)?.props.children === key,
+  )!.props;
+}
+
+function title(tree: ReactNode) {
+  return find(
+    tree,
+    (node) => node.props.accessibilityLabel === "new.title_placeholder",
+  )!.props;
+}
+
 function readyForm() {
   useNewIssueDraftStore.getState().setCreator({ type: "squad", id: squad.id });
-  const tree = render();
-  find(
-    tree,
-    (node) => node.type === "Button" && node.props["aria-selected"] === false,
-  )!.props.onPress();
+  mode(render(), "new.agent_mode").onPress();
   prompt(render()).onChangeText("Preserve this request");
   expect(submit(render()).disabled).toBe(false);
 }
@@ -225,6 +248,10 @@ beforeEach(() => {
   useNewIssueDraftStore.getState().reset();
   vi.mocked(api.listSquads).mockReset();
   vi.mocked(api.listRuntimes).mockReset();
+  state.createIssue.mockReset().mockResolvedValue({});
+  state.quickCreate.mockReset().mockResolvedValue(undefined);
+  vi.mocked(router.back).mockClear();
+  vi.mocked(Alert.alert).mockClear();
 });
 afterEach(() => {
   for (const unsubscribe of cleanup.splice(0)) unsubscribe();
@@ -232,6 +259,97 @@ afterEach(() => {
 });
 
 describe("new issue regression wiring (native drawing mocked)", () => {
+  it("opens Android creation in agent mode and reopens there after choosing manual", () => {
+    const tree = render();
+    expect(mode(tree, "new.agent_mode")["aria-selected"]).toBe(true);
+    expect(mode(tree, "new.manual_mode").accessibilityState.selected).toBe(false);
+    expect(prompt(tree).value).toBe("");
+    expect(submit(tree).disabled).toBe(true);
+
+    mode(tree, "new.manual_mode").onPress();
+    expect(mode(render(), "new.manual_mode")["aria-selected"]).toBe(true);
+    state.values = [];
+    expect(mode(render(), "new.agent_mode")["aria-selected"]).toBe(true);
+  });
+
+  it("keeps iOS creation in manual mode", () => {
+    state.platform = "ios";
+    expect(mode(render(), "new.manual_mode")["aria-selected"]).toBe(true);
+  });
+
+  it.each(["agent", "squad"] as const)(
+    "submits the default Android agent mode through quick-create with a selected %s",
+    async (type) => {
+      prompt(render()).onChangeText("  Create an onboarding checklist  ");
+      expect(submit(render()).disabled).toBe(true);
+      useNewIssueDraftStore.getState().setCreator({
+        type,
+        id: type === "agent" ? agent.id : squad.id,
+      });
+      useNewIssueDraftStore.getState().setProject({ id: "project" } as Project);
+      await submit(render()).onPress();
+      expect(state.quickCreate).toHaveBeenCalledWith({
+        prompt: "Create an onboarding checklist",
+        [type === "agent" ? "agent_id" : "squad_id"]:
+          type === "agent" ? agent.id : squad.id,
+        project_id: "project",
+      });
+      expect(state.createIssue).not.toHaveBeenCalled();
+      expect(router.back).toHaveBeenCalledOnce();
+      expect(Alert.alert).toHaveBeenCalledWith("new.agent_sent", "new.agent_inbox");
+    },
+  );
+
+  it("preserves both drafts through mode switches and submits the manual form", async () => {
+    prompt(render()).onChangeText("Keep the agent request");
+    const draft = useNewIssueDraftStore.getState();
+    draft.setCreator({ type: "agent", id: agent.id });
+    draft.setProject({ id: "project" } as Project);
+    draft.setAssignee({ type: "member", id: "user-1" });
+    draft.setPriority("high");
+    draft.setDueDate("2026-12-01");
+    mode(render(), "new.manual_mode").onPress();
+    expect(submit(render()).disabled).toBe(true);
+    title(render()).onChangeText("  Create manually  ");
+    mode(render(), "new.agent_mode").onPress();
+    expect(prompt(render()).value).toBe("Keep the agent request");
+    expect(useNewIssueDraftStore.getState()).toMatchObject({
+      creator: { type: "agent", id: agent.id },
+      project: { id: "project" },
+    });
+    mode(render(), "new.manual_mode").onPress();
+    expect(title(render()).value).toBe("  Create manually  ");
+    await submit(render()).onPress();
+    expect(state.createIssue).toHaveBeenCalledWith({
+      title: "Create manually",
+      description: undefined,
+      status: "todo",
+      priority: "high",
+      assignee_type: "member",
+      assignee_id: "user-1",
+      due_date: "2026-12-01",
+      project_id: "project",
+    });
+    expect(state.quickCreate).not.toHaveBeenCalled();
+    expect(router.back).toHaveBeenCalledOnce();
+  });
+
+  it("allows manual creation when no agents or squads are available", async () => {
+    state.qc.setQueryData(["agents", "ws-1"], []);
+    state.qc.setQueryData(["squads", "ws-1"], []);
+    const tree = render();
+    expect(
+      find(tree, (node) => node.props.children === "new.no_creators"),
+    ).toBeDefined();
+    expect(submit(tree).disabled).toBe(true);
+    mode(tree, "new.manual_mode").onPress();
+    title(render()).onChangeText("Manual fallback");
+    await submit(render()).onPress();
+    expect(state.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Manual fallback" }),
+    );
+  });
+
   it.each([
     ["squad:updated", { ...squad, archived_at: "2026-11-28" }],
     ["squad:updated", { ...squad, leader_id: "unavailable-leader" }],
@@ -272,6 +390,7 @@ describe("new issue regression wiring (native drawing mocked)", () => {
     "reserves the input and footer when %s keyboard content is only 170dp tall",
     (platform) => {
       state.platform = platform;
+      mode(render(), "new.manual_mode").onPress();
       const tree = render();
       find(
         tree,
