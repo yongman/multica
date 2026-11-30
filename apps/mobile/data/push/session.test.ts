@@ -36,7 +36,8 @@ beforeEach(() => {
     project_id: input.project_id, package_name: input.package_name,
   });
   mocks.api.getPushConfig.mockResolvedValue({
-    enabled: true, config: { project_id: input.project_id, backend_id: id, package_name: input.package_name },
+    enabled: true, revocation_ticket: "synthetic-revoke-ticket",
+    config: { project_id: input.project_id, backend_id: id, package_name: input.package_name },
   });
   mocks.native.prepare.mockResolvedValue(JSON.stringify(input));
   mocks.api.registerPush.mockResolvedValue(undefined);
@@ -53,7 +54,7 @@ describe("task push session", () => {
     expect(mocks.native.prepare).not.toHaveBeenCalled();
     expect(usePushStatus.getState().status).toBe("mismatch");
     await synchronizePush("user-a");
-    expect(mocks.native.prepare).toHaveBeenCalledExactlyOnceWith("user-a", id, "https://current.example.test/backend");
+    expect(mocks.native.prepare).toHaveBeenCalledExactlyOnceWith("user-a", id, "https://current.example.test/backend", "synthetic-revoke-ticket");
     expect(mocks.api.registerPush).toHaveBeenCalledWith(input);
   });
 
@@ -79,7 +80,7 @@ describe("task push session", () => {
     const newer = synchronizePush("user-b");
     pending.resolve(JSON.stringify(input));
     await Promise.all([running, newer]);
-    expect(mocks.native.prepare).toHaveBeenLastCalledWith("user-b", id, "https://current.example.test/backend");
+    expect(mocks.native.prepare).toHaveBeenLastCalledWith("user-b", id, "https://current.example.test/backend", "synthetic-revoke-ticket");
     expect(mocks.api.registerPush).toHaveBeenCalledTimes(1);
   });
 
@@ -114,6 +115,7 @@ describe("task push session", () => {
   it("retries offline revocations against their original backend without a login token", async () => {
     mocks.native.revocations.mockReturnValueOnce(JSON.stringify([{
       installation_id: id, secret: input.secret, generation: 8, api_url: "https://old.example.test/prefix",
+      revocation_ticket: "synthetic-revoke-ticket",
     }]));
     const fetch = vi.fn().mockResolvedValue({ ok: true, status: 204 });
     vi.stubGlobal("fetch", fetch);

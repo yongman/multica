@@ -20,14 +20,15 @@ type Service struct {
 }
 
 type Registration struct {
-	ID         string `json:"installation_id"`
-	Secret     string `json:"secret"`
-	Generation int64  `json:"generation"`
-	BindingID  string `json:"binding_id"`
-	Token      string `json:"token"`
-	ProjectID  string `json:"project_id"`
-	BackendID  string `json:"backend_id"`
-	Package    string `json:"package_name"`
+	ID           string `json:"installation_id"`
+	Secret       string `json:"secret"`
+	Generation   int64  `json:"generation"`
+	BindingID    string `json:"binding_id"`
+	Token        string `json:"token"`
+	ProjectID    string `json:"project_id"`
+	BackendID    string `json:"backend_id"`
+	Package      string `json:"package_name"`
+	RevokeTicket string `json:"revocation_ticket,omitempty"`
 }
 
 func hash(secret string) string {
@@ -61,15 +62,17 @@ WHERE mobile_push_device.secret_hash=EXCLUDED.secret_hash AND
 // Revoke needs only the installation capability, so an offline logout can be
 // retried after its account credential was deleted. The tombstone also defeats
 // an older registration request that reaches the server after this request.
-func (s *Service) Revoke(ctx context.Context, r Registration) error {
+func (s *Service) Revoke(ctx context.Context, r Registration, allowCreate bool) error {
 	tag, err := s.Pool.Exec(ctx, `
 INSERT INTO mobile_push_device(id,secret_hash,generation,revoked)
-VALUES($1,$2,$3,true)
+SELECT $1::uuid,$2::text,$3::bigint,true
+WHERE $4::boolean OR EXISTS (
+ SELECT 1 FROM mobile_push_device WHERE id=$1 AND secret_hash=$2)
 ON CONFLICT(id) DO UPDATE SET generation=EXCLUDED.generation,revoked=true,
  token=NULL,binding_id=NULL,user_id=NULL,updated_at=now()
 WHERE mobile_push_device.secret_hash=EXCLUDED.secret_hash
  AND mobile_push_device.generation<=EXCLUDED.generation`,
-		r.ID, hash(r.Secret), r.Generation)
+		r.ID, hash(r.Secret), r.Generation, allowCreate)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrConflict
 	}

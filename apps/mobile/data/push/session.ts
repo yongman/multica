@@ -55,14 +55,14 @@ async function reconcile(userID: string): Promise<void> {
     status("registering");
     const server = await api.getPushConfig();
     if (!current()) return;
-    if (!server.enabled || !server.config) {
+    if (!server.enabled || !server.config || !server.revocation_ticket) {
       taskPush.retire(); registration = null; status("server_disabled"); return;
     }
     if (server.config.project_id !== native.project_id || server.config.package_name !== native.package_name) {
       taskPush.retire(); registration = null; status("mismatch"); return;
     }
     const input = RegistrationSchema.parse(JSON.parse(await taskPush.prepare(
-      userID, server.config.backend_id, getServerConfig().apiUrl,
+      userID, server.config.backend_id, getServerConfig().apiUrl, server.revocation_ticket,
     )));
     if (!current()) return;
     // Save before awaiting registration so a warm tap can be checked. Native

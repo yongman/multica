@@ -114,7 +114,15 @@ When the process is not running, server registration catches up on next launch.
 Revocations are persisted locally and retried against their **original** API
 without an account token. Their capability authenticates the revocation.
 The server retains a generation tombstone so a delayed earlier registration
-cannot resurrect the old endpoint. An offline logout cannot immediately update
+cannot resurrect the old endpoint. Creating a tombstone before the first
+registration commits additionally requires a one-hour, purpose-scoped MAC ticket
+obtained through the authenticated configuration endpoint. It cannot authenticate
+an account or send a push. Anonymous requests cannot create arbitrary permanent
+installation rows; an already registered endpoint can still be revoked with its
+installation capability after that ticket expires. If a first-registration
+request arrives after the ticket's expiry, local generation checks still suppress
+its alerts and the server's 30-day endpoint expiry bounds stale registration.
+An offline logout cannot immediately update
 the backend or cancel work already accepted by FCM; the native service drops
 old bindings before displaying them. Native state loss/reinstall creates a new
 installation. Do not describe provider acceptance as actual receipt.

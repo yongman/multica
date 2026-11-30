@@ -45,6 +45,7 @@ internal object PushState {
     if (s.optString("binding_id").isNotEmpty()) {
       pending.put(JSONObject().put("installation_id", s.getString("installation_id"))
         .put("secret", s.getString("secret")).put("generation", next)
+        .put("revocation_ticket", s.optString("revocation_ticket"))
         .put("api_url", s.getString("api_url")))
     }
     s.put("revocations", pending).put("generation", next)

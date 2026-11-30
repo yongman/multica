@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/mobilepush"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -47,6 +49,12 @@ func TestMobilePushRegistrationHTTP(t *testing.T) {
 	testutil.Call(t, h.RevokeMobilePush, testutil.JSONRequest("POST", "/api/mobile-push/revoke", input)).Want(http.StatusNoContent)
 	input.Generation--
 	testutil.Call(t, h.RegisterMobilePush, request(input)).Want(http.StatusConflict)
+
+	input.ID = uuid.NewString()
+	dbfx.Cleanup(t, "DELETE FROM mobile_push_device WHERE id=$1", input.ID)
+	testutil.Call(t, h.RevokeMobilePush, testutil.JSONRequest("POST", "/api/mobile-push/revoke", input)).Want(http.StatusConflict)
+	input.RevokeTicket = mobilepush.RevokeTicket(auth.JWTSecret(), time.Now())
+	testutil.Call(t, h.RevokeMobilePush, testutil.JSONRequest("POST", "/api/mobile-push/revoke", input)).Want(http.StatusNoContent)
 }
 
 func TestMobilePushDisabledConfig(t *testing.T) {

@@ -82,7 +82,7 @@ class TaskPushModule : Module() {
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
     }
-    AsyncFunction("prepare") { user: String, backend: String, api: String, promise: Promise ->
+    AsyncFunction("prepare") { user: String, backend: String, api: String, revokeTicket: String, promise: Promise ->
       val at = PushState.read(context).getLong("generation")
       FirebaseMessaging.getInstance().isAutoInitEnabled = true
       FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
@@ -94,6 +94,8 @@ class TaskPushModule : Module() {
           } else {
             PushState.rotateToken(context, task.result)
             val s = PushState.binding(context, user, backend, api)
+            s.put("revocation_ticket", revokeTicket)
+            PushState.write(context, s)
             val app = FirebaseApp.getInstance()
             val registration = JSONObject().put("installation_id", s.getString("installation_id"))
               .put("secret", s.getString("secret")).put("generation", s.getLong("generation"))

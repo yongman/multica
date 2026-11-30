@@ -5,18 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/mobilepush"
 )
 
 func (h *Handler) MobilePushConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if h.MobilePush == nil || h.MobilePush.Sender == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "config": h.MobilePush.Config})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "config": h.MobilePush.Config,
+		"revocation_ticket": mobilepush.RevokeTicket(auth.JWTSecret(), time.Now())})
 }
 
 func readPushRegistration(w http.ResponseWriter, r *http.Request, binding bool) (mobilepush.Registration, bool) {
@@ -91,7 +95,8 @@ func (h *Handler) RevokeMobilePush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "push registration unavailable")
 		return
 	}
-	pushWriteResult(w, h.MobilePush.Revoke(r.Context(), input))
+	allowCreate := mobilepush.ValidRevokeTicket(auth.JWTSecret(), input.RevokeTicket, time.Now())
+	pushWriteResult(w, h.MobilePush.Revoke(r.Context(), input, allowCreate))
 }
 
 func (h *Handler) MobilePushTarget(w http.ResponseWriter, r *http.Request) {

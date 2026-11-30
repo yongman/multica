@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const PushConfigSchema = z.object({
   enabled: z.boolean(),
+  revocation_ticket: z.string().max(128).optional(),
   config: z.object({
     project_id: z.string().min(1),
     backend_id: z.uuid(),
@@ -24,7 +25,7 @@ export type Registration = z.infer<typeof RegistrationSchema>;
 
 export const RevocationsSchema = z.array(RegistrationSchema.pick({
   installation_id: true, secret: true, generation: true,
-}).extend({ api_url: z.url() }));
+}).extend({ api_url: z.url(), revocation_ticket: z.string().max(128) }));
 
 export const PushTargetSchema = z.object({
   workspace_id: z.uuid(),

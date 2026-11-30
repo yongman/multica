@@ -92,11 +92,11 @@ func TestRegistrationOwnershipAndRetirement(t *testing.T) {
 	if err := s.Register(ctx, f.UserID, next); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Revoke(ctx, r); !errors.Is(err, ErrConflict) {
+	if err := s.Revoke(ctx, r, false); !errors.Is(err, ErrConflict) {
 		t.Fatalf("old revoke disabled current binding: %v", err)
 	}
 	next.Generation = 4
-	if err := s.Revoke(ctx, next); err != nil {
+	if err := s.Revoke(ctx, next, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Register(ctx, f.UserID, next); !errors.Is(err, ErrConflict) {
@@ -105,7 +105,10 @@ func TestRegistrationOwnershipAndRetirement(t *testing.T) {
 	// Offline logout may reach the server before its first registration.
 	next.ID = uuid.NewString()
 	f.Cleanup(t, "DELETE FROM mobile_push_device WHERE id=$1", next.ID)
-	if err := s.Revoke(ctx, next); err != nil {
+	if err := s.Revoke(ctx, next, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("anonymous tombstone creation: %v", err)
+	}
+	if err := s.Revoke(ctx, next, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Register(ctx, f.UserID, next); !errors.Is(err, ErrConflict) {
@@ -141,7 +144,7 @@ func TestAtomicIntentAndAuthorization(t *testing.T) {
 				f.Exec(t, "UPDATE inbox_item SET actor_type='member',actor_id=$2 WHERE id=$1", id, f.UserID)
 			case "retired":
 				r.Generation++
-				if err := s.Revoke(context.Background(), r); err != nil {
+				if err := s.Revoke(context.Background(), r, false); err != nil {
 					t.Fatal(err)
 				}
 			}
