@@ -64,16 +64,11 @@ class TaskPushModule : Module() {
         PushState.write(context, s)
       }
     }
-    Function("takeTap") {
+    Function("peekTap") {
       appContext.currentActivity?.intent?.let { captureTap(it, false) }
-      synchronized(PushState) {
-        val s = PushState.read(context)
-        val tap = s.optString("tap")
-        s.remove("tap")
-        PushState.write(context, s)
-        tap
-      }
+      PushState.peekTap(context)
     }
+    Function("ackTap") { raw: String -> PushState.ackTap(context, raw) }
     Function("openSettings") {
       val intent = if (Build.VERSION.SDK_INT >= 26) {
         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -114,8 +109,8 @@ class TaskPushModule : Module() {
     try {
       val obj = JSONObject(raw)
       val data = obj.keys().asSequence().associateWith { obj.getString(it) }
-      if (!PushState.accept(context, data, false)) return
       synchronized(PushState) {
+        if (!PushState.accept(context, data, false)) return
         PushState.write(context, PushState.read(context).put("tap", raw))
       }
       if (emit) sendEvent("tap", emptyMap<String, String>())

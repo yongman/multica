@@ -15,7 +15,8 @@ export interface NativeTaskPush {
   revocations(): string;
   ackRevoke(api: string, generation: number): void;
   prepare(user: string, backend: string, api: string, revokeTicket: string): Promise<string>;
-  takeTap(): string;
+  peekTap(): string;
+  ackTap(raw: string): void;
   openSettings(): void;
   addListener(event: "tap" | "registrationChanged", listener: () => void): { remove(): void };
 }

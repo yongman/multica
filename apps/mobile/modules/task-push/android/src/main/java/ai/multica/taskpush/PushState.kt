@@ -105,4 +105,24 @@ internal object PushState {
     write(context, s)
     return true
   }
+
+  @Synchronized fun peekTap(context: Context): String {
+    val raw = read(context).optString("tap")
+    if (raw.isEmpty()) return ""
+    try {
+      val obj = JSONObject(raw)
+      val data = obj.keys().asSequence().associateWith { obj.getString(it) }
+      if (accept(context, data, false)) return raw
+    } catch (_: Exception) { /* Invalid persisted taps are discarded. */ }
+    ackTap(context, raw)
+    return ""
+  }
+
+  @Synchronized fun ackTap(context: Context, raw: String) {
+    val s = read(context)
+    // A late acknowledgement must not remove a newer notification selection.
+    if (s.optString("tap") != raw || !s.has("tap")) return
+    s.remove("tap")
+    write(context, s)
+  }
 }

@@ -88,3 +88,33 @@ func TestFCMExpiryAndRetryAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaRetryFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		minimum      time.Duration
+	}{
+		{"absent", "", time.Minute}, {"invalid", "invalid", time.Minute},
+		{"zero", "0", time.Minute}, {"negative", "-1", time.Minute},
+		{"short", "15", time.Minute}, {"long", "120", 2 * time.Minute},
+		{"past date", time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat), time.Minute},
+		{"future date", time.Now().Add(3 * time.Minute).UTC().Format(http.TimeFormat), 179 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"QUOTA_EXCEEDED"}]}}`))
+			}))
+			defer server.Close()
+			s := FCMSender{Client: server.Client(), Endpoint: server.URL}
+			got := s.Send(context.Background(), Message{ExpiresAt: time.Now().Add(time.Hour)})
+			if got.Outcome != "retry" || got.RetryAfter < tc.minimum {
+				t.Fatalf("quota retried too early: %+v want at least %v", got, tc.minimum)
+			}
+			if tc.name != "future date" && got.RetryAfter != tc.minimum {
+				t.Fatalf("provider delay lost: %+v want %v", got, tc.minimum)
+			}
+		})
+	}
+}

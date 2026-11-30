@@ -70,4 +70,33 @@ class PushStateTest {
     PushState.rotateToken(context, "new-fcm-token")
     assertEquals(generation, PushState.read(context).getLong("generation"))
   }
+
+  @Test fun pendingTapSurvivesReadsUntilExactAcknowledgement() {
+    val bound = PushState.binding(context, "user", "backend", "https://api.example")
+    val raw = JSONObject(message(bound)).toString()
+    PushState.write(context, PushState.read(context).put("tap", raw))
+    assertEquals(raw, PushState.peekTap(context))
+    assertEquals(raw, PushState.peekTap(context))
+    val newer = JSONObject(message(bound)).put("delivery_id", java.util.UUID.randomUUID().toString()).toString()
+    PushState.write(context, PushState.read(context).put("tap", newer))
+    PushState.ackTap(context, raw)
+    assertEquals(newer, PushState.peekTap(context))
+    PushState.ackTap(context, newer)
+    assertEquals("", PushState.peekTap(context))
+  }
+
+  @Test fun expiredRotatedAndRetiredTapsCannotBeRetried() {
+    val bound = PushState.binding(context, "user", "backend", "https://api.example")
+    val raw = JSONObject(message(bound)).toString()
+    val expired = JSONObject(raw).put("expires_at", (System.currentTimeMillis() / 1000 - 1).toString()).toString()
+    PushState.write(context, PushState.read(context).put("tap", expired))
+    assertEquals("", PushState.peekTap(context))
+    assertFalse(PushState.read(context).has("tap"))
+    PushState.write(context, PushState.read(context).put("tap", raw))
+    PushState.rotateToken(context, "rotated-token")
+    assertEquals("", PushState.peekTap(context))
+    PushState.write(context, PushState.read(context).put("tap", raw))
+    PushState.retire(context)
+    assertEquals("", PushState.peekTap(context))
+  }
 }

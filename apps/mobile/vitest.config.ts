@@ -39,6 +39,7 @@ export default defineConfig({
       "components/issue/pickers/assignee-picker-body.test.ts",
       "components/issue/new-issue-form.test.ts",
       "components/composer/message-composer.test.ts",
+      "components/auth/task-push-bridge.test.ts",
     ],
     passWithNoTests: true,
   },

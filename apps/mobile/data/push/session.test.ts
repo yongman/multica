@@ -10,21 +10,32 @@ const input = {
 };
 const mocks = vi.hoisted(() => ({
   native: {
-    status: vi.fn(), prepare: vi.fn(), retire: vi.fn(), takeTap: vi.fn(),
-    revocations: vi.fn(() => "[]"), ackRevoke: vi.fn(),
+    status: vi.fn(), prepare: vi.fn(), retire: vi.fn(), peekTap: vi.fn(),
+    revocations: vi.fn(() => "[]"), ackRevoke: vi.fn(), ackTap: vi.fn(),
   },
   api: { getPushConfig: vi.fn(), registerPush: vi.fn(), getPushTarget: vi.fn() },
 }));
 vi.mock("./native", () => ({ taskPush: mocks.native }));
-vi.mock("@/data/api", () => ({ api: mocks.api }));
+vi.mock("@/data/api", () => ({ api: mocks.api, ApiError: class extends Error { constructor(message: string, public status: number) { super(message); } } }));
 vi.mock("@/data/server-config-store", () => ({ getServerConfig: () => ({ apiUrl: "https://current.example.test/backend" }) }));
 
-import { clearPushSession, flushPushRevocations, resolvePushTap, synchronizePush, usePushStatus } from "./session";
+import { ApiError } from "@/data/api";
+import { acknowledgePushTap, clearPushSession, flushPushRevocations, resolvePushTap, synchronizePush, usePushStatus } from "./session";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => { resolve = r; });
   return { resolve, promise };
+}
+
+const target = { workspace_id: id, workspace: "test", issue_id: id, comment_id: null };
+function selectTap(overrides = {}) {
+  const raw = JSON.stringify({
+    v: "1", delivery_id: id, binding_id: id, backend_id: id,
+    generation: "7", expires_at: String(Math.floor(Date.now() / 1000) + 600), ...overrides,
+  });
+  mocks.native.peekTap.mockReturnValue(raw);
+  return raw;
 }
 
 beforeEach(() => {
@@ -38,6 +49,10 @@ beforeEach(() => {
   mocks.api.getPushConfig.mockResolvedValue({
     enabled: true, revocation_ticket: "synthetic-revoke-ticket",
     config: { project_id: input.project_id, backend_id: id, package_name: input.package_name },
+  });
+  mocks.native.peekTap.mockReturnValue("");
+  mocks.native.ackTap.mockImplementation((raw: string) => {
+    if (mocks.native.peekTap() === raw) mocks.native.peekTap.mockReturnValue("");
   });
   mocks.native.prepare.mockResolvedValue(JSON.stringify(input));
   mocks.api.registerPush.mockResolvedValue(undefined);
@@ -86,21 +101,21 @@ describe("task push session", () => {
 
   it("does not mark read on receipt or target resolution", async () => {
     await synchronizePush("user");
-    mocks.native.takeTap.mockReturnValue(JSON.stringify({
+    mocks.native.peekTap.mockReturnValue(JSON.stringify({
       v: "1", delivery_id: id, binding_id: id, backend_id: id,
       generation: "7", expires_at: String(Math.floor(Date.now() / 1000) + 600),
     }));
     const target = { workspace_id: id, workspace: "test", issue_id: id, comment_id: null };
     mocks.api.getPushTarget.mockResolvedValueOnce(target);
     expect(await resolvePushTap()).toEqual({ deliveryID: id, target });
-    mocks.native.takeTap.mockReturnValue("{}");
+    mocks.native.peekTap.mockReturnValue("{}");
     expect(await resolvePushTap()).toBeNull();
     expect(mocks.api.getPushTarget).toHaveBeenCalledTimes(1);
   });
 
   it("drops navigation if authentication changes during target fetch", async () => {
     await synchronizePush("user");
-    mocks.native.takeTap.mockReturnValue(JSON.stringify({
+    mocks.native.peekTap.mockReturnValue(JSON.stringify({
       v: "1", delivery_id: id, binding_id: id, backend_id: id,
       generation: "7", expires_at: String(Math.floor(Date.now() / 1000) + 600),
     }));
@@ -110,6 +125,108 @@ describe("task push session", () => {
     invalidateSessionEpoch();
     pending.resolve({ workspace_id: id, workspace: "test", issue_id: id, comment_id: null });
     expect(await opened).toBeNull();
+  });
+
+  it("preserves an in-flight tap when the same binding is refreshed", async () => {
+    await synchronizePush("user");
+    const raw = selectTap();
+    const pending = deferred<typeof target>();
+    mocks.api.getPushTarget.mockReturnValueOnce(pending.promise);
+    const opening = resolvePushTap();
+    await synchronizePush("user");
+    pending.resolve(target);
+    expect(await opening).toEqual({ deliveryID: id, target });
+    expect(mocks.native.ackTap).not.toHaveBeenCalled();
+    acknowledgePushTap(id);
+    expect(mocks.native.ackTap).toHaveBeenCalledWith(raw);
+    expect(await resolvePushTap()).toBeNull();
+  });
+
+  it.each([new Error("offline"), new ApiError("timeout", 0), new ApiError("timeout", 408),
+    new ApiError("throttle", 429), new ApiError("unavailable", 503)])(
+    "retains a tap after a transient lookup failure: %s", async (error) => {
+      await synchronizePush("user");
+      const raw = selectTap();
+      mocks.api.getPushTarget.mockRejectedValueOnce(error);
+      expect(await resolvePushTap()).toBeNull();
+      expect(mocks.native.ackTap).not.toHaveBeenCalled();
+      expect(mocks.native.peekTap()).toBe(raw);
+      await synchronizePush("user");
+      mocks.api.getPushTarget.mockResolvedValueOnce(target);
+      expect(await resolvePushTap()).toEqual({ deliveryID: id, target });
+      acknowledgePushTap(id);
+      expect(mocks.native.peekTap()).toBe("");
+    },
+  );
+
+  it.each([null, 400, 401, 403, 404, 410])("discards an inaccessible target: %s", async (code) => {
+    await synchronizePush("user");
+    const raw = selectTap();
+    if (code) mocks.api.getPushTarget.mockRejectedValueOnce(new ApiError("inaccessible", code));
+    else mocks.api.getPushTarget.mockResolvedValueOnce(null);
+    expect(await resolvePushTap()).toBeNull();
+    expect(mocks.native.ackTap).toHaveBeenCalledWith(raw);
+    expect(await resolvePushTap()).toBeNull();
+    expect(mocks.api.getPushTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["expiry", "binding", "backend", "session", "retirement"])(
+    "does not revive a pending tap after %s", async (change) => {
+      await synchronizePush("user");
+      const raw = selectTap();
+      mocks.api.getPushTarget.mockRejectedValueOnce(new Error("offline"));
+      expect(await resolvePushTap()).toBeNull();
+      if (change === "expiry") {
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 601_000);
+      } else if (change === "session") {
+        invalidateSessionEpoch();
+        clearPushSession();
+      } else if (change === "retirement") {
+        mocks.native.status.mockReturnValueOnce({ ...mocks.native.status(), permission: false });
+        await synchronizePush("user");
+      } else {
+        const otherID = "4f4aad99-5e94-47ef-9e02-281abf016fa4";
+        mocks.native.prepare.mockResolvedValueOnce(JSON.stringify({
+          ...input, [change === "binding" ? "binding_id" : "backend_id"]: otherID,
+        }));
+        await synchronizePush("user");
+      }
+      expect(await resolvePushTap()).toBeNull();
+      acknowledgePushTap(id);
+      expect(mocks.api.getPushTarget).toHaveBeenCalledTimes(1);
+      if (change !== "session" && change !== "retirement") {
+        expect(mocks.native.ackTap).toHaveBeenCalledWith(raw);
+      }
+      vi.restoreAllMocks();
+    },
+  );
+
+  it("does not issue concurrent lookups or let an old acknowledgement remove a newer tap", async () => {
+    await synchronizePush("user");
+    const raw = selectTap();
+    const pending = deferred<typeof target>();
+    mocks.api.getPushTarget.mockReturnValueOnce(pending.promise);
+    const opening = resolvePushTap();
+    expect(await resolvePushTap()).toBeNull();
+    expect(mocks.api.getPushTarget).toHaveBeenCalledTimes(1);
+    pending.resolve(target);
+    expect(await opening).toEqual({ deliveryID: id, target });
+    const newer = selectTap({ delivery_id: "4f4aad99-5e94-47ef-9e02-281abf016fa4" });
+    acknowledgePushTap(id);
+    expect(mocks.native.ackTap).toHaveBeenCalledWith(raw);
+    expect(mocks.native.peekTap()).toBe(newer);
+  });
+
+  it("drops an in-flight result after actual binding rotation", async () => {
+    await synchronizePush("user");
+    selectTap();
+    const pending = deferred<typeof target>();
+    mocks.api.getPushTarget.mockReturnValueOnce(pending.promise);
+    const opening = resolvePushTap();
+    mocks.native.prepare.mockResolvedValueOnce(JSON.stringify({ ...input, generation: 8 }));
+    await synchronizePush("user");
+    pending.resolve(target);
+    expect(await opening).toBeNull();
   });
 
   it("retries offline revocations against their original backend without a login token", async () => {

@@ -92,6 +92,10 @@ workspace slug, issue and optional comment or failed-run anchor. Receiving or re
 alert does not read the inbox. A focused, successfully loaded issue reads its
 active unsnoozed notification group through the existing issue-read endpoint;
 normal inbox events refresh other clients and authoritative unread counts.
+The selected tap remains pending until navigation succeeds. Network failures,
+timeouts and temporary server errors retry on resume or reconnect within the
+same binding and session. Expired, retired and inaccessible targets are
+discarded.
 
 ## Lifecycle and reliability
 
@@ -141,7 +145,9 @@ have a 20-second deadline; transport requests have a 15-second timeout.
 
 The initial TTL is at most one hour. Retries keep only the **remaining** TTL,
 use exponential delays, respect bounded `Retry-After`, and stop after six
-attempts or expiry. An invalid payload does not delete a valid token; only
+attempts or expiry. Quota rejections wait at least one minute, including when
+`Retry-After` is absent or shorter; longer provider delays still apply.
+An invalid payload does not delete a valid token; only
 FCM's explicit `UNREGISTERED` invalidates an endpoint. Provider acceptance is
 stored separately from terminal suppression/error outcomes. Completed queue
 history is removed after seven days; expired registrations lose tokens after
@@ -190,4 +196,5 @@ Official references:
 - [FCM HTTP v1 authorization and sends](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
 - [Android receiving behavior](https://firebase.google.com/docs/cloud-messaging/android/receive-messages)
 - [FCM priority and processing limits](https://firebase.google.com/docs/cloud-messaging/android/message-priority)
+- [FCM error codes and quota backoff](https://firebase.google.com/docs/cloud-messaging/error-codes)
 - [Android notification permissions](https://developer.android.com/develop/ui/views/notifications/notification-permission)

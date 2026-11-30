@@ -3,6 +3,8 @@ package mobilepush
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -276,5 +278,52 @@ func TestTargetPreservesFailedRunAnchor(t *testing.T) {
 	target, err := s.Target(context.Background(), d.ID, f.UserID)
 	if err != nil || target.CommentID == nil || *target.CommentID != taskID {
 		t.Fatalf("failed run anchor missing: %+v %v", target, err)
+	}
+}
+
+func TestQuotaRetryScheduling(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, outcome string
+		attempts              int
+		ttl, delay            time.Duration
+	}{
+		{"absent", "", "pending", 1, time.Hour, time.Minute},
+		{"invalid", "invalid", "pending", 1, time.Hour, time.Minute},
+		{"short", "15", "pending", 1, time.Hour, time.Minute},
+		{"long", "180", "pending", 1, time.Hour, 3 * time.Minute},
+		{"expiry before floor", "", "retry", 1, 45 * time.Second, time.Minute},
+		{"expiry before provider delay", "180", "retry", 1, 2 * time.Minute, 3 * time.Minute},
+		{"attempt limit", "", "retry", 6, time.Hour, 16 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _, _ := pushFixture(t)
+			d := deliveryFor(t, s, notification(t, f, f.Issue(t, "Quota retry")))
+			d.LeaseID, d.Attempts, d.ExpiresAt = uuid.NewString(), tc.attempts, time.Now().Add(tc.ttl)
+			f.Exec(t, `UPDATE mobile_push_delivery SET lease_id=$2,attempts=$3,expires_at=$4 WHERE id=$1`,
+				d.ID, d.LeaseID, d.Attempts, d.ExpiresAt)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer provider.Close()
+			sender := FCMSender{Client: provider.Client(), Endpoint: provider.URL}
+			result := sender.Send(context.Background(), d.Message)
+			before := time.Now()
+			if err := s.finish(context.Background(), d, result); err != nil {
+				t.Fatal(err)
+			}
+			var outcome string
+			var next time.Time
+			var lease *string
+			if err := s.Pool.QueryRow(context.Background(),
+				"SELECT outcome,next_attempt_at,lease_id::text FROM mobile_push_delivery WHERE id=$1", d.ID,
+			).Scan(&outcome, &next, &lease); err != nil {
+				t.Fatal(err)
+			}
+			if outcome != tc.outcome || lease != nil ||
+				next.Before(before.Add(tc.delay-time.Second)) || next.After(time.Now().Add(tc.delay+time.Second)) {
+				t.Fatalf("outcome=%s next=%v lease=%v; want %s after %v", outcome, next, lease, tc.outcome, tc.delay)
+			}
+		})
 	}
 }

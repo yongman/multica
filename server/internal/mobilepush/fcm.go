@@ -134,7 +134,12 @@ func (s *FCMSender) Send(ctx context.Context, m Message) Result {
 	// A generic INVALID_ARGUMENT may describe our payload. It is not evidence
 	// that a registration token should be deleted.
 	if resp.StatusCode == 429 || resp.StatusCode >= 500 {
-		return Result{Outcome: "retry", RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
+		// FCM quota exhaustion requires at least a one-minute initial backoff.
+		if resp.StatusCode == 429 {
+			delay = max(delay, time.Minute)
+		}
+		return Result{Outcome: "retry", RetryAfter: delay}
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return Result{Outcome: "configuration"}

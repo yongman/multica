@@ -5,7 +5,7 @@ import { router } from "expo-router";
 import { useAuthStore } from "@/data/auth-store";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { taskPush } from "@/data/push/native";
-import { clearPushSession, flushPushRevocations, resolvePushTap, synchronizePush } from "@/data/push/session";
+import { acknowledgePushTap, clearPushSession, flushPushRevocations, resolvePushTap, synchronizePush } from "@/data/push/session";
 
 /** Mounted once per app. Realtime updates caches; only FCM displays alerts. */
 export function TaskPushBridge() {
@@ -14,7 +14,7 @@ export function TaskPushBridge() {
     if (!taskPush) return;
     let disposed = false;
     const at = currentSessionEpoch();
-    const refresh = async () => {
+    const refreshOnce = async () => {
       void flushPushRevocations();
       if (!userID || disposed || sessionEpochChanged(at)) return;
       await synchronizePush(userID);
@@ -29,6 +29,20 @@ export function TaskPushBridge() {
           highlight: target.comment_id ?? undefined, h: deliveryID,
         },
       });
+      acknowledgePushTap(deliveryID);
+    };
+    let refreshing = false;
+    let rerun = false;
+    const refresh = async () => {
+      if (refreshing) { rerun = true; return; }
+      refreshing = true;
+      try {
+        do {
+          rerun = false;
+          await refreshOnce();
+        } while (rerun && !disposed && !sessionEpochChanged(at));
+      } catch { /* A failed navigation retains the tap for the next refresh. */ }
+      finally { refreshing = false; }
     };
     if (!userID) {
       taskPush.retire();
