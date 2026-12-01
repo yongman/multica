@@ -30,6 +30,18 @@ export function groupIssuesByStatus(
     if (list) list.push(issue);
     else byStatus.set(issue.status, [issue]);
   }
+  return sortIssueSections(
+    [...byStatus].map(([status, data]) => ({ status, data })), entries, order,
+  );
+}
+
+/** Also orders count-only sections before any rows have been requested. */
+export function sortIssueSections<T extends IssueSection>(
+  sections: T[],
+  entries: IssueStatusEntry[] = [],
+  order: "catalog" | "workflow" = "catalog",
+): T[] {
+  const byStatus = new Map(sections.map((section) => [section.status, section.data]));
   const entryByKey = new Map(entries.map((entry) => [entry.key, entry]));
   const rank = (key: string) => STATUS_CATEGORIES.indexOf(
     issueStatusCategory({ status: key, status_category: entryByKey.get(key)?.category ?? byStatus.get(key)?.[0]?.status_category }) ?? "unstarted",
@@ -38,7 +50,7 @@ export function groupIssuesByStatus(
     WORKFLOW_ORDER.get(normalizeStage(key)) ??
     WORKFLOW_ORDER.get(normalizeStage(entryByKey.get(key)?.name ?? "")) ??
     [0.5, 2.5, 5.5, 6.5][rank(key)];
-  return [...byStatus].sort(([a], [b]) => {
+  return [...sections].sort(({ status: a }, { status: b }) => {
     if (order === "workflow") {
       const workflow = workflowRank(a) - workflowRank(b);
       if (workflow) return workflow;
@@ -51,5 +63,5 @@ export function groupIssuesByStatus(
     if (position) return position;
     if (aBuilt !== -1 || bBuilt !== -1) return (aBuilt === -1 ? 99 : aBuilt) - (bBuilt === -1 ? 99 : bBuilt);
     return a.localeCompare(b);
-  }).map(([status, data]) => ({ status, data }));
+  });
 }
