@@ -11,9 +11,8 @@
  *    inbox is cross-workspace; mobile's inbox is a single-workspace list, so
  *    reading the store is both simpler and the only correct option.
  * 2. **No `isPending` / `isError` / `retry`.** Web needs those because its
- *    board routes a status FILTER to server-side column branches and must hold
- *    its loading state rather than guess. Mobile filters client-side over an
- *    already-fetched list and groups on the concrete status key, so
+ *    board must resolve its status filters before loading branches. Mobile's
+ *    grouped-count responses supply the concrete keys without the catalog, so
  *    nothing here blocks on the catalog — a catalog that never arrives degrades
  *    to built-in labels or the raw custom key, without dropping any rows.
  */

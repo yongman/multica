@@ -15,6 +15,7 @@ import type {
   TimelineEntry,
 } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { patchGroupedIssueLabels } from "./issue-group-refresh";
 import { refreshQuery } from "./query-refresh";
 
 type TimelinePredicate = (entry: TimelineEntry) => boolean;
@@ -600,6 +601,7 @@ export function patchIssueLabels(
   ) {
     return;
   }
+  patchGroupedIssueLabels(qc, wsId, issueId, labels, issueRevision);
   const applyLabels = (issue: Issue) =>
     issue.id === issueId && acceptsRevision(issue.revision, issueRevision)
       ? { ...issue, labels }

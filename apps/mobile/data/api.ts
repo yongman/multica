@@ -31,6 +31,10 @@ import type {
   InboxWorkspaceUnread,
   Issue,
   IssueLabelsResponse,
+  IssueTableGroupsRequest,
+  IssueTableGroupsResponse,
+  IssueTableRowsRequest,
+  IssueTableRowsResponse,
   Label,
   IssueReaction,
   ListIssuesParams,
@@ -70,8 +74,12 @@ import {
   RefreshSessionResponseSchema,
   EMPTY_LIST_ISSUE_STATUSES_RESPONSE,
   EMPTY_LIST_ISSUES_RESPONSE,
+  EMPTY_ISSUE_TABLE_GROUPS_RESPONSE,
+  EMPTY_ISSUE_TABLE_ROWS_RESPONSE,
   EMPTY_TIMELINE_ENTRIES,
   IssueSchema,
+  IssueTableGroupsResponseSchema,
+  IssueTableRowsResponseSchema,
   ListIssuesResponseSchema,
   ListIssueStatusesResponseSchema,
   TimelineEntriesSchema,
@@ -608,6 +616,36 @@ class ApiClient {
   }
 
   // --- Issues ---
+  async listIssueGroups(
+    body: IssueTableGroupsRequest,
+    opts?: { signal?: AbortSignal; workspaceSlug?: string },
+  ): Promise<IssueTableGroupsResponse> {
+    return this.fetchValidatedWith(
+      "/api/issues/table/groups",
+      IssueTableGroupsResponseSchema,
+      EMPTY_ISSUE_TABLE_GROUPS_RESPONSE,
+      {
+        method: "POST", body: JSON.stringify(body), signal: opts?.signal,
+        headers: opts?.workspaceSlug ? { "X-Workspace-Slug": opts.workspaceSlug } : undefined,
+      },
+    );
+  }
+
+  async listIssueRows(
+    body: IssueTableRowsRequest,
+    opts?: { signal?: AbortSignal; workspaceSlug?: string },
+  ): Promise<IssueTableRowsResponse> {
+    return this.fetchValidatedWith(
+      "/api/issues/table/rows",
+      IssueTableRowsResponseSchema,
+      EMPTY_ISSUE_TABLE_ROWS_RESPONSE,
+      {
+        method: "POST", body: JSON.stringify(body), signal: opts?.signal,
+        headers: opts?.workspaceSlug ? { "X-Workspace-Slug": opts.workspaceSlug } : undefined,
+      },
+    );
+  }
+
   async listIssues(
     params: ListIssuesParams = {},
     opts?: { signal?: AbortSignal },

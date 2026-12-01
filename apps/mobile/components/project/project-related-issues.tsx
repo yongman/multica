@@ -1,15 +1,15 @@
 /** Project issues use concrete status sections, like the other issue lists. */
 import { View } from "react-native";
-import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IssueSectionHeader } from "@/components/issue/issue-section-header";
+import { IssueSectionFooter } from "@/components/issue/issue-section-footer";
 import { IssueRow } from "@/components/issue/issue-row";
 import { IssuesLoading } from "@/components/issue/issues-loading";
-import { projectIssuesOptions } from "@/data/queries/projects";
+import { issueGroupQuery } from "@/data/queries/issue-groups";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useIssueSections } from "@/lib/use-issue-sections";
+import { usePagedIssueSections } from "@/lib/use-paged-issue-sections";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
 import { useT } from "@/lib/i18n";
 
@@ -22,13 +22,9 @@ export function ProjectRelatedIssues({ projectId, onCreateIssue }: Props) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useT("issues");
-  const { data, isLoading, error, refetch } = useQuery(
-    projectIssuesOptions(wsId, projectId),
-  );
-
   const catalog = useIssueStatuses();
-  const { sections, toggleSection } = useIssueSections(
-    data ?? [], catalog.statuses, `${wsId}:${projectId}`,
+  const { sections, total, toggleSection, isLoading, error, refetch } = usePagedIssueSections(
+    wsId, issueGroupQuery({ projectId }), catalog.statuses,
   );
 
   const navigateToIssue = (id: string) => {
@@ -64,12 +60,13 @@ export function ProjectRelatedIssues({ projectId, onCreateIssue }: Props) {
           </Button>
         )}
       </View>
-      {!data?.length && (
+      {total === 0 && (
         <View className="px-4 py-3">
           <Text className="text-sm text-muted-foreground">{t("list.empty")}</Text>
         </View>
       )}
-      {sections.map(({ status, count, expanded, data: issues }) => {
+      {sections.map((section) => {
+        const { status, count, expanded, data: issues } = section;
         return (
           <View key={status}>
             <IssueSectionHeader
@@ -86,6 +83,7 @@ export function ProjectRelatedIssues({ projectId, onCreateIssue }: Props) {
                 onPress={() => navigateToIssue(issue.id)}
               />
             ))}
+            <IssueSectionFooter section={section} />
           </View>
         );
       })}

@@ -41,6 +41,7 @@ import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
 import { agentListOptions } from "@/data/queries/agents";
 import { memberListOptions } from "@/data/queries/members";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { refreshIssueGroups } from "@/data/realtime/issue-group-refresh";
 import { useDeleteProject } from "@/data/mutations/projects";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
@@ -71,6 +72,8 @@ export default function ProjectDetail() {
       qc.invalidateQueries({
         queryKey: issueKeys.projectList(wsId, id),
       }),
+      refreshIssueGroups(qc, wsId, (query) =>
+        query.scope.kind === "project" && query.scope.project_id === id),
     ]);
   }, [detail, qc, wsId, id]);
 
