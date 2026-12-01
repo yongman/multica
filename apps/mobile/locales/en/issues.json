@@ -47,6 +47,7 @@
     "due_date": "Due date"
   },
   "list": {
+    "load_more": "Load more",
     "empty": "No issues match your filters",
     "count_other": "{{count}} issues",
     "search_placeholder": "Search issues and projects"

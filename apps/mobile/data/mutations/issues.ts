@@ -34,6 +34,7 @@ import { api, type QuickCreateIssueRequest } from "@/data/api";
 import { isBuiltInIssueStatus, isOpenIssueCategory, issueStatusCategory, statusCategoryOfKey } from "@/lib/issue-status";
 import { appConfigOptions } from "@/data/queries/billing";
 import { issueKeys } from "@/data/queries/issues";
+import { refreshIssueGroups } from "@/data/realtime/issue-group-refresh";
 import { issueStatusListOptions } from "@/data/queries/issue-statuses";
 import { inboxKeys } from "@/data/queries/inbox";
 import { useAuthStore } from "@/data/auth-store";
@@ -614,6 +615,7 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
       qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
       qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
       qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
+      void refreshIssueGroups(qc, wsId);
     },
   });
 }
@@ -724,6 +726,7 @@ export function useCreateIssue() {
   return useSessionMutation({
     mutationFn: (body: CreateIssueRequest) => api.createIssue(body),
     onSuccess: (_issue, { project_id }) => {
+      void refreshIssueGroups(qc, wsId);
       if (project_id) {
         qc.invalidateQueries({ queryKey: issueKeys.projectList(wsId, project_id), exact: true });
       }
@@ -769,6 +772,7 @@ export function useDeleteIssue() {
       qc.removeQueries({ queryKey: issueKeys.activeTasks(wsId, id) });
       qc.removeQueries({ queryKey: issueKeys.tasks(wsId, id) });
       qc.invalidateQueries({ queryKey: listKey });
+      void refreshIssueGroups(qc, wsId);
       qc.invalidateQueries({ queryKey: myAllKey });
     },
   });

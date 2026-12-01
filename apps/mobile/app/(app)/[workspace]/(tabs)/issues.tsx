@@ -1,13 +1,11 @@
 /**
  * Workspace-wide Issues page. Mirrors web `packages/views/issues/components/
- * issues-page.tsx:32-94`: fetch every issue in the workspace, expose
+ * issues-page.tsx:32-94`: expose
  * `all / members / agents` scope tabs, group by status, allow status +
  * priority filtering.
  *
- * Scope is a **client-side** filter on `assignee_type` — matches web
- * `issues-page.tsx:90-94`. This keeps `issueListOptions(wsId)` workspace-
- * scoped (no scope param on the wire), so `issueKeys.list(wsId)` and
- * `useIssuesRealtime` need no changes.
+ * Counts and independently paged status branches share server-side filters.
+ * Done stays count-only until expanded.
  *
  * Differences vs My Issues (`(tabs)/my-issues.tsx`):
  *   - Workspace-wide list (all issues), not user-scoped.
@@ -20,9 +18,7 @@
  * are deferred — power-user features with non-trivial picker cost; ship
  * after the parity-critical scope tabs land.
  */
-import { useMemo } from "react";
 import { Pressable, SectionList, View } from "react-native";
-import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type {
@@ -34,9 +30,10 @@ import { Button } from "@/components/ui/button";
 import { Header } from "@/components/ui/header";
 import { HeaderActions } from "@/components/ui/app-header-actions";
 import { IssueSectionHeader } from "@/components/issue/issue-section-header";
+import { IssueSectionFooter } from "@/components/issue/issue-section-footer";
 import { IssueRow } from "@/components/issue/issue-row";
 import { IssuesLoading } from "@/components/issue/issues-loading";
-import { issueListOptions } from "@/data/queries/issues";
+import { issueGroupQuery } from "@/data/queries/issue-groups";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   useIssuesViewStore,
@@ -46,8 +43,7 @@ import { useClearFiltersOnWorkspaceChange } from "@/lib/use-clear-filters-on-wor
 import { PRIORITY_LABEL } from "@/lib/issue-status";
 import { useT } from "@/lib/i18n";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
-import { useIssueSections } from "@/lib/use-issue-sections";
-import { filterIssues } from "@/lib/filter-issues";
+import { usePagedIssueSections } from "@/lib/use-paged-issue-sections";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 
@@ -81,36 +77,11 @@ export default function IssuesPage() {
     wsId,
   );
 
-  const { data, isLoading, error, refetch, isRefetching } = useQuery(
-    issueListOptions(wsId),
-  );
-
-  // Only the active-filter chips need the catalog — sections group on the
-  // category the server already resolved onto each issue. (MUL-6243)
   const catalog = useIssueStatuses();
-
-  // Scope pre-filter — mirrors web `issues-page.tsx:90-94`. Applied before
-  // status/priority filtering so chip filters operate on the visible slice.
-  const scopedIssues = useMemo(() => {
-    const allIssues = data ?? [];
-    if (scope === "members") {
-      return allIssues.filter((i) => i.assignee_type === "member");
-    }
-    if (scope === "agents") {
-      return allIssues.filter(
-        (i) => i.assignee_type === "agent" || i.assignee_type === "squad",
-      );
-    }
-    return allIssues;
-  }, [data, scope]);
-
-  const filtered = useMemo(
-    () => filterIssues(scopedIssues, statusFilters, priorityFilters),
-    [scopedIssues, statusFilters, priorityFilters],
-  );
-
-  const { sections, toggleSection } = useIssueSections(
-    filtered, catalog.statuses, wsId ?? "",
+  const { sections, total, toggleSection, isLoading, error, refetch, isRefetching } = usePagedIssueSections(
+    wsId,
+    issueGroupQuery({ scope, statuses: statusFilters, priorities: priorityFilters }),
+    catalog.statuses,
   );
 
   const hasActiveFilters =
@@ -120,7 +91,7 @@ export default function IssuesPage() {
     label: t(`tabs.${value}`),
   }));
 
-  const showEmptyState = !isLoading && !error && filtered.length === 0;
+  const showEmptyState = !isLoading && !error && total === 0;
 
   return (
     <View className="flex-1 bg-background">
@@ -182,6 +153,7 @@ export default function IssuesPage() {
               onPress={() => toggleSection(section.status)}
             />
           )}
+          renderSectionFooter={({ section }) => <IssueSectionFooter section={section} />}
           contentContainerClassName="pb-6"
           renderItem={({ item }) => (
             <IssueRow
