@@ -72,7 +72,8 @@ export default function ProjectDetail() {
       qc.invalidateQueries({
         queryKey: issueKeys.projectList(wsId, id),
       }),
-      refreshIssueGroups(qc, wsId),
+      refreshIssueGroups(qc, wsId, (query) =>
+        query.scope.kind === "project" && query.scope.project_id === id),
     ]);
   }, [detail, qc, wsId, id]);
 

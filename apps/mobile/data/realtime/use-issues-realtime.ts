@@ -5,7 +5,7 @@
  *
  * issue:created     — prepend to the workspace list and invalidate the
  *                     target project list for server-defined ordering.
- * issue:updated     — patch the flat cache and refresh grouped counts.
+ * issue:updated     — patch display fields, refresh affected memberships.
  * issue:deleted     — strip from the list.
  * issue_labels:changed — handled by `patchIssueLabels` in the shared
  *                     updaters (already patches `list(wsId)` too — see
@@ -23,7 +23,12 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { refreshIssueGroups } from "./issue-group-refresh";
+import {
+  createIssueInGroups,
+  deleteIssueFromGroups,
+  refreshIssueGroups,
+  updateIssueGroups,
+} from "./issue-group-refresh";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   applyIssueCreated,
@@ -43,16 +48,19 @@ export function useIssuesRealtime() {
 
       return [
         ws.on("issue:created", (payload) => {
+          void createIssueInGroups(qc, wsId, payload.issue);
           applyIssueCreated(qc, wsId, payload.issue);
-          void refreshIssueGroups(qc, wsId);
         }),
         ws.on("issue:updated", (payload) => {
+          void updateIssueGroups(qc, wsId, payload.issue, {
+            projectChanged: payload.project_changed,
+            membershipChanged: payload.status_changed || payload.assignee_changed,
+          });
           patchIssuesList(qc, wsId, payload.issue);
-          void refreshIssueGroups(qc, wsId);
         }),
         ws.on("issue:deleted", (payload) => {
+          void deleteIssueFromGroups(qc, wsId, payload.issue_id);
           removeFromIssuesList(qc, wsId, payload.issue_id);
-          void refreshIssueGroups(qc, wsId);
         }),
         ws.onReconnect(invalidateList),
       ];

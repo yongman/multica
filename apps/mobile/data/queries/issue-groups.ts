@@ -7,9 +7,35 @@ import type {
 } from "@multica/core/types";
 import { api } from "@/data/api";
 import { i18n } from "@/lib/i18n/singleton";
+import { currentSessionEpoch, assertCurrentSession } from "@/data/session-epoch";
+import { discardSupersededIssuePages } from "@/data/realtime/issue-group-refresh";
 import { issueKeys } from "./issue-keys";
 
 export const ISSUE_GROUP_PAGE_SIZE = 30;
+
+export interface IssueGroupSnapshot {
+  groups: IssueTableGroupDescriptor[];
+  total: number;
+  generation: number;
+}
+
+async function captureQueryScope(wsId: string | null, signal: AbortSignal) {
+  const epoch = currentSessionEpoch();
+  // Keep native persistence out of key-only consumers and cache updaters.
+  const { useWorkspaceStore } = await import("@/data/workspace-store");
+  const workspaceSlug = useWorkspaceStore.getState().currentWorkspaceSlug;
+  const assertCurrent = () => {
+    assertCurrentSession(epoch);
+    const current = useWorkspaceStore.getState();
+    if (!wsId || current.currentWorkspaceId !== wsId ||
+        !workspaceSlug || current.currentWorkspaceSlug !== workspaceSlug) {
+      throw new Error("Workspace changed");
+    }
+    if (signal.aborted) throw new Error("Request aborted");
+  };
+  assertCurrent();
+  return { workspaceSlug: workspaceSlug!, assertCurrent };
+}
 
 /** Counts and rows must use the same server filters, including sub-issues. */
 export function issueGroupQuery({
@@ -42,15 +68,18 @@ export function issueGroupQuery({
 export const issueGroupsOptions = (wsId: string | null, query: IssueTableQuerySpec) =>
   queryOptions({
     queryKey: [...issueKeys.grouped(wsId), "counts", query] as const,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, client }): Promise<IssueGroupSnapshot> => {
+      const scope = await captureQueryScope(wsId, signal);
       const groups: IssueTableGroupDescriptor[] = [];
       let cursor: string | null = null;
       const seen = new Set<string>();
       let total = 0;
       do {
+        scope.assertCurrent();
         const page = await api.listIssueGroups({
           query, group: { kind: "status" }, page: { limit: 100, cursor },
-        }, { signal });
+        }, { signal, workspaceSlug: scope.workspaceSlug });
+        scope.assertCurrent();
         if (!page.query_fingerprint || (page.next_cursor && seen.has(page.next_cursor))) {
           throw new Error(i18n.t("issues:errors.incomplete_list"));
         }
@@ -59,7 +88,12 @@ export const issueGroupsOptions = (wsId: string | null, query: IssueTableQuerySp
         cursor = page.next_cursor;
         if (cursor) seen.add(cursor);
       } while (cursor);
-      return { groups, total };
+      const previous = client.getQueryData<IssueGroupSnapshot>([
+        ...issueKeys.grouped(wsId), "counts", query,
+      ]);
+      const generation = (previous?.generation ?? 0) + 1;
+      discardSupersededIssuePages(client, wsId, query, generation);
+      return { groups, total, generation };
     },
     enabled: !!wsId,
   });
@@ -73,6 +107,8 @@ export const issueGroupRowsOptions = (
 ) => queryOptions({
   queryKey: [...issueKeys.grouped(wsId), "rows", query, generation, groupKey, cursor] as const,
   queryFn: async ({ signal }) => {
+    const scope = await captureQueryScope(wsId, signal);
+    scope.assertCurrent();
     const page = await api.listIssueRows({
       query,
       group: { kind: "status" },
@@ -80,7 +116,8 @@ export const issueGroupRowsOptions = (
       hierarchy: { enabled: false },
       parent_id: null,
       page: { limit: ISSUE_GROUP_PAGE_SIZE, cursor },
-    }, { signal });
+    }, { signal, workspaceSlug: scope.workspaceSlug });
+    scope.assertCurrent();
     if (!page.query_fingerprint || (page.next_cursor && page.next_cursor === cursor)) {
       throw new Error(i18n.t("issues:errors.incomplete_list"));
     }

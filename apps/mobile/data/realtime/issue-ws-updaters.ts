@@ -15,7 +15,7 @@ import type {
   TimelineEntry,
 } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { refreshIssueGroups } from "./issue-group-refresh";
+import { patchGroupedIssue } from "./issue-group-refresh";
 import { refreshQuery } from "./query-refresh";
 
 type TimelinePredicate = (entry: TimelineEntry) => boolean;
@@ -590,7 +590,6 @@ export function patchIssueLabels(
   labels: Label[],
   issueRevision?: number,
 ) {
-  void refreshIssueGroups(qc, wsId);
   if (
     isOlderThanRecordedAuxiliaryProjection(
       qc,
@@ -602,6 +601,7 @@ export function patchIssueLabels(
   ) {
     return;
   }
+  patchGroupedIssue(qc, wsId, { id: issueId, labels, revision: issueRevision });
   const applyLabels = (issue: Issue) =>
     issue.id === issueId && acceptsRevision(issue.revision, issueRevision)
       ? { ...issue, labels }

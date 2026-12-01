@@ -16,7 +16,7 @@ export function usePagedIssueSections(
 
   // A refreshed count snapshot can reflect moved/deleted rows. Discard its
   // previous cursor chain so those rows cannot survive in an old tail page.
-  const generation = counts.dataUpdatedAt;
+  const generation = counts.data?.generation ?? 0;
   const identity = `${scope}:${generation}`;
   const [paging, setPaging] = useState<{
     identity: string;

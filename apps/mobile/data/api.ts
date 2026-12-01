@@ -613,25 +613,31 @@ class ApiClient {
   // --- Issues ---
   async listIssueGroups(
     body: IssueTableGroupsRequest,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceSlug?: string },
   ): Promise<IssueTableGroupsResponse> {
     return this.fetchValidatedWith(
       "/api/issues/table/groups",
       IssueTableGroupsResponseSchema,
       EMPTY_ISSUE_TABLE_GROUPS_RESPONSE,
-      { method: "POST", body: JSON.stringify(body), signal: opts?.signal },
+      {
+        method: "POST", body: JSON.stringify(body), signal: opts?.signal,
+        headers: opts?.workspaceSlug ? { "X-Workspace-Slug": opts.workspaceSlug } : undefined,
+      },
     );
   }
 
   async listIssueRows(
     body: IssueTableRowsRequest,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceSlug?: string },
   ): Promise<IssueTableRowsResponse> {
     return this.fetchValidatedWith(
       "/api/issues/table/rows",
       IssueTableRowsResponseSchema,
       EMPTY_ISSUE_TABLE_ROWS_RESPONSE,
-      { method: "POST", body: JSON.stringify(body), signal: opts?.signal },
+      {
+        method: "POST", body: JSON.stringify(body), signal: opts?.signal,
+        headers: opts?.workspaceSlug ? { "X-Workspace-Slug": opts.workspaceSlug } : undefined,
+      },
     );
   }
 
