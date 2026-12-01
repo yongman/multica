@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { QueryClient } from "@tanstack/react-query";
-import type { Issue } from "@multica/core/types";
+import type { Issue, Label } from "@multica/core/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueGroupQuery, issueGroupsOptions, issueGroupRowsOptions } from "@/data/queries/issue-groups";
 import { issueKeys } from "@/data/queries/issue-keys";
@@ -11,6 +11,7 @@ import {
   deleteIssueFromGroups,
   patchGroupedIssue,
 } from "./issue-group-refresh";
+import { patchIssueDetail, patchIssueLabels } from "./issue-ws-updaters";
 
 vi.mock("@/data/api", () => ({ api: {} }));
 
@@ -25,7 +26,7 @@ function seed(projectId?: string, issue = task("a", projectId ?? "project-a")) {
   const query = issueGroupQuery({ projectId });
   const counts = issueGroupsOptions(wsId, query);
   qc.setQueryData(counts.queryKey, { groups: [], total: 60, generation: 1 });
-  const rows = [null, "tail"].map((cursor) => issueGroupRowsOptions(wsId, query, "status:done", 1, cursor));
+  const rows = [null, "tail"].map((cursor) => issueGroupRowsOptions(wsId, query, `status:${issue.status}`, 1, cursor));
   for (const row of rows) qc.setQueryData(row.queryKey, {
     query_fingerprint: "snapshot", group_key: "status:done", parent_id: null,
     total: 60, branch_total: 60, rows: [{ issue, direct_child_count: 0 }], next_cursor: "next",
@@ -105,15 +106,53 @@ describe("grouped issue event routing", () => {
     for (const list of [a, b]) expect(qc.getQueryState(list.counts.queryKey)?.isInvalidated).toBe(true);
   });
 
-  it("patches labels without restarting pagination and ignores older row revisions", () => {
+  it("patches full snapshots without restarting pagination and ignores older row revisions", () => {
     const a = seed("project-a");
-    patchGroupedIssue(qc, wsId, { id: "a", labels: [], revision: 2 });
+    patchGroupedIssue(qc, wsId, { id: "a", title: "Latest", revision: 2 });
     patchGroupedIssue(qc, wsId, { id: "a", title: "Stale", revision: 1 });
     expect(qc.getQueryData(a.rows[1]!.queryKey)?.rows[0]?.issue).toMatchObject({
-      title: "Original", labels: [], revision: 2,
+      title: "Latest", revision: 2,
     });
     expect(qc.getQueryState(a.counts.queryKey)?.isInvalidated).toBe(false);
   });
+
+  it.each([undefined, "project-a"])(
+    "applies an earlier status move after later labels without losing either projection (project: %s)",
+    async (projectId) => {
+      const original = { ...task("a", "project-a"), status: "todo", labels: [] } as Issue;
+      const list = seed(projectId, original);
+      const labels = [{ id: "latest-label", name: "Latest" }] as Label[];
+      qc.setQueryData(issueKeys.detail(wsId, original.id), original);
+      patchIssueLabels(qc, wsId, original.id, labels, 3);
+      for (const page of list.rows) {
+        expect(qc.getQueryData(page.queryKey)?.rows[0]?.issue).toMatchObject({
+          status: "todo", revision: 1, labels,
+        });
+      }
+      expect(qc.getQueryState(list.counts.queryKey)?.isInvalidated).toBe(false);
+
+      await updateIssueGroups(qc, wsId, { ...original, status: "done", revision: 2 }, {
+        membershipChanged: true,
+      });
+      expect(qc.getQueryState(list.counts.queryKey)?.isInvalidated).toBe(true);
+      patchIssueDetail(qc, wsId, { ...original, status: "done", revision: 3, labels });
+      patchIssueLabels(qc, wsId, original.id, [], 2);
+      patchGroupedIssue(qc, wsId, { ...original, title: "Stale", revision: 1 });
+      for (const page of list.rows) {
+        expect(qc.getQueryData(page.queryKey)?.rows[0]?.issue).toMatchObject({
+          status: "done", title: "Original", revision: 2, labels,
+        });
+      }
+
+      patchGroupedIssue(qc, wsId, { ...original, status: "done", labels: [], revision: 4 });
+      patchIssueLabels(qc, wsId, original.id, labels, 3);
+      for (const page of list.rows) {
+        expect(qc.getQueryData(page.queryKey)?.rows[0]?.issue).toMatchObject({
+          status: "done", revision: 4, labels: [],
+        });
+      }
+    },
+  );
 
   it("keeps reconnect as an authoritative refresh of all lists in the workspace", async () => {
     const a = seed("project-a");

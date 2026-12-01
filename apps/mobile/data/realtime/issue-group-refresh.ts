@@ -1,7 +1,11 @@
-import { hashKey, type QueryClient } from "@tanstack/react-query";
-import type { Issue, IssueTableQuerySpec, IssueTableRowsResponse } from "@multica/core/types";
+import { hashKey, type Query, type QueryClient } from "@tanstack/react-query";
+import type { Issue, IssueTableQuerySpec, IssueTableRowsResponse, Label } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
 import { refreshQuery } from "./query-refresh";
+
+// Auxiliary freshness belongs to a page's lifetime, not the full issue revision.
+// Removing a superseded page also releases its label revision bookkeeping.
+const groupedLabelRevisions = new WeakMap<Query, Map<string, number>>();
 
 /** Refresh metadata first; its new snapshot restarts only expanded branches. */
 export function refreshIssueGroups(
@@ -32,9 +36,9 @@ export function discardSupersededIssuePages(
 }
 
 function rowPages(qc: QueryClient, wsId: string | null) {
-  return qc.getQueriesData<IssueTableRowsResponse>({
+  return qc.getQueryCache().findAll({
     queryKey: [...issueKeys.grouped(wsId), "rows"],
-  });
+  }).map((query) => [query, qc.getQueryData<IssueTableRowsResponse>(query.queryKey)] as const);
 }
 
 function cachedIssue(qc: QueryClient, wsId: string | null, id: string) {
@@ -52,14 +56,49 @@ export function patchGroupedIssue(
   wsId: string | null,
   partial: Partial<Issue> & { id: string },
 ) {
-  for (const [key, page] of rowPages(qc, wsId)) {
+  for (const [query, page] of rowPages(qc, wsId)) {
     if (!page?.rows.some((row) => row.issue.id === partial.id)) continue;
-    qc.setQueryData<IssueTableRowsResponse>(key, {
+    const labelRevision = groupedLabelRevisions.get(query)?.get(partial.id);
+    const preserveLabels = labelRevision !== undefined &&
+      (partial.revision === undefined || partial.revision < labelRevision);
+    qc.setQueryData<IssueTableRowsResponse>(query.queryKey, {
       ...page,
       rows: page.rows.map((row) => row.issue.id === partial.id &&
           (row.issue.revision === undefined ||
             (partial.revision !== undefined && partial.revision >= row.issue.revision))
-        ? { ...row, issue: { ...row.issue, ...partial } }
+        ? {
+          ...row,
+          issue: { ...row.issue, ...partial, ...(preserveLabels ? { labels: row.issue.labels } : {}) },
+        }
+        : row),
+    });
+  }
+}
+
+export function patchGroupedIssueLabels(
+  qc: QueryClient,
+  wsId: string,
+  issueId: string,
+  labels: Label[],
+  revision?: number,
+) {
+  for (const [query, page] of rowPages(qc, wsId)) {
+    if (!page) continue;
+    const revisions = groupedLabelRevisions.get(query);
+    const labelRevision = revisions?.get(issueId);
+    if (labelRevision !== undefined && (revision === undefined || revision < labelRevision)) continue;
+    const acceptsLabels = (issue: Issue) => issue.id === issueId &&
+      (issue.revision === undefined || (revision !== undefined && revision >= issue.revision));
+    if (!page.rows.some((row) => acceptsLabels(row.issue))) continue;
+    if (revision !== undefined) {
+      const next = revisions ?? new Map<string, number>();
+      next.set(issueId, revision);
+      groupedLabelRevisions.set(query, next);
+    }
+    qc.setQueryData<IssueTableRowsResponse>(query.queryKey, {
+      ...page,
+      rows: page.rows.map((row) => acceptsLabels(row.issue)
+        ? { ...row, issue: { ...row.issue, labels } }
         : row),
     });
   }

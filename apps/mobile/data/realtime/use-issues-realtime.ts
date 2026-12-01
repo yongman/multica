@@ -54,7 +54,7 @@ export function useIssuesRealtime() {
         ws.on("issue:updated", (payload) => {
           void updateIssueGroups(qc, wsId, payload.issue, {
             projectChanged: payload.project_changed,
-            membershipChanged: payload.status_changed || payload.assignee_changed,
+            membershipChanged: payload.status_changed || payload.assignee_changed || payload.priority_changed,
           });
           patchIssuesList(qc, wsId, payload.issue);
         }),
