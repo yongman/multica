@@ -6,8 +6,9 @@
  * Group labels describe the same server-side semantics as web; divergent
  * labels would violate behavioral parity (apps/mobile/CLAUDE.md).
  */
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ActivityIndicator, PermissionsAndroid, Platform, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
   NotificationGroupKey,
   NotificationPreferences,
@@ -20,6 +21,11 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { notificationPreferenceOptions } from "@/data/queries/notification-preferences";
 import { useUpdateNotificationPreferences } from "@/data/mutations/notification-preferences";
 import { useT } from "@/lib/i18n";
+import { Button } from "@/components/ui/button";
+import { taskPush } from "@/data/push/native";
+import { synchronizePush, usePushStatus } from "@/data/push/session";
+import { useAuthStore } from "@/data/auth-store";
+import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 
 const INBOX_GROUPS: {
   key: Exclude<NotificationGroupKey, "system_notifications" | "chat_replies" | "squad_handoffs">;
@@ -68,12 +74,27 @@ const INBOX_GROUPS: {
 ];
 
 export default function NotificationsSettingsScreen() {
+  const insets = useSafeAreaInsets();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { t } = useT("settings");
   const { data, isLoading, error } = useQuery(
     notificationPreferenceOptions(wsId),
   );
   const mutation = useUpdateNotificationPreferences();
+  const pushStatus = usePushStatus((s) => s.status);
+  const userID = useAuthStore((s) => s.user?.id);
+
+  const enablePush = async () => {
+    if (!taskPush || !userID) return;
+    const at = currentSessionEpoch();
+    taskPush.status(); // Create the channel before Android's permission prompt.
+    if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
+      await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    }
+    if (sessionEpochChanged(at)) return;
+    taskPush.enable();
+    await synchronizePush(userID);
+  };
 
   const preferences: NotificationPreferences = data?.preferences ?? {};
 
@@ -109,7 +130,21 @@ export default function NotificationsSettingsScreen() {
     <ScrollView
       className="flex-1 bg-background"
       contentContainerClassName="px-4 py-4 gap-6"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
     >
+      {taskPush ? (
+        <Section title={t("push.title")}>
+          <View className="px-4 py-3 gap-3">
+            <Text className="text-sm text-muted-foreground">{t(`push.${pushStatus}`)}</Text>
+            <Button onPress={() => { void enablePush(); }} disabled={pushStatus === "registering"}>
+              <Text>{t("push.enable")}</Text>
+            </Button>
+            <Button variant="outline" onPress={() => taskPush?.openSettings()}>
+              <Text>{t("push.settings")}</Text>
+            </Button>
+          </View>
+        </Section>
+      ) : null}
       <Section
         title={t("groups.inbox_notifications")}
       >
@@ -182,6 +217,7 @@ export default function NotificationsSettingsScreen() {
                 <Text className="text-base font-medium text-foreground">
                   {t("groups.chat_replies")}
                 </Text>
+                {taskPush ? <Text className="text-xs text-muted-foreground mt-0.5">{t("push.chat_scope")}</Text> : null}
               </View>
               <Switch
                 checked={preferences.chat_replies !== "muted"}

@@ -1650,6 +1650,34 @@ type MemberSearchAccess struct {
 	ChangedAt   pgtype.Timestamptz `json:"changed_at"`
 }
 
+type MobilePushDelivery struct {
+	ID            pgtype.UUID        `json:"id"`
+	InboxID       pgtype.UUID        `json:"inbox_id"`
+	DeviceID      pgtype.UUID        `json:"device_id"`
+	Generation    int64              `json:"generation"`
+	BindingID     pgtype.UUID        `json:"binding_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseID       pgtype.UUID        `json:"lease_id"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	Attempts      int32              `json:"attempts"`
+	Outcome       string             `json:"outcome"`
+	ProviderID    pgtype.Text        `json:"provider_id"`
+}
+
+type MobilePushDevice struct {
+	ID          pgtype.UUID        `json:"id"`
+	SecretHash  string             `json:"secret_hash"`
+	Generation  int64              `json:"generation"`
+	BindingID   pgtype.UUID        `json:"binding_id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	Token       pgtype.Text        `json:"token"`
+	PackageName string             `json:"package_name"`
+	Revoked     bool               `json:"revoked"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type NotificationPreference struct {
 	ID          pgtype.UUID        `json:"id"`
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`

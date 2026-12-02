@@ -120,6 +120,7 @@ const metadata = {
   apiUrl,
   webUrl,
   cleartextAllowed: process.env.EXPO_ANDROID_ALLOW_CLEARTEXT === "1",
+  firebaseConfigured: Boolean(config.android.googleServicesFile),
   sha256,
   certificateSha256: signature.match(/certificate SHA-256 digest: ([a-fA-F0-9]+)/)?.[1],
   embeddedBundle: true,

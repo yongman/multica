@@ -1,4 +1,5 @@
 import type { ExpoConfig, ConfigContext } from "expo/config";
+import { readFileSync } from "node:fs";
 
 /**
  * Dynamic Expo config — replaces app.json so we can read APP_ENV at runtime
@@ -20,6 +21,21 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000) {
     throw new Error("EXPO_ANDROID_VERSION_CODE must be an integer from 1 to 2100000000");
   }
+  const androidPackage = isProd
+    ? (process.env.EXPO_ANDROID_PACKAGE_PROD ?? "ai.multica.mobile")
+    : isStaging
+      ? (process.env.EXPO_ANDROID_PACKAGE_STAGING ?? "ai.multica.mobile.staging")
+      : (process.env.EXPO_ANDROID_PACKAGE_DEV ?? "ai.multica.mobile.dev");
+  const firebaseFile = process.env.MULTICA_ANDROID_GOOGLE_SERVICES_FILE;
+  if (firebaseFile) {
+    const firebase = JSON.parse(readFileSync(firebaseFile, "utf8"));
+    if (firebase.type === "service_account" || firebase.private_key ||
+        !firebase.project_info?.project_id || !firebase.project_info?.project_number ||
+        !firebase.client?.some((client: { client_info?: { android_client_info?: { package_name?: string } } }) =>
+          client.client_info?.android_client_info?.package_name === androidPackage)) {
+      throw new Error("Use Firebase Android client configuration matching this package, never server credentials");
+    }
+  }
 
   return {
     ...config,
@@ -40,11 +56,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     // icon size from this single PNG.
     icon: "./assets/icon.png",
     android: {
-      package: isProd
-        ? (process.env.EXPO_ANDROID_PACKAGE_PROD ?? "ai.multica.mobile")
-        : isStaging
-          ? (process.env.EXPO_ANDROID_PACKAGE_STAGING ?? "ai.multica.mobile.staging")
-          : (process.env.EXPO_ANDROID_PACKAGE_DEV ?? "ai.multica.mobile.dev"),
+      package: androidPackage,
+      googleServicesFile: firebaseFile,
       versionCode,
       softwareKeyboardLayoutMode: "resize",
       blockedPermissions: [

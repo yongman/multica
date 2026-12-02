@@ -18,6 +18,7 @@ import { useWorkspaceStore } from "./workspace-store";
 import { initializeServerConfig } from "./server-config-store";
 import { stopSessionConnections } from "./realtime/session-connections";
 import { clearNativeSessionCookies, initializeNativeSession } from "./native-session";
+import { retireTaskPush } from "./push/native";
 
 interface AuthState {
   user: User | null;
@@ -65,6 +66,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         // in flight has to learn the credential is dead now, not once the
         // Keychain write lands.
         invalidateSessionEpoch();
+        retireTaskPush();
         await clearToken();
         api.setToken(null);
       }
@@ -84,6 +86,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     // a renewal still in flight for the previous account must not write its
     // result over this one.
     invalidateSessionEpoch();
+    retireTaskPush();
     const epoch = currentSessionEpoch();
     await setToken(token);
     if (sessionEpochChanged(epoch)) throw new Error("Server session changed");
@@ -97,6 +100,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     // below is async, so until it lands a concurrent read still returns the
     // token being removed — the epoch is what makes this instant.
     invalidateSessionEpoch();
+    retireTaskPush();
     api.resetSession();
     stopSessionConnections();
     set({ user: null, isLoading: false });
