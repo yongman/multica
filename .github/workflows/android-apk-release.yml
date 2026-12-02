@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.ref_type == 'tag' && !github.event.deleted
@@ -44,6 +48,8 @@ jobs:
           MULTICA_ANDROID_KEY_ALIAS: ${{ secrets.MULTICA_ANDROID_KEY_ALIAS }}
           MULTICA_ANDROID_KEY_PASSWORD: ${{ secrets.MULTICA_ANDROID_KEY_PASSWORD }}
           MULTICA_ANDROID_CERT_SHA256: ${{ vars.MULTICA_ANDROID_CERT_SHA256 }}
+          MULTICA_ANDROID_FIREBASE_PROJECT_ID: ${{ vars.MULTICA_ANDROID_FIREBASE_PROJECT_ID }}
+          MULTICA_ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.MULTICA_ANDROID_GOOGLE_SERVICES_JSON }}
         run: bash apps/mobile/scripts/android-tag-release.sh build
       - name: Recheck release tag before upload
         run: bash apps/mobile/scripts/android-tag-release.sh validate
@@ -55,3 +61,25 @@ jobs:
           compression-level: 0
           overwrite: true
           retention-days: 3
+
+  publish:
+    # The canonical repository owns its GitHub Releases in release.yml.
+    if: github.repository_owner != 'multica-ai'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/android-apk
+      - name: Publish the verified APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/mobile/scripts/android-tag-release.sh publish
