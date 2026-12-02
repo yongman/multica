@@ -122,11 +122,13 @@ The workflow uses the repository's Linux x64 self-hosted runner with the
 `multica-android-cd` label. Keep that runner online before pushing a release tag.
 
 Enable Actions on the fork and limit creation and updates of `v*` tags to
-trusted release maintainers. The workflow skips deletion events, checks that the
-tag still points to the same commit before building and uploading, and runs with
-read-only repository access.
+trusted release maintainers. The workflow validates the tag and its `android`
+ancestry before building, uploading, and publishing. The self-hosted build has
+read-only repository access; a separate GitHub-hosted job publishes on forks
+with `contents: write`. The canonical repository's general Release workflow
+retains ownership of its GitHub Releases.
 
-### Configure release signing
+### Configure release signing and Firebase
 
 Set these GitHub Actions repository secrets before pushing the tag.
 
@@ -136,6 +138,12 @@ Set these GitHub Actions repository secrets before pushing the tag.
 | `MULTICA_ANDROID_STORE_PASSWORD` | Keystore password |
 | `MULTICA_ANDROID_KEY_ALIAS` | Alias of the release key inside the keystore |
 | `MULTICA_ANDROID_KEY_PASSWORD` | Key password, only if it differs from the store password |
+| `MULTICA_ANDROID_GOOGLE_SERVICES_JSON` | Contents of the Firebase Android `google-services.json` for `ai.multica.mobile`. Do not use a service account key. |
+
+Set the repository variable `MULTICA_ANDROID_FIREBASE_PROJECT_ID` to the
+expected Firebase project ID. Tagged builds refuse missing or mismatched
+configuration and verify that the APK embeds that project. Firebase sending
+credentials belong on the Multica backend, not in GitHub Actions or the APK.
 
 Use the authorized key whose certificate matches the currently distributed
 `ai.multica.mobile` APK. Get the certificate SHA-256 from that known APK with
@@ -166,16 +174,17 @@ git tag -a v0.1.7 origin/android -m 'Android APK v0.1.7'
 git push origin refs/tags/v0.1.7
 ```
 
-Sign in to GitHub, open **Actions → Android APK Release**, and select the run for
-your tag. Download `android-apk` from the run's **Artifacts** section within
-three days. The archive contains `multica-0.1.7-1008.apk` and its `.sha256` and
-`.json` sidecars. The JSON records the exact source commit, ABI, Android version
-and signer. Extract the archive and run
-`sha256sum -c multica-0.1.7-1008.apk.sha256` to check the APK.
+On a fork, the workflow publishes the APK, `.sha256` and `.json` sidecars to
+**Releases → your tag** after verification. The same files are available for
+three days under **Actions → Android APK Release → your run → Artifacts →
+android-apk**. The JSON records the exact source commit, ABI, Android version,
+signer and Firebase configuration status. Run
+`sha256sum -c multica-0.1.7-1008.apk.sha256` to check the downloaded APK.
 
-Rerunning the workflow rebuilds the APK and replaces the artifact for that run.
-Keep the original tag when retrying a failed release. Push a new version tag
-from the updated `android` branch for a source fix.
+Keep the original tag when retrying a failed release. A rerun does not replace
+assets on a published release. If publication left an incomplete release or
+draft, inspect it before retrying. Push a new version tag from the updated
+`android` branch for a source fix.
 
 ## Verification
 
