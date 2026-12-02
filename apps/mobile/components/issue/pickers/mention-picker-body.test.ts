@@ -23,6 +23,7 @@ vi.mock("@/components/ui/status-icon", () => ({ StatusIcon: "StatusIcon" }));
 vi.mock("@/lib/use-issue-statuses", () => ({
   useIssueStatuses: () => ({ iconOf: () => "", colorOf: () => "" }),
 }));
+vi.mock("@/lib/use-is-guest", () => ({ useIsGuest: () => false }));
 vi.mock("@/lib/use-scroll-to-top-on-change", () => ({ useScrollToTopOnChange: () => null }));
 vi.mock("@/lib/theme", () => ({ THEME: { light: { primary: "#000" } } }));
 vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));

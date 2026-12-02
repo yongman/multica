@@ -88,8 +88,6 @@
     "system_notifications": "系統通知",
     "chat_replies": "包含聊天回覆"
   },
-  "groups.assignments_description": "任務分配給我或取消分配給我時。",
-  "groups.mentions_description": "有人用 @ 提到你時，包括 @all 和 @squad。",
   "server": {
     "title": "伺服器設定",
     "description": "使用 Multica Cloud，或連線至自己的 Multica 伺服器。API 和網頁位址可向管理員取得。",

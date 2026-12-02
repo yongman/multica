@@ -129,4 +129,3 @@ export const issueGroupRowsOptions = (
   staleTime: Infinity,
   retry: false,
 });
-

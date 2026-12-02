@@ -88,8 +88,6 @@
     "system_notifications": "系统通知",
     "chat_replies": "包含聊天回复"
   },
-  "groups.assignments_description": "任务分配给我或取消分配给我时。",
-  "groups.mentions_description": "有人用 @ 提到你时，包括 @all 和 @squad。",
   "server": {
     "title": "服务器设置",
     "description": "使用 Multica Cloud，或连接自己的 Multica 服务器。API 和网页地址可向管理员获取。",
