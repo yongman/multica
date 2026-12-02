@@ -579,6 +579,18 @@ var downMigrationConditions = map[string]migrationCondition{
 	"463_drop_issue_description_bigm_index": whenOperatorClassAvailable(pgBigmOperatorClass),
 }
 
+// The renumbered mobile push migrations reuse objects from the old Android
+// migrations. Rolling back removes the new ledger entry but preserves objects
+// still tracked by the old version. Check each index separately for installs
+// that only applied part of the legacy sequence.
+var mobilePushLegacyVersions = map[string]string{
+	"764_mobile_push":           "685_mobile_push",
+	"765_mobile_push_token":     "686_mobile_push_token",
+	"766_mobile_push_recipient": "687_mobile_push_recipient",
+	"767_mobile_push_pending":   "688_mobile_push_pending",
+	"768_mobile_push_dedupe":    "689_mobile_push_dedupe",
+}
+
 func hooksForDirection(direction string) map[string]preMigrationHook {
 	switch direction {
 	case "up":
@@ -1115,6 +1127,16 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, opts runOptions) err
 			applySQL, conditionReason, err = condition(ctx, conn)
 			if err != nil {
 				return fmt.Errorf("evaluate migration condition for %q (%s): %w", version, opts.Direction, err)
+			}
+		}
+		if legacyVersion := mobilePushLegacyVersions[version]; applySQL && opts.Direction == "down" && legacyVersion != "" {
+			var legacyApplied bool
+			if err := conn.QueryRow(ctx, existsSQL, legacyVersion).Scan(&legacyApplied); err != nil {
+				return fmt.Errorf("check legacy migration %q before rolling back %q: %w", legacyVersion, version, err)
+			}
+			if legacyApplied {
+				applySQL = false
+				conditionReason = "objects still tracked by " + legacyVersion
 			}
 		}
 
