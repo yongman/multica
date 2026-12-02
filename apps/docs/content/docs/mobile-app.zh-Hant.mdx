@@ -30,7 +30,7 @@ Multica iOS 客戶端目前還沒有上架 App Store。你可以在 Mac 上從�
 pnpm -C apps/mobile android:release
 ```
 
-APK 預設連線 Multica Cloud，不需要 Metro。簽名、環境變體、自託管位址和安裝驗證見 [Android 構建指南](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md)。首版不包含背景推播。下文為 iPhone 安裝說明。
+APK 預設連線 Multica Cloud，不需要 Metro。簽名、環境變體、自託管位址和安裝驗證見 [Android 構建指南](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md)。Android 任務推送需要相符的 Firebase 用戶端和伺服器設定，以及可用的 Google 服務；未設定的構建保留收件匣與前景同步。詳見 [任務推送設定](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-task-push.md)。下文為 iPhone 安裝說明。
 
 ## 準備工作
 

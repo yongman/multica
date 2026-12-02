@@ -2,9 +2,10 @@
 
 The Android client shares the React Native screens, API client and realtime
 subscriptions with iOS. It connects to the public production backend by default.
-It does not run agents on the phone or register for background push notifications.
-Foreground updates resume by reconnecting and refreshing caches after returning
-from the background.
+It does not run agents on the phone. Optional Firebase task push requires a
+configured APK, configured backend and available Google services; see
+[Android task push](android-task-push.md). Builds without Firebase configuration
+keep the inbox and foreground reconnect/refresh behavior.
 
 ## Prerequisites
 

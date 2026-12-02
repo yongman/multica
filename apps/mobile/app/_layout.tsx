@@ -22,6 +22,7 @@ import { useColorScheme } from "@/lib/use-color-scheme";
 import { MobileI18nProvider } from "@/lib/i18n";
 import { useServerConfigStore } from "@/data/server-config-store";
 import { ServerSettings } from "@/components/auth/server-settings";
+import { TaskPushBridge } from "@/components/auth/task-push-bridge";
 
 // Kick off Shiki highlighter init at module load — fires once per process,
 // finishes before the user navigates to any screen with a code block. If
@@ -99,6 +100,7 @@ export default function RootLayout() {
             <QueryClientProvider client={queryClient}>
               <ThemeProvider value={NAV_THEME[colorScheme]}>
                 <AuthInitializer>
+                  <TaskPushBridge />
                   <ActionSheetProvider>
                     <SessionActivityBoundary>
                       <LightboxProvider>

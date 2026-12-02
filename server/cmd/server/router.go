@@ -41,6 +41,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/mobilepush"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -1610,6 +1611,21 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Webhook ingress for autopilots. Outside the authenticated group on
 	// purpose: the bearer token in the URL path IS the credential. Workspace
 	// context is derived from the trigger row, never from request headers.
+	pushConfig, pushErr := mobilepush.ConfigFromEnv()
+	h.MobilePush = &mobilepush.Service{Pool: pool, Config: pushConfig}
+	if pushErr == nil && pushConfig.ProjectID != "" {
+		var sender *mobilepush.FCMSender
+		sender, pushErr = mobilepush.NewFCMSender(context.Background(), pushConfig)
+		if pushErr == nil {
+			h.MobilePush.Sender = sender
+		}
+	}
+	if pushErr != nil {
+		slog.Warn("FCM disabled: verify server configuration and application default credentials")
+	}
+	// Revocation is authenticated by a 256-bit installation capability in the
+	// body; no account credential survives an offline logout.
+	r.Post("/api/mobile-push/revoke", h.RevokeMobilePush)
 	r.Post("/api/webhooks/autopilots/{token}", h.HandleAutopilotWebhook)
 	// GitHub App webhook (no Multica auth — requests are authenticated via
 	// HMAC-SHA256 signature in the handler) and post-install setup callback.
@@ -1752,6 +1768,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Get("/api/theme-store/themes/{themeId}/package", h.GetStoreThemePackage)
 		r.Get("/api/theme-store/themes/{themeId}/screenshots/{mode}", h.GetStoreThemeScreenshot)
 		r.Get("/api/me", h.GetMe)
+		r.With(handler.RequireHumanActor).Get("/api/mobile-push/config", h.MobilePushConfig)
+		r.With(handler.RequireHumanActor).Put("/api/mobile-push/registration", h.RegisterMobilePush)
+		r.With(handler.RequireHumanActor).Get("/api/mobile-push/deliveries/{deliveryId}", h.MobilePushTarget)
 		r.Patch("/api/me", h.UpdateMe)
 		r.Patch("/api/me/onboarding", h.PatchOnboarding)
 		r.Post("/api/me/onboarding/complete", h.CompleteOnboarding)

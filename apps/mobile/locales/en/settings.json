@@ -105,5 +105,22 @@
     "load_failed": "Saved server settings could not be loaded. Check the addresses and save them before signing in.",
     "security": "Both addresses require HTTPS and a certificate trusted by this device. Changes take effect after saving and remain after restarting the app.",
     "attachment_failed": "Could not open the attachment. Please try again."
+  },
+  "push": {
+    "title": "Android task push",
+    "enable": "Enable task notifications",
+    "settings": "Open notification settings",
+    "unavailable": "Task push is unavailable on this platform.",
+    "unconfigured": "This APK has no Firebase configuration. Task updates remain available in the inbox.",
+    "google_services": "Google Play services are unavailable. Use the inbox for task updates.",
+    "permission": "Android notifications are blocked. Allow notifications in system settings.",
+    "channel": "The task notification channel is blocked. Enable it in system settings.",
+    "off": "Task push is off on this installation.",
+    "server_disabled": "This server has not enabled Firebase task push.",
+    "mismatch": "This APK and server use different Firebase configurations.",
+    "registering": "Registering this installation...",
+    "chat_scope": "Standalone chat replies are not sent through Android task push.",
+    "registered": "This installation is registered for task push. Delivery depends on Google services, network and Android settings.",
+    "error": "Task push registration failed. Try enabling notifications again."
   }
 }

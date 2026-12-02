@@ -107,5 +107,22 @@
     "load_failed": "無法讀取已儲存的伺服器設定。請檢查位址並儲存後再登入。",
     "security": "兩個位址都需要使用 HTTPS，且憑證須受裝置信任。儲存後生效，重新啟動 App 後仍會保留。",
     "attachment_failed": "無法開啟附件，請重試。"
+  },
+  "push": {
+    "title": "Android 任務推送",
+    "enable": "開啟任務通知",
+    "settings": "開啟系統通知設定",
+    "unavailable": "此平台暫不支援任務推送。",
+    "unconfigured": "此 APK 未設定 Firebase，可在收件匣查看任務更新。",
+    "google_services": "Google Play 服務無法使用，可在收件匣查看任務更新。",
+    "permission": "Android 通知權限尚未開啟，請在系統設定中允許通知。",
+    "channel": "任務通知管道已關閉，請在系統設定中開啟。",
+    "off": "此安裝尚未開啟任務推送。",
+    "server_disabled": "此伺服器未啟用 Firebase 任務推送。",
+    "mismatch": "此 APK 與伺服器的 Firebase 設定不相符。",
+    "registering": "正在註冊此安裝...",
+    "chat_scope": "獨立聊天回覆不透過 Android 任務推送傳送。",
+    "registered": "此安裝已註冊任務推送。送達取決於 Google 服務、網路和 Android 設定。",
+    "error": "任務推送註冊失敗，請重試開啟通知。"
   }
 }
