@@ -1,0 +1,438 @@
+import asyncio
+import json
+import os
+import tempfile
+import time
+import unittest
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from cryptography.exceptions import InvalidTag
+
+from relay import Config, FCM, PublicResolver, Relay, Store, Upstream, UpstreamError, application, origin
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+def date(offset=0):
+    return datetime.fromtimestamp(time.time() + offset, timezone.utc).isoformat()
+
+
+class RelayIntegration(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.user, self.other, self.ws, self.ws2, self.issue, self.chat = [new_id() for _ in range(6)]
+        self.inbox, self.messages, self.sockets = [], [], []
+        self.prefs = {}
+        self.access = True
+        self.revoked = False
+        self.unread = True
+        self.requests = []
+        self.connected = asyncio.Event()
+        self.scanned = asyncio.Event()
+        self.page_calls = []
+        self.pat = "mul_" + "a" * 40
+        self.token = "test-human-session"
+        upstream_app = web.Application()
+        upstream_app.router.add_get("/ws", self.socket)
+        upstream_app.router.add_get("/{path:.*}", self.upstream_response)
+        self.server = TestServer(upstream_app)
+        await self.server.start_server()
+        self.temp = tempfile.TemporaryDirectory()
+        self.config = Config(str(self.server.make_url("/")).rstrip("/"), new_id(), "test-project", "ai.multica.mobile", os.urandom(32), self.temp.name + "/state.sqlite3", True, poll=1)
+        self.store = Store(self.config.database, self.config.key)
+        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
+        self.upstream = Upstream(self.config, self.session)
+        self.sent = []
+        self.send_result = "sent"
+
+        async def send(token, data):
+            self.sent.append((token, data))
+            return self.send_result
+        self.fcm = type("Sender", (), {})()
+        self.fcm.send = send
+        self.relay = Relay(self.config, self.store, self.upstream, self.fcm)
+        self.client = TestClient(TestServer(application(self.relay, start_worker=False)))
+        await self.client.start_server()
+        self.headers = {"Authorization": "Bearer " + self.token}
+        self.registration = {"installation_id": new_id(), "secret": "ab" * 32, "generation": 2,
+                             "binding_id": new_id(), "token": "test-fcm-token-abcdefghijklmnopqrstuvwxyz",
+                             "project_id": self.config.project_id, "package_name": self.config.package_name,
+                             "backend_id": self.config.backend_id}
+
+    async def asyncTearDown(self):
+        await self.relay.close()
+        await self.client.close()
+        await self.session.close()
+        await self.server.close()
+        self.store.db.close()
+        self.temp.cleanup()
+
+    async def socket(self, request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        auth = await socket.receive_json()
+        self.assertEqual(auth, {"type": "auth", "payload": {"token": self.pat}})
+        self.assertIn(request.query["workspace_id"], (self.ws, self.ws2))
+        await socket.send_json({"type": "auth_ack"})
+        self.sockets.append(socket)
+        self.connected.set()
+        async for frame in socket:
+            if frame.type != aiohttp.WSMsgType.TEXT:
+                break
+        return socket
+
+    async def upstream_response(self, request):
+        self.requests.append((request.path, request.headers.get("X-Workspace-ID")))
+        token = request.headers.get("Authorization", "")[7:]
+        if token not in (self.pat, self.token, "other") or (self.revoked and token == self.pat):
+            raise web.HTTPUnauthorized()
+        if request.path == "/api/me":
+            return web.json_response({"id": self.other if token == "other" else self.user})
+        if request.path == "/api/workspaces":
+            self.scanned.set()
+            return web.json_response([{"id": self.ws, "slug": "source"}, {"id": self.ws2, "slug": "second"}])
+        ws = request.headers.get("X-Workspace-ID")
+        if not self.access:
+            raise web.HTTPForbidden()
+        if request.path == "/api/notification-preferences":
+            return web.json_response({"workspace_id": ws, "preferences": self.prefs.get(ws, {})})
+        if request.path == "/api/inbox/":
+            return web.json_response(self.inbox if ws == self.ws else [])
+        if request.path == "/api/issues/" + self.issue:
+            return web.json_response({"id": self.issue, "workspace_id": self.ws})
+        if request.path == "/api/chat/sessions":
+            return web.json_response([self.chat_session()] if ws == self.ws and self.messages else [])
+        if request.path == "/api/chat/sessions/" + self.chat:
+            return web.json_response(self.chat_session())
+        if request.path == f"/api/chat/sessions/{self.chat}/messages/page":
+            self.page_calls.append(dict(request.query))
+            return web.json_response({"messages": self.messages, "has_more": False})
+        if request.path == "/redirect":
+            raise web.HTTPFound("http://127.0.0.1:1/metadata")
+        raise web.HTTPNotFound()
+
+    def chat_session(self):
+        return {"id": self.chat, "workspace_id": self.ws, "creator_id": self.user,
+                "status": "active", "has_unread": self.unread,
+                "last_message": {"created_at": self.messages[-1]["created_at"]} if self.messages else None}
+
+    def inbox_row(self, **updates):
+        row = {"id": new_id(), "workspace_id": self.ws, "recipient_type": "member", "recipient_id": self.user,
+               "issue_id": self.issue, "read": False, "archived": False, "created_at": date(),
+               "title": "Private business title", "body": "Sensitive business text"}
+        return row | updates
+
+    def message(self, **updates):
+        return {"id": new_id(), "created_at": date(), "role": "assistant", "message_kind": "message",
+                "content": "Private assistant text", "task_id": new_id(), "failure_reason": None} | updates
+
+    async def bind(self):
+        response = await self.client.post("/v1/authorize", headers=self.headers, json={"credential": self.pat})
+        self.assertEqual(response.status, 204, await response.text())
+        response = await self.client.put("/v1/registration", headers=self.headers, json=self.registration)
+        self.assertEqual(response.status, 204, await response.text())
+
+    async def baseline(self):
+        await self.bind()
+        await self.relay.scan(self.user, self.pat)
+
+    async def resolve(self, data=None, headers=None):
+        payload = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
+        payload["delivery_id"] = self.sent[-1][1]["delivery_id"]
+        return await self.client.post("/v1/resolve", headers=headers or self.headers, json=payload | (data or {}))
+
+    async def test_issue_and_chat_rest_to_fcm_pointer_to_authenticated_resolution(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 2)
+        kinds = set()
+        for _, payload in list(self.sent):
+            self.assertEqual(set(payload), {"v", "delivery_id", "binding_id", "backend_id", "generation", "expires_at"})
+            self.assertNotIn("Private", json.dumps(payload))
+            self.assertNotIn(self.pat, json.dumps(payload))
+            saved = self.sent[-1]
+            self.sent[-1] = ("", payload)
+            response = await self.resolve()
+            self.assertEqual(response.status, 200, await response.text())
+            target = await response.json()
+            kinds.add(target["kind"])
+            self.assertEqual(target["workspace"], "source")
+            self.sent[-1] = saved
+        self.assertEqual(kinds, {"issue", "chat"})
+        self.assertEqual(self.page_calls[0], {"limit": "100"})
+        self.assertIn(("/api/notification-preferences", self.ws), self.requests)
+
+    async def test_ws_auth_ack_both_events_and_reconnect_backfill(self):
+        await self.baseline()
+        task = asyncio.create_task(self.relay.socket(self.user, self.pat, self.ws))
+        try:
+            await asyncio.wait_for(self.connected.wait(), 2)
+            for event in ("inbox:new", "chat:reply_notification"):
+                self.scanned.clear()
+                if event == "inbox:new":
+                    self.inbox.append(self.inbox_row())
+                else:
+                    self.messages.append(self.message())
+                await self.sockets[-1].send_json({"type": event, "payload": {"workspace_id": self.ws}})
+                await asyncio.wait_for(self.scanned.wait(), 2)
+                # Wait for this scan's second workspace, not just its first HTTP request.
+                async with self.relay.lock(self.user):
+                    pass
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 2)
+            self.connected.clear()
+            await self.sockets[-1].close()
+            self.inbox.append(self.inbox_row())
+            await asyncio.wait_for(self.connected.wait(), 4)
+            async with self.relay.lock(self.user):
+                pass
+            # The periodic REST pass is also a fallback if the socket dies before ack.
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 3)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+    async def test_first_baseline_expiry_and_invalid_chat_kinds(self):
+        self.inbox.append(self.inbox_row(created_at=date(-10)))
+        self.messages.append(self.message(created_at=date(-10)))
+        await self.baseline()
+        await self.relay.send_pending()
+        self.assertEqual(self.sent, [])
+        for changes in ({"role": "user"}, {"message_kind": "no_response"}, {"failure_reason": "failed"}, {"task_id": None}, {"content": " "}):
+            self.messages.append(self.message(**changes))
+        self.inbox.append(self.inbox_row(created_at=date(-4000)))
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(self.sent, [])
+
+    async def test_preferences_reads_archive_snooze_and_permission_loss(self):
+        await self.baseline()
+        for changes in ({"read": True}, {"archived": True}, {"snoozed_until": date(600)}, {"recipient_id": self.other}):
+            self.inbox.append(self.inbox_row(**changes))
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        self.prefs[self.ws] = {"system_notifications": "muted"}
+        await self.relay.send_pending()
+        self.assertEqual(self.sent, [])
+        self.prefs[self.ws] = {"chat_replies": "muted"}
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.access = False
+        response = await self.resolve()
+        self.assertEqual(response.status, 401)
+        self.inbox.append(self.inbox_row())
+        self.access = True
+        await self.relay.scan(self.user, self.pat)
+        self.access = False
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_state_changed_after_queueing_is_rechecked_at_dispatch(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        self.inbox[-1]["read"] = True
+        self.unread = False
+        await self.relay.send_pending()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery WHERE state='suppressed'").fetchone()[0], 2)
+
+    async def test_restart_queue_retry_cap_expiry_and_invalid_token(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        self.store.db.close()
+        self.store = Store(self.config.database, self.config.key)
+        self.relay.store = self.store
+        self.send_result = "retry"
+        await self.relay.send_pending()
+        row = self.store.db.execute("SELECT * FROM delivery").fetchone()
+        self.assertEqual(row["attempts"], 1)
+        self.assertGreater(row["due"], time.time())
+        for attempt in range(5):
+            self.store.db.execute("UPDATE delivery SET due=0")
+            self.store.db.commit()
+            await self.relay.send_pending()
+        row = self.store.db.execute("SELECT * FROM delivery").fetchone()
+        self.assertEqual((row["state"], row["attempts"]), ("failed", 6))
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        self.send_result = "unregistered"
+        await self.relay.send_pending()
+        self.assertEqual(self.store.db.execute("SELECT active FROM device").fetchone()[0], 0)
+        self.store.cleanup(time.time() + 4000)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 0)
+
+    async def test_cross_user_device_binding_generation_and_logout(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        for data, headers in (({}, {"Authorization": "Bearer other"}), ({"secret": "cd" * 32}, None),
+                              ({"binding_id": new_id()}, None), ({"generation": 1}, None),
+                              ({"installation_id": new_id()}, None), ({"delivery_id": new_id()}, None)):
+            response = await self.resolve(data, headers)
+            self.assertEqual(response.status, 404)
+        response = await self.client.put("/v1/registration", headers=self.headers,
+                                         json=self.registration | {"secret": "cd" * 32, "generation": 3})
+        self.assertEqual(response.status, 409)
+        revoke = {k: self.registration[k] for k in ("installation_id", "secret")}
+        response = await self.client.post("/v1/revoke", json=revoke | {"generation": 3})
+        self.assertEqual(response.status, 204)
+        response = await self.client.put("/v1/registration", headers=self.headers, json=self.registration)
+        self.assertEqual(response.status, 403)  # last-device revoke also destroys the PAT
+        self.assertNotIn(self.user, self.store.accounts())
+        self.assertEqual((await self.resolve()).status, 404)
+        self.store.authorize(self.other, "other")
+        self.store.bind(self.other, self.registration | {"generation": 4, "binding_id": new_id()}, self.config)
+        with self.assertRaises(web.HTTPConflict):
+            self.store.bind(self.user, self.registration, self.config)
+
+    async def test_revoke_before_register_prevents_delayed_binding_and_pat_rotation(self):
+        await self.bind()
+        self.store.revoke(self.registration | {"generation": 3}, self.config)
+        self.store.authorize(self.user, self.pat)
+        with self.assertRaises(web.HTTPConflict):
+            self.store.bind(self.user, self.registration, self.config)
+        await self.client.put("/v1/registration", headers=self.headers, json=self.registration | {"generation": 4, "binding_id": new_id()})
+        self.revoked = True
+        self.inbox.append(self.inbox_row())
+        self.store.cutoff(self.user, self.ws, time.time() - 1)
+        # Persisted user authentication is rechecked immediately before every send.
+        self.store.enqueue(self.user, {"kind": "issue", "workspace_id": self.ws, "issue_id": self.issue}, "e", time.time(), self.config, time.time())
+        await self.relay.send_pending()
+        self.assertEqual(self.sent, [])
+        self.assertNotIn(self.user, self.store.accounts())
+
+    async def test_first_registration_revocation_ticket_and_token_ownership(self):
+        unknown = self.registration | {"generation": 3}
+        response = await self.client.post("/v1/revoke", json=unknown)
+        self.assertEqual(response.status, 403)
+        self.store.authorize(self.user, self.pat)
+        config = await self.client.get("/v1/config", headers=self.headers)
+        ticket = (await config.json())["revocation_ticket"]
+        response = await self.client.post("/v1/revoke", json=unknown | {"revocation_ticket": ticket})
+        self.assertEqual(response.status, 204)
+        with self.assertRaises(web.HTTPConflict):
+            self.store.bind(self.user, self.registration, self.config)
+        self.store.bind(self.user, self.registration | {"generation": 4}, self.config)
+        with self.assertRaises(web.HTTPConflict):
+            self.store.bind(self.user, self.registration | {"installation_id": new_id()}, self.config)
+        with self.assertRaises(web.HTTPForbidden):
+            self.store.check_ticket(ticket[:-1] + ("1" if ticket[-1] != "1" else "2"), self.config)
+
+    async def test_protocol_rejects_wrong_pat_origins_config_and_expired_delivery(self):
+        response = await self.client.post("/v1/authorize", headers=self.headers, json={"credential": "mat_" + "a" * 40})
+        self.assertEqual(response.status, 400)
+        response = await self.client.post("/v1/authorize", headers={"Authorization": "Bearer other"}, json={"credential": self.pat})
+        self.assertEqual(response.status, 403)
+        await self.bind()
+        for updates in ({"backend_id": new_id()}, {"package_name": "other"}, {"project_id": "other"}, {"generation": True}):
+            response = await self.client.put("/v1/registration", headers=self.headers, json=self.registration | updates)
+            self.assertEqual(response.status, 400)
+        await self.relay.scan(self.user, self.pat)
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.store.db.execute("UPDATE delivery SET expires=0")
+        self.store.db.commit()
+        self.assertEqual((await self.resolve()).status, 404)
+        health = await self.client.get("/healthz")
+        self.assertEqual(health.status, 200)
+        self.assertEqual(health.headers["Cache-Control"], "no-store")
+        with self.assertRaises(UpstreamError):
+            await self.upstream.get(self.pat, "/redirect")
+        for token in ("mat_x", "mdt_x"):
+            with self.assertRaises(UpstreamError):
+                await self.upstream.identity(token)
+
+    async def test_credentials_tokens_and_targets_are_encrypted_and_aad_isolates_rows(self):
+        await self.bind()
+        credential = self.store.db.execute("SELECT credential FROM account").fetchone()[0]
+        self.assertNotIn(self.pat.encode(), credential)
+        payload = self.store.db.execute("SELECT payload FROM device").fetchone()[0]
+        self.assertNotIn(self.registration["token"].encode(), payload)
+        self.assertEqual(self.store.open(credential, self.user), self.pat)
+        with self.assertRaises(InvalidTag):
+            self.store.open(credential, self.other)
+        with self.assertRaises(InvalidTag):
+            Store(":memory:", os.urandom(32)).open(credential, self.user)
+        self.store.cleanup(time.time() + 31 * 86400)
+        self.assertEqual(self.store.accounts(), {})
+
+
+class Boundaries(unittest.IsolatedAsyncioTestCase):
+    async def test_origin_and_dns_ssrf_guards(self):
+        for value in ("http://example.com", "https://user:secret@example.com", "https://example.com/path", "https://example.com?u=http://localhost", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                origin(value)
+        config = Config("https://127.0.0.1", new_id(), "test-project", "ai.multica.mobile", os.urandom(32))
+        with self.assertRaises(ValueError):
+            Upstream(config, None)
+        resolver = PublicResolver()
+        resolver.delegate.resolve = AsyncMock(return_value=[{"host": "169.254.169.254"}])
+        with self.assertRaises(OSError):
+            await resolver.resolve("example.com")
+        await resolver.close()
+
+    async def test_pagination_contract_and_bounded_recovery(self):
+        config = Config("https://example.com", new_id(), "test-project", "ai.multica.mobile", os.urandom(32))
+        upstream = Upstream(config, None)
+        cursor = {"created_at": date(-1), "id": new_id()}
+        upstream.get = AsyncMock(side_effect=[{"messages": [{"created_at": date()}], "has_more": True, "next_cursor": cursor},
+                                              {"messages": [{"created_at": date(-2)}], "has_more": False}])
+        result = await upstream.messages("pat", new_id(), new_id(), time.time() - 10)
+        self.assertEqual(len(result), 2)
+        self.assertIn("before_created_at=", upstream.get.call_args_list[1].args[1])
+        self.assertIn("before_id=" + cursor["id"], upstream.get.call_args_list[1].args[1])
+
+    async def test_fcm_payload_and_invalid_token_classification(self):
+        result = {"error": {"details": [{"errorCode": "UNREGISTERED"}]}}
+        class Response:
+            status = 404
+            async def json(self, **kwargs):
+                return result
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                pass
+        class Session:
+            def post(self, url, **kwargs):
+                self.url, self.kwargs = url, kwargs
+                return Response()
+        session = Session()
+        credentials = type("Credentials", (), {"valid": True, "token": "fake-oauth-token"})()
+        sender = FCM("test-project", session, credentials, "ai.multica.mobile")
+        payload = {"expires_at": str(int(time.time()) + 60), "delivery_id": new_id()}
+        self.assertEqual(await sender.send("fake-fcm-token", payload), "unregistered")
+        self.assertNotIn("notification", session.kwargs["json"]["message"])
+        self.assertEqual(session.kwargs["json"]["message"]["data"], payload)
+        self.assertEqual(session.kwargs["json"]["message"]["android"]["restricted_package_name"], "ai.multica.mobile")
+        for status, expected in ((200, "sent"), (429, "retry"), (503, "retry"), (403, "retry"), (400, "failed")):
+            result.clear()
+            Response.status = status
+            self.assertEqual(await sender.send("fake-fcm-token", payload), expected)
+            if status == 429:
+                self.assertGreaterEqual(sender.retry_after, 60)
+
+
+if __name__ == "__main__":
+    unittest.main()
