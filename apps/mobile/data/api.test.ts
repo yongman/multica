@@ -10,7 +10,9 @@ vi.hoisted(() => {
 });
 
 // The real store pulls in expo-secure-store; the client only needs the slug.
-vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => null }));
+const workspace = vi.hoisted(() => ({ slug: null as string | null }));
+vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => workspace.slug }));
+afterEach(() => { workspace.slug = null; });
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   Networking: { clearCookies: (done: (cleared: boolean) => void) => done(false) },
@@ -47,6 +49,32 @@ describe("mobile push response compatibility", () => {
       expect(await api.recheckPushTarget(target)).toBe(false);
       vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...body, id: "other" })));
       expect(await api.recheckPushTarget(target)).toBe(false);
+    }
+  });
+
+  it.each(["issue", "chat"] as const)("rechecks a source %s while a different workspace is active", async (kind) => {
+    workspace.slug = "current";
+    const shared = { workspace_id: "source-id", workspace: "source" };
+    const target = kind === "chat"
+      ? { ...shared, kind, chat_session_id: "chat", message_id: "message" }
+      : { ...shared, kind, issue_id: "issue", comment_id: null };
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      // The original upstream gives slug precedence over ID.
+      const selected = headers["X-Workspace-Slug"] || headers["X-Workspace-ID"];
+      return selected === "source-id" ? Response.json(kind === "chat"
+        ? { id: "chat", workspace_id: "source-id", status: "active" }
+        : { ...EMPTY_ISSUE_FALLBACK, id: "issue", workspace_id: "source-id" })
+        : Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.recheckPushTarget(target)).resolves.toBe(true);
+    expect(workspace.slug).toBe("current");
+    expect(fetch.mock.calls[0][1]?.headers).not.toHaveProperty("X-Workspace-Slug");
+    for (const status of [403, 404]) {
+      fetch.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(api.recheckPushTarget(target)).rejects.toMatchObject({ status });
+      expect(workspace.slug).toBe("current");
     }
   });
 

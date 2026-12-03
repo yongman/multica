@@ -268,7 +268,7 @@ class ApiClient {
     };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     const slug = getCurrentSlug();
-    if (slug && !headers["X-Workspace-Slug"]) headers["X-Workspace-Slug"] = slug;
+    if (slug && !headers["X-Workspace-Slug"] && !headers["X-Workspace-ID"]) headers["X-Workspace-Slug"] = slug;
 
     // Hermes lacks AbortSignal.any/timeout. Forward caller cancellation and
     // keep the controller until the body finishes, including multipart writes.
