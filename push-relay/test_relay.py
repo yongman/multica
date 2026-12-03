@@ -37,6 +37,7 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         self.scanned = asyncio.Event()
         self.page_calls = []
         self.pat = "mul_" + "a" * 40
+        self.rotated_pat = "mul_" + "b" * 40
         self.token = "test-human-session"
         upstream_app = web.Application()
         upstream_app.router.add_get("/ws", self.socket)
@@ -90,7 +91,7 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
     async def upstream_response(self, request):
         self.requests.append((request.path, request.headers.get("X-Workspace-ID")))
         token = request.headers.get("Authorization", "")[7:]
-        if token not in (self.pat, self.token, "other") or (self.revoked and token == self.pat):
+        if token not in (self.pat, self.rotated_pat, self.token, "other") or (self.revoked and token == self.pat):
             raise web.HTTPUnauthorized()
         if request.path == "/api/me":
             return web.json_response({"id": self.other if token == "other" else self.user})
@@ -109,7 +110,8 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         if request.path == "/api/chat/sessions":
             return web.json_response([self.chat_session()] if ws == self.ws and self.messages else [])
         if request.path == "/api/chat/sessions/" + self.chat:
-            return web.json_response(self.chat_session())
+            # GetChatSession does not hydrate the list-only unread/last-message fields.
+            return web.json_response(self.chat_session() | {"has_unread": False, "unread_count": 0, "last_message": None})
         if request.path == f"/api/chat/sessions/{self.chat}/messages/page":
             self.page_calls.append(dict(request.query))
             return web.json_response({"messages": self.messages, "has_more": False})
@@ -146,6 +148,71 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         payload = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
         payload["delivery_id"] = self.sent[-1][1]["delivery_id"]
         return await self.client.post("/v1/resolve", headers=headers or self.headers, json=payload | (data or {}))
+
+    async def test_chat_detail_access_and_list_unread_are_distinct_contracts(self):
+        await self.baseline()
+        self.messages.append(self.message())
+        detail = await self.upstream.get(self.pat, "/api/chat/sessions/" + self.chat, self.ws)
+        listed = (await self.upstream.get(self.pat, "/api/chat/sessions", self.ws))[0]
+        self.assertFalse(detail["has_unread"])
+        self.assertEqual(detail["unread_count"], 0)
+        self.assertIsNone(detail["last_message"])
+        self.assertTrue(listed["has_unread"])
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual((await self.resolve()).status, 200)
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        self.unread = False
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.unread = True
+        self.messages.append(self.message())
+        await self.relay.scan(self.user, self.pat)
+        self.access = False
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual((await self.resolve()).status, 401)
+
+    async def test_bound_pat_rotation_preserves_lease_queue_and_other_installations(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        expires = self.store.db.execute("SELECT expires FROM account WHERE user=?", (self.user,)).fetchone()[0]
+        before = self.store.db.execute("SELECT id FROM delivery").fetchone()[0]
+        # A second phone authorizes but never registers (permission/FCM unavailable).
+        response = await self.client.post("/v1/authorize", headers=self.headers, json={"credential": self.pat})
+        self.assertEqual(response.status, 204)
+        response = await self.client.post("/v1/authorize", headers=self.headers, json={"credential": self.rotated_pat})
+        self.assertEqual(response.status, 204)
+        self.assertEqual(self.store.accounts()[self.user], self.rotated_pat)
+        self.assertEqual(self.store.db.execute("SELECT expires FROM account WHERE user=?", (self.user,)).fetchone()[0], expires)
+        self.store.cleanup(time.time() + 301)
+        self.assertIn(self.user, self.store.accounts())
+        self.assertEqual(self.store.db.execute("SELECT active FROM device").fetchone()[0], 1)
+        self.assertEqual(self.store.db.execute("SELECT id FROM delivery").fetchone()[0], before)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM baseline").fetchone()[0], 2)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.store.revoke(self.registration | {"generation": 3}, self.config)
+        self.assertNotIn(self.user, self.store.accounts())
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 0)
+
+    async def test_new_unbound_and_expired_grants_only_receive_short_enrollment_window(self):
+        self.store.authorize(self.user, self.pat)
+        expires = self.store.db.execute("SELECT expires FROM account").fetchone()[0]
+        self.assertAlmostEqual(expires, time.time() + 300, delta=2)
+        self.store.cleanup(time.time() + 301)
+        self.assertNotIn(self.user, self.store.accounts())
+        await self.bind()
+        self.store.db.execute("UPDATE account SET expires=0")
+        self.store.db.commit()
+        self.store.authorize(self.user, self.pat)
+        expires = self.store.db.execute("SELECT expires FROM account").fetchone()[0]
+        self.assertAlmostEqual(expires, time.time() + 300, delta=2)
+        self.store.cleanup(time.time() + 301)
+        self.assertEqual(self.store.db.execute("SELECT active FROM device").fetchone()[0], 0)
 
     async def test_issue_and_chat_rest_to_fcm_pointer_to_authenticated_resolution(self):
         await self.baseline()

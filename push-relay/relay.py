@@ -170,8 +170,15 @@ class Store:
         return {r["user"]: self.open(r["credential"], r["user"]) for r in self.db.execute("SELECT * FROM account WHERE expires>?", (time.time(),))}
 
     def authorize(self, user, token):
+        now = time.time()
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO account VALUES(?, ?, ?)", (user, self.seal(token, user), time.time() + 300))
+            bound = self.db.execute(
+                "SELECT expires FROM account WHERE user=? AND expires>? "
+                "AND EXISTS(SELECT 1 FROM device WHERE user=? AND active=1)", (user, now, user),
+            ).fetchone()
+            # Rotating credentials must not shorten another installation's lease.
+            expires = bound["expires"] if bound else now + 300
+            self.db.execute("INSERT OR REPLACE INTO account VALUES(?, ?, ?)", (user, self.seal(token, user), expires))
 
     def forget(self, user):
         with self.db:
@@ -356,8 +363,15 @@ class Relay:
         session = await self.upstream.get(token, "/api/chat/sessions/" + uid(target["chat_session_id"]), ws)
         if session["creator_id"] != user or session["workspace_id"] != ws:
             return False
-        return not check_state or (prefs.get("chat_replies") != "muted" and session["status"] == "active" and
-                                   session["has_unread"] and not session.get("channel_source"))
+        if not check_state:
+            return True
+        if prefs.get("chat_replies") == "muted" or session["status"] != "active" or session.get("channel_source"):
+            return False
+        # The detail endpoint gates access but only the list populates unread projections.
+        sessions = await self.upstream.get(token, "/api/chat/sessions", ws)
+        current = next((s for s in sessions if s["id"] == target["chat_session_id"]), None)
+        return bool(current and current["creator_id"] == user and current["workspace_id"] == ws and
+                    current["status"] == "active" and current["has_unread"] and not current.get("channel_source"))
 
     async def scan(self, user, token):
         async with self.lock(user):
