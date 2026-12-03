@@ -30,7 +30,7 @@ Use JDK 17 and Android SDK 36. Configure an external release keystore, then run 
 pnpm -C apps/mobile android:release
 ```
 
-The APK defaults to Multica Cloud and needs no Metro server. Signing, environment variants, private backend addresses and installation checks are described in the [Android build guide](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md). Android task push can be enabled with matching Firebase client/backend configuration and available Google services; unconfigured builds keep inbox and foreground sync. See the [task push setup](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-task-push.md). The instructions below cover iPhone installation.
+The APK defaults to Multica Cloud and needs no Metro server. Signing, environment variants, private backend addresses and installation checks are described in the [Android build guide](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md). Android Issue and Chat push uses an independently hosted trusted relay, matching Firebase client/relay configuration, explicit personal PAT authorization and available Google services; no Multica backend upgrade is needed. Unconfigured builds keep inbox and foreground sync. See the [task push setup](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-task-push.md). The instructions below cover iPhone installation.
 
 ## Prerequisites
 

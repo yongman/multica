@@ -30,7 +30,7 @@ Préparez JDK 17 et le SDK Android 36, configurez une clé de signature Release 
 pnpm -C apps/mobile android:release
 ```
 
-L’APK se connecte à Multica Cloud par défaut et ne nécessite pas Metro. Consultez le [guide de compilation Android](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md) pour la signature, les variantes, les adresses auto-hébergées et les vérifications. Les notifications de tâches Android nécessitent une configuration Firebase correspondante dans l’APK et le serveur, ainsi que les services Google. Sans configuration, la boîte de réception et la synchronisation au premier plan restent disponibles. Consultez la [configuration des notifications](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-task-push.md). Les instructions suivantes concernent l’iPhone.
+L’APK se connecte à Multica Cloud par défaut et ne nécessite pas Metro. Consultez le [guide de compilation Android](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-release.md) pour la signature, les variantes, les adresses auto-hébergées et les vérifications. Les notifications de tâches et de chat Android passent par un relay de confiance indépendant et nécessitent une configuration Firebase correspondante dans l’APK et le relay, une autorisation explicite par PAT personnel et les services Google. Aucune mise à niveau du backend Multica n’est nécessaire. Sans configuration, la boîte de réception et la synchronisation au premier plan restent disponibles. Consultez la [configuration des notifications](https://github.com/multica-ai/multica/blob/main/apps/mobile/docs/android-task-push.md). Les instructions suivantes concernent l’iPhone.
 
 ## Prérequis
 
