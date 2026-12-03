@@ -72,7 +72,9 @@ The APK and JSON/SHA-256/signature sidecars are in
 endpoints, compiled relay/upstream pair, Firebase client project, app ID, version,
 minimum/target SDK, ABIs, SHA-256 and certificate digest. When a relay pair is
 configured, the build checks actual APK manifest metadata, not just the sidecar.
-Build from a clean committed checkout for a handoff.
+It also embeds a non-secret `assets/multica-release.json` source/configuration
+record before signing so the publisher can verify provenance inside the actual
+signature-covered APK. Build from a clean committed checkout for a handoff.
 
 ## Variants and private backends
 
@@ -221,14 +223,35 @@ SHA with the relay's `relay-image.json` and its configuration with the approved
 deployment before handoff. No real FCM/device result is implied by this match. Run
 `sha256sum -c multica-0.1.7-1008.apk.sha256` to check the downloaded APK.
 
-Keep the original tag when retrying a failed release. A rerun does not replace
-assets on a published release. If publication left an incomplete release or
-draft, inspect it before retrying. Push a new version tag from the updated
-`android` branch for a source fix.
+Retries never replace assets on a published release. The publisher downloads
+and verifies the existing APK/JSON/checksum, including the actual APK signature,
+compiled origins, Firebase project resource, application/version/ABI and embedded
+source/configuration record. Only a matching existing set is accepted; byte
+identity to the fresh rebuild is not required. Missing/unreadable assets or any
+mismatch fail closed and require a **new reviewed version**, leaving the old
+assets intact. A failed release lookup cannot silently fall through to creation.
+Use a new reviewed patch tag for source or configuration corrections, including
+origin/project changes; do not move a published tag. See
+[retry verification](../../../push-relay/RELEASING.md#existing-apk-release-verification-on-retry).
 
 ## Verification
 
-Run the mobile checks in `AGENTS.md`, then build Release. Menus use `useActionSheet`
+Run the mobile checks in `AGENTS.md`, then build Release. To run the canonical
+publisher regressions with actual Android resource/signature tools and only
+synthetic local APKs/Git/fake `gh`:
+
+```bash
+ANDROID_HOME=/path/to/android-sdk MULTICA_TEST_ANDROID_TOOLS=1 \
+  node --test apps/mobile/scripts/android-artifact.integration.test.mjs
+```
+
+This requires platform 36/build-tools 36.0.0, JDK 17 and `unzip`; relay PR CI
+provisions them and makes the test opt-in mandatory. Without opt-in the ordinary
+mobile command reports this SDK-backed group skipped, not verified. The fixtures
+are signature-valid containers with placeholder JS/native content, not usable
+client builds or device acceptance.
+
+Menus use `useActionSheet`
 (native iOS, scrollable Android menu with Back/cancel). Icons retain SF Symbols
 on iOS and use Ionicons on Android. Android pickers use full-height modal routes
 with native close controls. OS photo/document pickers supply attachments without

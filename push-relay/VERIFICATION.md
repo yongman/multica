@@ -1,6 +1,36 @@
 # Local verification
 
-## Independent release automation increment
+## APK release rerun repair
+
+Previous reviewed head: `469ebb4bcf321ee2ffcd7ef799cc20e9c3da995a`.
+The publisher now downloads existing assets and uses the same actual-APK verifier
+as fresh publication/building. It checks each artifact's own checksum/sidecar,
+Android signature, application/version/ABI, native origins and Firebase resource.
+The build embeds a non-secret source/config record inside the signature-covered
+APK, so the publisher does not establish source/configuration from a mutable
+sidecar alone. Existing failures leave assets unchanged and require a new reviewed
+version; failed lookups cannot be mistaken for a confirmed absent release.
+
+| Check | Result / boundary |
+| --- | --- |
+| SDK-backed publisher regressions | **34/34 Node tests** (one group + 33 cases) using actual Android resource compilation, `apksigner` signing/verification, disposable local keys/Git and fake `gh`. Covers fresh publish, matching rerun with different rebuild bytes, sidecar/source/config mismatches, forged approved sidecars over actual wrong source/API/origins/project/application/version/code/ABI/certificate, self-consistent hashes on an unsigned APK, corrupt hashes/JSON, missing/unreadable assets, invalid/draft/duplicate release metadata and ambiguous/API failures. Snapshots and command logs assert no remote writes and download-directory cleanup on all existing-release paths. Synthetic JS/native placeholders are not a usable client or device evidence. |
+| Complete release contracts | **44/44 passed**: SDK-backed 34 + five preflight/parser tests + five workflow invariants. PR relay CI provisions the SDK and requires `MULTICA_TEST_ANDROID_TOOLS=1`; ordinary mobile commands explicitly skip that group without opt-in. |
+| Original reproduction | Preserved old-head exit 0 without download. Unchanged supplied harness now exits 1 after attempting the download; its fake downloader does not materialize files, correctly producing an unreadable-assets rejection. A minimally adapted downloader materializes the old sidecar and explicitly confirms old-origin rejection, exit 1 and no create. The formal SDK suite separately verifies complete downloaded signed artifacts, not just that rejection. No real GitHub release was used. |
+| Relay regressions | Python 3.10 / 3.12: **28/28 each**, including all 23 notification runtime regressions. Runtime/Dockerfile unchanged. |
+| Mobile regressions | Typecheck/lint passed; **90 files / 1006 Vitest tests**, iOS wrapper and **39/39 Node tests** with SDK opt-in passed. |
+| Workflow/shell | Actionlint on all three affected release/relay workflows passed with the existing custom runner label declared locally; `bash -n` and `git diff --check` passed. |
+| Repository script suite | **187/188 passed**; sole unchanged migration-number fixture still returns 128 because Git 2.34.1 lacks `merge-tree --write-tree`. Not reported green. |
+
+No authorized release signing material, Firebase sending identity or real-origin
+client configuration was obtained. The local fixture keys are disposable and
+removed. No usable/matched release APK, actual GitHub publication, image push,
+remote multiarch digest, ARM64 runtime, deployment, real FCM or device/UI test is
+claimed. No original `server/`, database/API, relay runtime or native push-module
+change. Required review/CI and all protected environment/tag/opt-in/package/pull/
+approved-host/Firebase gates in `RELEASING.md` remain release-owner obligations;
+this developer handoff does not independently close the review finding.
+
+## Prior independent release automation increment (retained)
 
 The relay runtime, Dockerfile, native transport and notification behavior are
 unchanged from the snapshot repair below. This increment adds isolated tag/CD,

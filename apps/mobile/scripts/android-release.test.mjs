@@ -2,10 +2,6 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { pushReleaseConfig, verifyPushManifest } from "./push-release-config.mjs";
 
 const script = fileURLToPath(new URL("./android-release.mjs", import.meta.url));
@@ -86,60 +82,4 @@ test("APK manifest verification rejects missing, duplicate and mismatched native
     manifest(pair) + "\n" + manifest(pair), manifest(pair).replaceAll("android:value", "android:resource")]) {
     assert.throws(() => verifyPushManifest(tree, pair), /APK manifest/);
   }
-});
-
-test("isolated tag publishes only source-matched APK sidecars and rejects a mismatched pairing", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "push-apk-release-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const checkout = join(root, "checkout");
-  const remote = join(root, "remote");
-  const run = (command, args, options = {}) => {
-    const result = spawnSync(command, args, { cwd: root, encoding: "utf8", ...options });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  run("git", ["init", "--bare", remote]);
-  run("git", ["clone", remote, checkout]);
-  const git = (...args) => run("git", args, { cwd: checkout });
-  git("config", "user.name", "Release Fixture");
-  git("config", "user.email", "release@example.test");
-  git("checkout", "-b", "android");
-  git("commit", "--allow-empty", "-m", "fixture");
-  const source = git("rev-parse", "HEAD");
-  git("tag", "-a", "push-relay-v1.2.3", "-m", "fixture");
-  git("push", "origin", "android", "--tags");
-  const scripts = join(checkout, "apps/mobile/scripts");
-  mkdirSync(scripts, { recursive: true });
-  copyFileSync(new URL("./push-release-config.mjs", import.meta.url), join(scripts, "push-release-config.mjs"));
-  const artifact = join(root, "android-apk");
-  mkdirSync(artifact);
-  const apk = "multica-1.2.3-1002004.apk";
-  writeFileSync(join(artifact, apk), "synthetic artifact, not an installable APK");
-  const sha256 = createHash("sha256").update("synthetic artifact, not an installable APK").digest("hex");
-  writeFileSync(join(artifact, `${apk}.sha256`), `${sha256}  ${apk}\n`);
-  const metadata = { sourceCommit: source, sourceDirty: false, applicationId: "ai.multica.mobile",
-    appEnv: "production", cleartextAllowed: false, version: "1.2.3", versionCode: 1002004,
-    firebaseConfigured: true, firebaseProjectId: "fixture-project", abis: ["arm64-v8a"],
-    sha256, apiUrl: origins.EXPO_PUBLIC_API_URL, ...pushReleaseConfig(origins, true) };
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), '#!/bin/sh\nif [ "$2" = view ]; then exit 1; fi\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
-  const env = { ...process.env, ...origins, PUSH_RELEASE_ENABLED: "true", GITHUB_REF: "refs/tags/push-relay-v1.2.3",
-    GITHUB_SHA: source, GITHUB_REPOSITORY: "yongman/multica", RUNNER_TEMP: root,
-    MULTICA_ANDROID_FIREBASE_PROJECT_ID: "fixture-project", PATH: `${bin}:${process.env.PATH}` };
-  const invoke = () => spawnSync("bash", [fileURLToPath(new URL("./android-tag-release.sh", import.meta.url)), "publish"],
-    { cwd: checkout, env, encoding: "utf8" });
-  for (const override of [{ pushRelayUrl: "https://other.example.test" }, { sourceCommit: "0".repeat(40) },
-    { firebaseProjectId: "other-project" }]) {
-    writeFileSync(join(artifact, `${apk}.json`), JSON.stringify({ ...metadata, ...override }));
-    const result = invoke();
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /metadata does not match/);
-  }
-  writeFileSync(join(artifact, `${apk}.json`), JSON.stringify(metadata));
-  const result = invoke();
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /create\npush-relay-v1.2.3\n/);
-  assert.match(result.stdout, /--latest=false/);
-  assert.match(result.stdout, /multica-1.2.3-1002004.apk.sha256/);
 });

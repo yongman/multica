@@ -13,6 +13,7 @@ env:
   EXPO_PUBLIC_PUSH_RELAY_URL: ${{ vars.MULTICA_ANDROID_PUSH_RELAY_URL }}
   EXPO_PUBLIC_PUSH_UPSTREAM_URL: ${{ vars.MULTICA_ANDROID_PUSH_UPSTREAM_URL }}
   MULTICA_ANDROID_FIREBASE_PROJECT_ID: ${{ vars.MULTICA_ANDROID_FIREBASE_PROJECT_ID }}
+  MULTICA_ANDROID_CERT_SHA256: ${{ vars.MULTICA_ANDROID_CERT_SHA256 }}
 
 concurrency:
   group: android-apk-release-${{ github.ref }}
@@ -60,7 +61,6 @@ jobs:
           MULTICA_ANDROID_STORE_PASSWORD: ${{ secrets.MULTICA_ANDROID_STORE_PASSWORD }}
           MULTICA_ANDROID_KEY_ALIAS: ${{ secrets.MULTICA_ANDROID_KEY_ALIAS }}
           MULTICA_ANDROID_KEY_PASSWORD: ${{ secrets.MULTICA_ANDROID_KEY_PASSWORD }}
-          MULTICA_ANDROID_CERT_SHA256: ${{ vars.MULTICA_ANDROID_CERT_SHA256 }}
           MULTICA_ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.MULTICA_ANDROID_GOOGLE_SERVICES_JSON }}
         run: bash apps/mobile/scripts/android-tag-release.sh build
       - name: Recheck release tag before upload
@@ -88,6 +88,16 @@ jobs:
           ref: ${{ github.sha }}
           filter: blob:none
           persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;36.0.0
       - uses: actions/download-artifact@v4
         with:
           name: android-apk

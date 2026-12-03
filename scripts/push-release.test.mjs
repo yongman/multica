@@ -79,4 +79,15 @@ test("APK builds use the protected environment and explicit repository pairing i
   assert.match(android.env.EXPO_PUBLIC_PUSH_RELAY_URL, /vars.MULTICA_ANDROID_PUSH_RELAY_URL/);
   assert.match(android.env.EXPO_PUBLIC_PUSH_UPSTREAM_URL, /vars.MULTICA_ANDROID_PUSH_UPSTREAM_URL/);
   assert.equal(android.jobs.publish.needs, "build");
+  assert.match(android.env.MULTICA_ANDROID_CERT_SHA256, /vars.MULTICA_ANDROID_CERT_SHA256/);
+  assert.ok(android.jobs.publish.steps.some((step) => step.uses?.startsWith("android-actions/setup-android@")));
+});
+
+test("SDK-backed artifact rerun regressions are required rather than silently skipped in PR CI", () => {
+  const steps = ci.jobs["release-contracts"].steps;
+  assert.ok(steps.some((step) => step.env?.MULTICA_TEST_ANDROID_TOOLS === "1" &&
+    step.run?.includes("android-artifact.integration.test.mjs")));
+  for (const path of ["apps/mobile/scripts/verify-android-artifact.mjs", "apps/mobile/scripts/android-artifact.integration.test.mjs"]) {
+    assert.ok(ci.on.pull_request.paths.some((pattern) => glob(pattern, path)));
+  }
 });

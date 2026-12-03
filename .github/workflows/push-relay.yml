@@ -1,10 +1,10 @@
 name: Push Relay
 on:
   pull_request:
-    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/*release*", "scripts/push-release.test.mjs"]
+    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/**", "scripts/push-release.test.mjs"]
   push:
     branches: [main, android]
-    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/*release*", "scripts/push-release.test.mjs"]
+    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/**", "scripts/push-release.test.mjs"]
 permissions:
   contents: read
 jobs:
@@ -33,7 +33,16 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts --filter multica
-      - run: node --test scripts/push-release.test.mjs apps/mobile/scripts/android-release.test.mjs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0
+      - run: node --test scripts/push-release.test.mjs apps/mobile/scripts/android-release.test.mjs apps/mobile/scripts/android-artifact.integration.test.mjs
+        env:
+          MULTICA_TEST_ANDROID_TOOLS: "1"
   image:
     needs: [test, release-contracts]
     runs-on: ubuntu-latest

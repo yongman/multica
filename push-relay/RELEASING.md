@@ -133,8 +133,39 @@ Approve only the expected environment/tag/SHA. Verify both workflows, download
 index by digest. Publication of one artifact does not mean the other succeeded;
 do not deploy/handoff an incomplete pair. A tag is not a deployment. No release
 tag, image push, protected secret upload or deployment is performed by this PR.
-Keep tag names stable on retries; inspect partial APK releases before retrying.
-For source fixes use a new reviewed patch version; do not move a published tag.
+For source or configuration corrections use a **new reviewed patch version**;
+do not move a published tag or replace its APK assets.
+
+### Existing APK release verification on retry
+
+A retry is successful only if the **already published assets themselves** match
+the approved release. The publisher downloads the existing APK, JSON and checksum
+into a private temporary directory, validates their own hashes and inspects the
+actual APK using build-tools 36.0.0 (`apksigner`, `aapt`, `aapt2`) and `unzip`.
+It checks the approved certificate, application/version/code, native ABI, bundle,
+cleartext policy, compiled relay/upstream origins and Firebase project resource.
+The build also embeds a non-secret `assets/multica-release.json` source/config
+record **inside the signature-covered APK**; the publisher compares it with the
+approved source/configuration, not merely an editable sidecar. The record is
+build provenance from the trusted publisher, not independent reproducible-build
+attestation or device acceptance.
+
+Missing/duplicate assets, invalid/unreadable metadata, configuration/source or
+signature mismatches and inconsistent APK/sidecar/checksum fail closed and ask
+for a new reviewed version. An old APK without the signed record cannot be
+accepted as verified by this publisher. Existing assets are never deleted,
+overwritten or uploaded on the retry path. A matching prior APK may legitimately
+have a different hash from the fresh build because timestamps differ: it must
+satisfy its **own** integrity and semantic constraints, not byte equality to the
+new build. A failed release lookup is not proof of absence; a separate successful
+API response must confirm an accessible repository with no such release before
+fresh creation. Ambiguous/auth/network failures do not fall through to creation.
+
+The hosted APK publisher now provisions Node 22, JDK 17 and Android build-tools
+36.0.0 to perform these checks; it requires only the public certificate digest,
+not a signing key or Firebase sending credential. PR relay CI installs the same
+Android tools and runs the signed synthetic APK regressions with
+`MULTICA_TEST_ANDROID_TOOLS=1`; no GitHub release or device is used by those tests.
 
 ## Digest-pinned Compose rollout and rollback
 
