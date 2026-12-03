@@ -16,7 +16,9 @@ projects; do not edit the generated `android/` directory.
    Default production ID: `ai.multica.mobile`; development/staging IDs differ.
 2. Obtain its Android **client** `google-services.json` outside Git. The config
    plugin rejects service-account files and mismatched package IDs.
-3. Set a deliberate trusted relay/upstream pair before prebuild/export/release:
+3. Set a deliberate trusted relay/upstream pair before prebuild/release. Prebuild
+   embeds the same pair in immutable Android application metadata; the native
+   transport checks it independently of the JS bundle:
 
 ```bash
 export MULTICA_ANDROID_GOOGLE_SERVICES_FILE=/protected/firebase/android-client.json
@@ -31,7 +33,10 @@ higher versionCode to update an existing APK. The relay URL must be an HTTPS
 origin without credentials, path, query or fragment. The current backend must
 match the compiled upstream; switching to another server does not forward its
 login credential to an unrelated relay. Configuring another pair requires a
-new deliberate build. There is no origin in an FCM payload or deep link.
+new native build (prebuild plus APK), not only a JS update. A missing/mismatched
+native pair fails closed. There is no origin in an FCM payload or deep link.
+All relay routes use a dedicated native, cookie-free HTTPS client with a fixed
+route/method policy, bounded time/body sizes and no redirect dispatch.
 
 Firebase client identifiers and these two URLs are public configuration, not
 sending credentials. **Never put Firebase private keys, service-account JSON,
@@ -71,6 +76,8 @@ when no active devices remain. To stop all relay access even with an offline
 phone, revoke the dedicated PAT in Multica's account settings. To rotate it,
 enter the new PAT here, enable, then revoke the old PAT. Grants expire after
 30 days without registration refresh; new unbound grants expire in five minutes.
+PAT rotation or an incomplete second-device enrollment preserves another active
+installation's existing lease and queued notifications.
 
 Logout, account/backend changes and permission loss retire native binding
 UUID/generation before credentials change. Stale FCM pointers are discarded.
@@ -112,7 +119,10 @@ is opened again. No-GMS devices retain Inbox/foreground sync; this version has
 no OEM fallback channel. FCM accepted does not mean received or displayed.
 
 Run mobile typecheck/lint/tests and, after prebuild,
-`:task-push:testReleaseUnitTest` for native gate/state tests. Relay tests run
+`:task-push:testReleaseUnitTest` for native gate/state and real loopback HTTPS
+transport tests. These exercise the production Kotlin client and the Android
+app's resolved OkHttp dependency under JVM/Robolectric, not an instrumented APK
+or a device display. Relay tests run
 independently with `python -m unittest -v` in `push-relay/`. Those tests use
 controlled HTTP/WS/native/FCM substitutes, not production credentials.
 A separate approved test account, Firebase sender/client configuration and GMS

@@ -16,7 +16,11 @@ existing Multica API + /ws -> relay-owned SQLite outbox -> FCM data pointer
 
 - Each relay trusts **one operator-configured upstream origin**. The APK embeds
   one relay/upstream pair. Requests, FCM payloads, and links cannot choose either
-  origin. To support another backend, deploy another relay and deliberately
+  origin. Android relay requests use a dedicated native HTTPS transport pinned to
+  application metadata, including its route/method policy and anonymous revocation
+  path. All redirects are declined, cookies/cache are disabled, and time/body limits
+  apply. This native policy is separate from the app's general API transport.
+  To support another backend, deploy another relay and deliberately
   configure a matching build. Custom backend changes remain supported for normal
   app usage, but do not silently authorize an unrelated relay.
 - The relay is a full-account credential custodian. PATs are **not scoped to
@@ -148,7 +152,10 @@ stale-generation pushes are dropped in the meantime.
 
 The last-device revoke or invalid token destroys the stored PAT and pending
 mappings for that user. A successful registration refresh extends the grant to
-30 days; without it credentials are erased at lease expiry. An upstream 401
+30 days; rotating a PAT or authorizing an additional device preserves an existing
+valid bound lease and its queue, even if the new enrollment never registers.
+Only genuinely unbound or already-expired grants use the five-minute enrollment
+window. Without registration refresh, credentials are erased at lease expiry. An upstream 401
 immediately erases the user's grant and disables bindings. A 403 on one
 workspace suppresses that workspace without assuming the entire PAT is invalid.
 To rotate a PAT, enter a new dedicated PAT in the app, then revoke the old PAT
@@ -207,7 +214,7 @@ PATs and re-enroll rather than trusting stale backups.
 
 See [Android setup](../apps/mobile/docs/android-task-push.md). In addition to a
 matching Firebase Android **client** file, compile these non-secret values into
-the APK before prebuild/export/release:
+both the native APK metadata and JS bundle before prebuild/release:
 
 ```dotenv
 EXPO_PUBLIC_PUSH_RELAY_URL=https://relay.example.com
@@ -216,8 +223,9 @@ EXPO_PUBLIC_PUSH_UPSTREAM_URL=https://multica.example.com
 
 The APK refuses HTTP/credential-bearing/path/query/fragment relay URLs and will
 not send a login bearer/PAT if its current backend differs from the compiled
-upstream. Builds without this pair still support login, Inbox and foreground
-sync, but not relay push. The Enable action explicitly explains PAT custody;
+upstream. Changing the pair requires prebuild and a new native APK, not only
+an updated JS bundle; a mismatch fails closed in native code. Builds without this
+pair still support login, Inbox and foreground sync, but not relay push. The Enable action explicitly explains PAT custody;
 first use/rotation accepts a PAT in a masked, nonpersisted input. Android 13+
 permission and notification-channel settings are still required.
 
@@ -264,8 +272,13 @@ first baseline, both event paths and reconnect, pagination, persistent outbox
 reopen, dedupe, retries/expiry, preferences, access loss, invalid token,
 revocation races/tickets, token ownership, encrypted storage, SSRF and target
 resolution. Mobile tests cover schema/origin/session/resource-read/navigation
-wiring; native unit tests cover receive gates and persisted bindings. These are
-**not a live upstream integration or a real FCM/Android display acceptance**.
+wiring. Chat fixtures distinguish detail access fields from list-only unread
+projections, and cross-workspace resource-read tests exercise upstream slug
+precedence. Native tests cover receive gates, persisted bindings and the production
+relay transport over real loopback HTTPS with the resolved Android OkHttp version,
+including every relay route and supported redirect status. These JVM/Robolectric
+network tests are **not an instrumented APK, live upstream integration or real
+FCM/Android display acceptance**.
 
 Before device acceptance, use only an approved test account/Firebase identity
 and a GMS device. Record upstream SHA, APK version/signature, relay build,
