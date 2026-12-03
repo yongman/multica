@@ -1,0 +1,137 @@
+package ai.multica.taskpush
+
+import android.content.pm.PackageManager
+import android.os.Bundle
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** Executes the production transport against loopback HTTPS, not an XHR/fetch mock. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32], manifest = Config.NONE)
+class RelayTransportTest {
+  private lateinit var source: MockWebServer
+  private lateinit var destination: MockWebServer
+  private lateinit var transport: RelayTransport
+  private lateinit var tls: HandshakeCertificates
+  private val upstream = "https://upstream.example.test"
+  private val routes = mapOf("/v1/authorize" to "POST", "/v1/config" to "GET",
+    "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST")
+
+  @Before fun setup() {
+    val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
+    val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+    tls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+    source = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
+    destination = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
+    transport = createTransport(source.url("/").toString())
+  }
+
+  private fun createTransport(origin: String) = RelayTransport(RelayTransport.Config(origin, upstream),
+    OkHttpClient.Builder().sslSocketFactory(tls.sslSocketFactory(), tls.trustManager))
+
+  @After fun cleanup() { source.shutdown(); destination.shutdown() }
+
+  private fun input(path: String): JSONObject {
+    val obj = JSONObject().put("origin", source.url("/").toString()).put("upstream", upstream)
+      .put("path", path).put("method", routes.getValue(path))
+    if (path != "/v1/revoke") obj.put("token", "synthetic-login-token")
+    if (path != "/v1/config") obj.put("body", JSONObject()
+      .put("credential", "synthetic-personal-token").put("token", "synthetic-fcm-token")
+      .put("secret", "synthetic-device-capability").toString())
+    return obj
+  }
+
+  private fun request(obj: JSONObject): RelayTransport.Reply {
+    val latch = CountDownLatch(1)
+    var reply: RelayTransport.Reply? = null
+    transport.request(obj.toString(), { reply = it; latch.countDown() }, { latch.countDown() })
+    assertTrue("Native request must complete", latch.await(10, TimeUnit.SECONDS))
+    return requireNotNull(reply) { "Native HTTPS request failed" }
+  }
+
+  @Test fun nativeHttpsRequestsUseOnlyPinnedOriginAndExplicitAuthentication() {
+    for (path in routes.keys) {
+      source.enqueue(MockResponse().setResponseCode(204))
+      assertEquals(204, request(input(path)).status)
+      val received = requireNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+      assertEquals(path, received.path)
+      assertEquals(routes[path], received.method)
+      assertNull(received.getHeader("Cookie"))
+      if (path == "/v1/revoke") assertNull(received.getHeader("Authorization"))
+      else assertEquals("Bearer synthetic-login-token", received.getHeader("Authorization"))
+    }
+    assertEquals(0, destination.requestCount)
+  }
+
+  @Test fun nativeHttpsOriginPolicyAppliesToEveryRouteAndRedirectStatus() {
+    for (code in listOf(301, 302, 303, 307, 308)) {
+      for (path in routes.keys) {
+        destination.enqueue(MockResponse().setResponseCode(204))
+        source.enqueue(MockResponse().setResponseCode(code).addHeader("Location", destination.url("/target")))
+        assertEquals(code, request(input(path)).status)
+        assertNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("Only the configured origin may receive a relay request", 0, destination.requestCount)
+      }
+    }
+  }
+
+  @Test fun nativePolicyAlsoRejectsSameOriginAndSchemeChangingRedirectDispatch() {
+    for (location in listOf(source.url("/another"), source.url("/another").newBuilder().scheme("http").build())) {
+      source.enqueue(MockResponse().setResponseCode(307).addHeader("Location", location))
+      assertEquals(307, request(input("/v1/authorize")).status)
+      assertNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+    }
+    assertEquals(2, source.requestCount)
+    assertEquals(0, destination.requestCount)
+  }
+
+  @Test fun invalidOriginsMethodsPathsAndBackendPairsFailBeforeDispatch() {
+    val invalid = listOf(
+      input("/v1/authorize").put("origin", destination.url("/").toString()),
+      input("/v1/authorize").put("origin", source.url("/").newBuilder().scheme("http").build().toString()),
+      input("/v1/authorize").put("upstream", "https://other.example.test"),
+      input("/v1/authorize").put("path", destination.url("/target").toString()),
+      input("/v1/authorize").put("method", "GET"),
+      input("/v1/config").put("body", "{}"),
+      input("/v1/revoke").put("token", "synthetic-login-token")
+    )
+    for (obj in invalid) assertThrows(IllegalArgumentException::class.java) { request(obj) }
+    for (origin in listOf("", "http://localhost", "https://user:secret@localhost", "https://localhost/path", "https://localhost?q=1")) {
+      transport = createTransport(origin)
+      assertThrows(IllegalArgumentException::class.java) { request(input("/v1/authorize")) }
+    }
+    assertEquals(0, source.requestCount)
+    assertEquals(0, destination.requestCount)
+  }
+
+  @Test fun nativeConfigurationComesFromApplicationMetadata() {
+    val context = RuntimeEnvironment.getApplication()
+    val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_META_DATA)
+    info.applicationInfo!!.metaData = Bundle().apply {
+      putString(RelayTransport.Config.RELAY_KEY, source.url("/").toString())
+      putString(RelayTransport.Config.UPSTREAM_KEY, upstream)
+    }
+    shadowOf(context.packageManager).installPackage(info)
+    val config = RelayTransport.Config.fromContext(context)
+    assertEquals(source.url("/").toString(), config.relay)
+    assertEquals(upstream, config.upstream)
+    transport = RelayTransport(config, OkHttpClient.Builder().sslSocketFactory(tls.sslSocketFactory(), tls.trustManager))
+    source.enqueue(MockResponse().setResponseCode(204))
+    assertEquals(204, request(input("/v1/authorize")).status)
+  }
+}

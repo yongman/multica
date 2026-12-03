@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
     status: vi.fn(), prepare: vi.fn(), retire: vi.fn(), peekTap: vi.fn(),
     revocations: vi.fn(() => "[]"), ackRevoke: vi.fn(), ackTap: vi.fn(),
   },
-  api: { getPushConfig: vi.fn(), registerPush: vi.fn(), getPushTarget: vi.fn(), recheckPushTarget: vi.fn() },
+  api: { getPushConfig: vi.fn(), registerPush: vi.fn(), getPushTarget: vi.fn(), recheckPushTarget: vi.fn(), revokePush: vi.fn() },
 }));
 vi.mock("./native", () => ({ taskPush: mocks.native }));
 vi.mock("@/data/api", () => ({ api: mocks.api, ApiError: class extends Error { constructor(message: string, public status: number) { super(message); } } }));
@@ -123,6 +123,18 @@ describe("task push session", () => {
     expect(await resolvePushTap()).toBeNull();
     expect(mocks.api.recheckPushTarget).toHaveBeenCalledWith(target);
     expect(mocks.native.ackTap).toHaveBeenCalled();
+  });
+
+  it.each(["issue", "chat"] as const)("discards a %s tap if the fresh resource read loses permission", async (kind) => {
+    await synchronizePush("user");
+    const raw = selectTap();
+    const resolved = kind === "issue" ? { ...target, kind }
+      : { workspace_id: id, workspace: "source", kind, chat_session_id: id, message_id: id };
+    mocks.api.getPushTarget.mockResolvedValueOnce(resolved);
+    mocks.api.recheckPushTarget.mockRejectedValueOnce(new ApiError("Access revoked", 403));
+    expect(await resolvePushTap()).toBeNull();
+    expect(mocks.native.ackTap).toHaveBeenCalledWith(raw);
+    expect(mocks.api.recheckPushTarget).toHaveBeenCalledWith(resolved);
   });
 
   it("drops navigation if authentication changes during target fetch", async () => {
@@ -241,18 +253,27 @@ describe("task push session", () => {
     expect(await opening).toBeNull();
   });
 
+  it.each([307, 503])("retains an offline revocation when native transport returns %s", async (code) => {
+    mocks.native.revocations.mockReturnValueOnce(JSON.stringify([{
+      installation_id: id, secret: input.secret, generation: 8, api_url: "https://relay.example.test",
+      revocation_ticket: "synthetic-revoke-ticket",
+    }]));
+    mocks.api.revokePush.mockResolvedValueOnce(code);
+    await flushPushRevocations();
+    expect(mocks.native.ackRevoke).not.toHaveBeenCalled();
+  });
+
   it("retries offline revocations against their original backend without a login token", async () => {
     mocks.native.revocations.mockReturnValueOnce(JSON.stringify([{
       installation_id: id, secret: input.secret, generation: 8, api_url: "https://relay.example.test",
       revocation_ticket: "synthetic-revoke-ticket",
     }]));
-    const fetch = vi.fn().mockResolvedValue({ ok: true, status: 204 });
-    vi.stubGlobal("fetch", fetch);
+    mocks.api.revokePush.mockResolvedValueOnce(204);
     await flushPushRevocations();
-    expect(fetch).toHaveBeenCalledWith("https://relay.example.test/v1/revoke",
-      expect.objectContaining({ credentials: "omit", headers: { "Content-Type": "application/json" } }));
+    expect(mocks.api.revokePush).toHaveBeenCalledWith("https://relay.example.test", {
+      installation_id: id, secret: input.secret, generation: 8, revocation_ticket: "synthetic-revoke-ticket",
+    });
     expect(mocks.native.ackRevoke).toHaveBeenCalledWith("https://relay.example.test", 8);
-    vi.unstubAllGlobals();
   });
 });
 

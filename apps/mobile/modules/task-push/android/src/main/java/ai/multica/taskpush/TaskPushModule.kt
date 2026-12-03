@@ -15,6 +15,7 @@ import org.json.JSONObject
 class TaskPushModule : Module() {
   companion object { internal var registrationChanged: (() -> Unit)? = null }
   private val context get() = requireNotNull(appContext.reactContext)
+  private val relayTransport by lazy { RelayTransport(RelayTransport.Config.fromContext(context)) }
 
   override fun definition() = ModuleDefinition {
     Name("TaskPush")
@@ -23,6 +24,15 @@ class TaskPushModule : Module() {
     OnDestroy { registrationChanged = null }
     OnNewIntent { intent -> captureTap(intent) }
 
+    AsyncFunction("relayRequest") { raw: String, promise: Promise ->
+      try {
+        relayTransport.request(raw, { reply ->
+          promise.resolve(JSONObject().put("status", reply.status).put("body", reply.body).toString())
+        }, { promise.reject("RELAY_NETWORK", "Relay request failed", null) })
+      } catch (_: Exception) {
+        promise.reject("RELAY_POLICY", "Relay request rejected", null)
+      }
+    }
     Function("status") {
       TaskMessagingService.channel(context)
       val app = FirebaseApp.getApps(context).firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }

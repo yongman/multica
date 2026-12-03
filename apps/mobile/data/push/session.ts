@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError } from "@/data/api";
-import { pushRelay, pushRelayUrl, trustedRelayUrl } from "./relay-client";
+import { pushRelay, pushRelayUrl } from "./relay-client";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { taskPush } from "./native";
 import { RegistrationSchema, RevocationsSchema, validTap, type Registration } from "./schemas";
@@ -33,23 +33,14 @@ export async function flushPushRevocations(): Promise<void> {
   if (!taskPush) return;
   const pending = RevocationsSchema.parse(JSON.parse(taskPush.revocations()));
   for (const item of pending) {
-    // These requests intentionally have no account token or current-server
-    // headers. Each saved capability is sent only to its original API.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    // Native transport applies the same APK origin policy without an account token,
+    // including after the user has switched accounts/backends or signed out.
     try {
       const { api_url, ...body } = item;
-      // Native tombstones contain only origins previously supplied by this build.
-      // Do not send old capabilities after changing the build's trust configuration.
-      if (api_url !== trustedRelayUrl()) continue;
-      const response = await fetch(`${api_url}/v1/revoke`, {
-        method: "POST", credentials: "omit", redirect: "error", signal: controller.signal,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      });
+      const code = await pushRelay.revokePush(api_url, body);
       // A newer binding supersedes an older revoke, hence 409 is settled.
-      if (response.ok || response.status === 409) taskPush.ackRevoke(api_url, item.generation);
+      if ((code >= 200 && code < 300) || code === 409) taskPush.ackRevoke(api_url, item.generation);
     } catch { /* Persisted native tombstones retry on resume/reconnect. */ }
-    finally { clearTimeout(timer); }
   }
 }
 

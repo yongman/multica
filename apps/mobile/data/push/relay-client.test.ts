@@ -1,66 +1,87 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { PushTargetSchema } from "./schemas";
 
-const mocks = vi.hoisted(() => ({ backend: "https://upstream.example.test", token: "test-user-session" }));
+const mocks = vi.hoisted(() => ({ backend: "https://upstream.example.test", token: "test-user-session",
+  native: vi.fn(), fetch: vi.fn() }));
 vi.mock("@/data/api", () => ({ api: { getToken: () => mocks.token },
   ApiError: class extends Error { constructor(message: string, public status: number) { super(message); } } }));
 vi.mock("@/data/server-config-store", () => ({ getServerConfig: () => ({ apiUrl: mocks.backend }) }));
+vi.mock("./native", () => ({ taskPush: { relayRequest: mocks.native } }));
 const id = "ac5ecdd0-4f13-4c42-9622-558405322705";
+const reply = (status: number, body?: unknown) => JSON.stringify({ status, body: body === undefined ? "" : JSON.stringify(body) });
 
 beforeEach(() => {
   vi.resetModules();
-  invalidateSessionEpoch();
+  vi.clearAllMocks();
   mocks.backend = "https://upstream.example.test";
   vi.stubEnv("EXPO_PUBLIC_PUSH_RELAY_URL", "https://relay.example.test");
   vi.stubEnv("EXPO_PUBLIC_PUSH_UPSTREAM_URL", mocks.backend);
+  vi.stubGlobal("fetch", mocks.fetch);
+  mocks.native.mockResolvedValue(reply(204));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it("sends consent only to the compiled trusted origin without following redirects", async () => {
-  const fetch = vi.fn().mockResolvedValue({ ok: true, status: 204 });
-  vi.stubGlobal("fetch", fetch);
+it("routes authorization, config, registration and resolution through the native boundary", async () => {
   const { pushRelay } = await import("./relay-client");
   await pushRelay.authorize("mul_test-personal-token");
-  expect(fetch).toHaveBeenCalledWith("https://relay.example.test/v1/authorize", expect.objectContaining({
-    credentials: "omit", redirect: "error", headers: {
-      "Content-Type": "application/json", Authorization: "Bearer test-user-session",
-    }, body: JSON.stringify({ credential: "mul_test-personal-token" }),
-  }));
+  mocks.native.mockResolvedValueOnce(reply(200, { enabled: true }));
+  await pushRelay.getPushConfig();
+  const binding = { installation_id: id, binding_id: id, backend_id: id, secret: "ab".repeat(32),
+    generation: 2, token: "test-fcm-token-abcdefghijklmnop", package_name: "ai.multica.mobile", project_id: "test-project" };
+  await pushRelay.registerPush(binding);
+  mocks.native.mockResolvedValueOnce(reply(200, { kind: "chat", workspace_id: id, workspace: "source", chat_session_id: id, message_id: id }));
+  await pushRelay.getPushTarget(id, binding);
+  const calls = mocks.native.mock.calls.map(([raw]) => JSON.parse(raw));
+  expect(calls.map(({ path, method }) => [path, method])).toEqual([
+    ["/v1/authorize", "POST"], ["/v1/config", "GET"], ["/v1/registration", "PUT"], ["/v1/resolve", "POST"],
+  ]);
+  for (const input of calls) expect(input).toMatchObject({ origin: "https://relay.example.test", upstream: mocks.backend, token: mocks.token });
+  expect(JSON.parse(calls[0].body)).toEqual({ credential: "mul_test-personal-token" });
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 it.each(["http://relay.example.test", "https://user:secret@relay.example.test", "https://relay.example.test/path", "https://relay.example.test?url=evil", ""])(
-  "does not transmit credentials to invalid relay configuration %s", async (url) => {
+  "does not dispatch invalid relay configuration %s", async (url) => {
     vi.stubEnv("EXPO_PUBLIC_PUSH_RELAY_URL", url);
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
     const { pushRelay } = await import("./relay-client");
     await expect(pushRelay.authorize("pat")).rejects.toThrow();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.native).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
   },
 );
 
-it("refuses another backend but can still revoke at the old trusted relay", async () => {
-  const { pushRelay, trustedRelayUrl } = await import("./relay-client");
+it("refuses another backend but revokes at the original relay without a bearer", async () => {
+  const { pushRelay } = await import("./relay-client");
   mocks.backend = "https://another.example.test";
-  const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
   await expect(pushRelay.getPushConfig()).rejects.toThrow();
-  expect(fetch).not.toHaveBeenCalled();
-  expect(trustedRelayUrl()).toBe("https://relay.example.test");
+  expect(mocks.native).not.toHaveBeenCalled();
+  await pushRelay.revokePush("https://relay.example.test", { secret: "synthetic-capability" });
+  expect(JSON.parse(mocks.native.mock.calls[0][0])).toEqual({ origin: "https://relay.example.test", path: "/v1/revoke",
+    method: "POST", body: JSON.stringify({ secret: "synthetic-capability" }) });
+  await expect(pushRelay.revokePush("https://other.example.test", {})).rejects.toThrow();
+  expect(mocks.native).toHaveBeenCalledTimes(1);
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
-it("rejects malformed relay responses and a session changed during parsing", async () => {
-  const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ enabled: "yes" }) });
-  vi.stubGlobal("fetch", fetch);
+it("refuses malformed responses, native failures and non-success statuses without a fetch fallback", async () => {
   const { pushRelay } = await import("./relay-client");
+  mocks.native.mockResolvedValueOnce(reply(200, { enabled: "yes" }));
   await expect(pushRelay.getPushConfig()).rejects.toThrow();
-  fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => {
-    const { invalidateSessionEpoch: invalidate } = await import("@/data/session-epoch");
-    invalidate();
-    return { enabled: true };
-  } });
+  mocks.native.mockRejectedValueOnce(new Error("Relay request rejected"));
+  await expect(pushRelay.authorize("pat")).rejects.toThrow();
+  mocks.native.mockResolvedValueOnce(reply(307));
+  await expect(pushRelay.authorize("pat")).rejects.toMatchObject({ status: 307 });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("discards a native response received after the login session changes", async () => {
+  const { pushRelay } = await import("./relay-client");
+  mocks.native.mockImplementationOnce(async () => {
+    const { invalidateSessionEpoch } = await import("@/data/session-epoch");
+    invalidateSessionEpoch();
+    return reply(200, { enabled: true });
+  });
   await expect(pushRelay.getPushConfig()).rejects.toThrow("Session changed");
 });
 

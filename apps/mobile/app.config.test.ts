@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigContext } from "expo/config";
 import createConfig from "./app.config";
 import { version as projectVersion } from "./package.json";
+import { relayMetadata } from "./plugins/with-push-relay";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -114,6 +115,27 @@ describe("Android build identity", () => {
     ]);
     vi.stubEnv("APP_ENV", "prodution");
     expect(() => createConfig({ config: {} } as ConfigContext)).toThrow("Unsupported APP_ENV");
+  });
+});
+
+describe("native relay origin configuration", () => {
+  it("compiles the same deliberate pair into Android application metadata", () => {
+    vi.stubEnv("EXPO_PUBLIC_PUSH_RELAY_URL", "https://relay.example.test");
+    vi.stubEnv("EXPO_PUBLIC_PUSH_UPSTREAM_URL", "https://upstream.example.test");
+    expect(createConfig({ config: {} } as ConfigContext).plugins).toContainEqual([
+      "./plugins/with-push-relay", { relay: "https://relay.example.test", upstream: "https://upstream.example.test" },
+    ]);
+    expect(relayMetadata({ relay: "https://relay.example.test/", upstream: "https://upstream.example.test" })).toEqual([
+      { $: { "android:name": "ai.multica.taskpush.RELAY_ORIGIN", "android:value": "https://relay.example.test" } },
+      { $: { "android:name": "ai.multica.taskpush.UPSTREAM_ORIGIN", "android:value": "https://upstream.example.test" } },
+    ]);
+    expect(relayMetadata({ relay: "", upstream: "" })).toEqual([]);
+  });
+
+  it.each(["http://relay.example.test", "https://relay.example.test/path", "https://user:secret@relay.example.test",
+    "https://relay.example.test?q=1", "https://relay.example.test#fragment", ""])("refuses invalid native relay origin %s", (relay) => {
+    expect(() => relayMetadata({ relay, upstream: "https://upstream.example.test" })).toThrow();
+    expect(() => relayMetadata({ upstream: relay, relay: "https://relay.example.test" })).toThrow();
   });
 });
 
