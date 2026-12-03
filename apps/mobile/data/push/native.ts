@@ -11,6 +11,7 @@ export interface NativePushStatus {
 export interface NativeTaskPush {
   status(): NativePushStatus;
   enable(): void;
+  disable(): void;
   retire(): void;
   revocations(): string;
   ackRevoke(api: string, generation: number): void;

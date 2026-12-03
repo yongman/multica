@@ -42,6 +42,12 @@ class TaskPushModule : Module() {
         PushState.write(context, s)
       }
     }
+    Function("disable") {
+      PushState.disable(context)
+      if (FirebaseApp.getApps(context).any { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
+        FirebaseMessaging.getInstance().isAutoInitEnabled = false
+      }
+    }
     Function("retire") {
       PushState.retire(context)
       if (FirebaseApp.getApps(context).any { it.name == FirebaseApp.DEFAULT_APP_NAME }) {

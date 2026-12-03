@@ -56,6 +56,11 @@ internal object PushState {
     TaskMessagingService.clear(context)
   }
 
+  @Synchronized fun disable(context: Context) {
+    retire(context)
+    write(context, read(context).put("enabled", false))
+  }
+
   @Synchronized fun rotateToken(context: Context, token: String) {
     val s = read(context)
     if (s.optString("token") == token) return

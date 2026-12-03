@@ -110,7 +110,10 @@
   },
   "push": {
     "title": "Android 任务推送",
-    "enable": "开启任务通知",
+    "enable": "授权并开启通知",
+    "disable": "撤销此安装的授权",
+    "pat": "个人访问令牌（PAT）",
+    "relay_consent": "仅在信任下方 relay 可完整访问账号时继续。它会加密保存 PAT，在 App 关闭后监听通知。首次使用或轮换时粘贴专用 PAT，随时可在账号设置中撤销令牌。",
     "settings": "打开系统通知设置",
     "unavailable": "此平台暂不支持任务推送。",
     "unconfigured": "此 APK 未配置 Firebase，可在收件箱查看任务更新。",
@@ -118,11 +121,11 @@
     "permission": "Android 通知权限未开启，请在系统设置中允许通知。",
     "channel": "任务通知渠道已关闭，请在系统设置中开启。",
     "off": "此安装尚未开启任务推送。",
-    "server_disabled": "此服务器未启用 Firebase 任务推送。",
+    "server_disabled": "请向受信 relay 授权本人的 PAT 以开启推送。",
     "mismatch": "此 APK 与服务器的 Firebase 配置不匹配。",
     "registering": "正在注册此安装...",
-    "chat_scope": "独立聊天回复不通过 Android 任务推送发送。",
+    "chat_scope": "包含独立聊天回复，点击后打开来源工作区的聊天列表。",
     "registered": "此安装已注册任务推送。送达取决于 Google 服务、网络和 Android 设置。",
-    "error": "任务推送注册失败，请重试开启通知。"
+    "error": "推送设置失败，请检查受信 relay 配置、PAT 和网络后重试。"
   }
 }

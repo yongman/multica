@@ -29,7 +29,7 @@ vi.mock("@/data/push/session", () => ({
 }));
 
 const opened = { deliveryID: "delivery", target: {
-  workspace: "demo", issue_id: "issue", comment_id: "comment",
+  kind: "issue", workspace: "demo", issue_id: "issue", comment_id: "comment",
 } };
 
 beforeEach(() => {
@@ -54,6 +54,19 @@ it("coalesces overlapping refreshes and acknowledges after navigation", async ()
     params: { workspace: "demo", id: "issue", highlight: "comment", h: "delivery" },
   });
   expect(state.push.mock.invocationCallOrder[0]).toBeLessThan(state.ack.mock.invocationCallOrder[0]!);
+  cleanup();
+});
+
+it("opens the source workspace chat list only after authenticated resolution", async () => {
+  state.resolve.mockResolvedValue({ deliveryID: "chat-delivery", target: {
+    kind: "chat", workspace: "second", chat_session_id: "session", message_id: "message",
+  } });
+  TaskPushBridge();
+  const cleanup = state.effect!();
+  await vi.waitFor(() => expect(state.ack).toHaveBeenCalledWith("chat-delivery"));
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/[workspace]/chat-sessions", params: { workspace: "second" },
+  });
   cleanup();
 });
 
