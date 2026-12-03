@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import random
 import re
@@ -152,6 +153,8 @@ class Store:
             generation INTEGER NOT NULL, binding TEXT, user TEXT, payload BLOB, active INTEGER NOT NULL, token_hash TEXT UNIQUE);
           CREATE TABLE IF NOT EXISTS baseline(user TEXT, workspace TEXT, cutoff REAL NOT NULL,
             PRIMARY KEY(user, workspace));
+          CREATE TABLE IF NOT EXISTS baseline_event(user TEXT, workspace TEXT, event TEXT, live INTEGER, expires REAL,
+            PRIMARY KEY(user, workspace, event));
           CREATE TABLE IF NOT EXISTS seen(user TEXT, workspace TEXT, event TEXT, expires REAL,
             PRIMARY KEY(user, workspace, event));
           CREATE TABLE IF NOT EXISTS delivery(id TEXT PRIMARY KEY, user TEXT, installation TEXT,
@@ -185,6 +188,7 @@ class Store:
             self.db.execute("DELETE FROM account WHERE user=?", (user,))
             self.db.execute("DELETE FROM delivery WHERE user=?", (user,))
             self.db.execute("DELETE FROM baseline WHERE user=?", (user,))
+            self.db.execute("DELETE FROM baseline_event WHERE user=?", (user,))
             self.db.execute("DELETE FROM seen WHERE user=?", (user,))
             self.db.execute("UPDATE device SET active=0,payload=NULL,token_hash=NULL WHERE user=?", (user,))
 
@@ -263,11 +267,39 @@ class Store:
             self.db.execute("INSERT OR IGNORE INTO baseline VALUES(?,?,?)", (user, ws, now))
         return self.db.execute("SELECT cutoff FROM baseline WHERE user=? AND workspace=?", (user, ws)).fetchone()[0]
 
+    def snapshot_ready(self, user, ws, now, ttl):
+        row = self.db.execute("SELECT cutoff FROM baseline WHERE user=? AND workspace=?", (user, ws)).fetchone()
+        return bool(row and (math.floor(row[0]) + 1 <= now - ttl or self.db.execute(
+            "SELECT 1 FROM baseline_event WHERE user=? AND workspace=? AND event=''", (user, ws),
+        ).fetchone()))
+
+    def snapshot(self, user, ws, events, expires):
+        # Empty event is the completion marker; do not commit a partial REST snapshot.
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO baseline_event VALUES(?,?,?,0,?)",
+                                ((user, ws, event, expires) for event in ["", *events]))
+
+    def observe(self, user, ws, event, expires):
+        # An authenticated live identity wins over an ambiguous whole-second snapshot.
+        with self.db:
+            self.db.execute("INSERT INTO baseline_event VALUES(?,?,?,1,?) ON CONFLICT(user,workspace,event) "
+                            "DO UPDATE SET live=1,expires=excluded.expires", (user, ws, event, expires))
+
+    def observed(self, user, ws, now):
+        return {row[0] for row in self.db.execute(
+            "SELECT event FROM baseline_event b WHERE user=? AND workspace=? AND live=1 AND expires>? "
+            "AND NOT EXISTS(SELECT 1 FROM seen s WHERE s.user=b.user AND s.workspace=b.workspace AND s.event=b.event)",
+            (user, ws, now),
+        )}
+
     def enqueue(self, user, target, event, created, config, now):
         if created < now - config.ttl or created > now + 60:
             return
         ws = uid(target["workspace_id"])
         with self.db:
+            if self.db.execute("SELECT 1 FROM baseline_event WHERE user=? AND workspace=? AND event=? AND live=0",
+                               (user, ws, event)).fetchone():
+                return
             inserted = self.db.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?,?)", (user, ws, event, now + config.ttl)).rowcount
             if not inserted:
                 return
@@ -283,6 +315,7 @@ class Store:
                 self.forget(row["user"])
             self.db.execute("DELETE FROM delivery WHERE expires<=?", (now,))
             self.db.execute("DELETE FROM seen WHERE expires<=?", (now,))
+            self.db.execute("DELETE FROM baseline_event WHERE expires<=?", (now,))
 
 
 class FCM:
@@ -374,6 +407,9 @@ class Relay:
                     current["status"] == "active" and current["has_unread"] and not current.get("channel_source"))
 
     async def scan(self, user, token):
+        return await self._scan(user, token, initialize=True)
+
+    async def _scan(self, user, token, initialize):
         async with self.lock(user):
             workspaces = await self.upstream.get(token, "/api/workspaces")
             active = set()
@@ -381,7 +417,9 @@ class Relay:
                 ws = uid(workspace["id"])
                 active.add(ws)
                 try:
-                    await self.scan_workspace(user, token, workspace)
+                    # First snapshots need an authenticated socket to observe concurrent events.
+                    if initialize or self.store.snapshot_ready(user, ws, time.time(), self.config.ttl):
+                        await self.scan_workspace(user, token, workspace)
                 except UpstreamError as e:
                     if e.status not in (403, 404):
                         raise
@@ -390,32 +428,74 @@ class Relay:
     async def scan_workspace(self, user, token, workspace):
         ws = uid(workspace["id"])
         now = time.time()
-        cutoff = max(self.store.cutoff(user, ws, now), now - self.config.ttl)
-        # Both live event types wake this same authoritative scan. No WS business text is stored.
+        baseline = self.store.cutoff(user, ws, now)
+        initial = not self.store.snapshot_ready(user, ws, now, self.config.ttl)
+        boundary_end = math.floor(baseline) + 1
+        cutoff = max(math.floor(baseline), now - self.config.ttl)
+        live = self.store.observed(user, ws, now)
+        chat_cutoff = now - self.config.ttl if any(event.startswith("chat:") for event in live) else cutoff
+        history, candidates = [], []
         rows = await self.upstream.get(token, "/api/inbox/", ws)
         for row in rows:
-            if (row["recipient_type"] != "member" or row["recipient_id"] != user or not row.get("issue_id") or
-                    row["read"] or row["archived"] or timestamp(row["created_at"]) < cutoff):
+            if row["recipient_type"] != "member" or row["recipient_id"] != user or not row.get("issue_id"):
+                continue
+            created, event = timestamp(row["created_at"]), "inbox:" + uid(row["id"])
+            if created < cutoff and event not in live:
+                continue
+            if initial and created < boundary_end:
+                history.append(event)
+            if row["read"] or row["archived"]:
                 continue
             target = {"kind": "issue", "workspace_id": ws, "workspace": workspace["slug"],
-                      "issue_id": uid(row["issue_id"]), "inbox_id": uid(row["id"]), "comment_id": None}
-            self.store.enqueue(user, target, "inbox:" + row["id"], timestamp(row["created_at"]), self.config, now)
+                      "issue_id": uid(row["issue_id"]), "inbox_id": row["id"], "comment_id": None}
+            candidates.append((target, event, created))
+        if not initial:
+            for target, event, created in candidates:
+                self.store.enqueue(user, target, event, created, self.config, now)
+            candidates.clear()
         sessions = await self.upstream.get(token, "/api/chat/sessions", ws)
         for session in sessions:
             if (session["creator_id"] != user or session["workspace_id"] != ws or session["status"] != "active" or
-                    not session["has_unread"] or session.get("channel_source")):
+                    session.get("channel_source") or (not initial and not session["has_unread"])):
                 continue
-            # Avoid fetching old transcripts during baseline or ordinary polls.
-            if not session.get("last_message") or timestamp(session["last_message"]["created_at"]) < cutoff:
+            if not session.get("last_message") or timestamp(session["last_message"]["created_at"]) < chat_cutoff:
                 continue
-            messages = await self.upstream.messages(token, ws, session["id"], cutoff)
+            messages = await self.upstream.messages(token, ws, session["id"], chat_cutoff)
             for msg in messages:
-                if (msg["role"] != "assistant" or msg.get("message_kind") != "message" or
+                created, event = timestamp(msg["created_at"]), "chat:" + uid(msg["id"])
+                if created < cutoff and event not in live:
+                    continue
+                if initial and created < boundary_end:
+                    history.append(event)
+                if (not session["has_unread"] or msg["role"] != "assistant" or msg.get("message_kind") != "message" or
                         msg.get("failure_reason") or not msg.get("task_id") or not msg.get("content", "").strip()):
                     continue
                 target = {"kind": "chat", "workspace_id": ws, "workspace": workspace["slug"],
-                          "chat_session_id": uid(session["id"]), "message_id": uid(msg["id"])}
-                self.store.enqueue(user, target, "chat:" + msg["id"], timestamp(msg["created_at"]), self.config, now)
+                          "chat_session_id": uid(session["id"]), "message_id": msg["id"]}
+                candidates.append((target, event, created))
+        if initial:
+            self.store.snapshot(user, ws, history, boundary_end + self.config.ttl)
+        for target, event, created in candidates:
+            self.store.enqueue(user, target, event, created, self.config, now)
+
+    async def event(self, user, token, event):
+        try:
+            payload = event["payload"]
+            if event["type"] == "inbox:new":
+                item = payload["item"]
+                if item["recipient_type"] != "member" or item["recipient_id"] != user:
+                    return
+                ws, source = uid(item["workspace_id"]), "inbox:" + uid(item["id"])
+            elif event["type"] == "chat:reply_notification":
+                ws, source = uid(payload["workspace_id"]), "chat:" + uid(payload["message_id"])
+            else:
+                return
+            async with self.lock(user):
+                self.store.observe(user, ws, source, time.time() + self.config.ttl)
+        except (KeyError, ValueError, TypeError):
+            pass
+        # REST remains authoritative; no event body or event-supplied target is retained.
+        await self.scan(user, token)
 
     async def socket(self, user, token, workspace):
         delay = 1
@@ -440,7 +520,7 @@ class Relay:
                             break
                         event = json.loads(frame.data)
                         if event.get("type") in ("inbox:new", "chat:reply_notification"):
-                            await self.scan(user, token)
+                            await self.event(user, token, event)
                         elif event.get("type") == "ping":
                             await ws.send_json({"type": "pong"})
             except (aiohttp.ClientError, UpstreamError, ValueError, KeyError, asyncio.TimeoutError):
@@ -501,7 +581,7 @@ class Relay:
                         if await self.upstream.identity(token) != user:
                             self.store.forget(user)
                             continue
-                        for ws in await self.scan(user, token):
+                        for ws in await self._scan(user, token, initialize=False):
                             wanted[(user, ws, hashlib.sha256(token.encode()).hexdigest())] = token
                         self.last_success = time.time()
                     except UpstreamError as e:

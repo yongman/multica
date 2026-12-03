@@ -6,14 +6,14 @@ import time
 import unittest
 import uuid
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from cryptography.exceptions import InvalidTag
 
-from relay import Config, FCM, PublicResolver, Relay, Store, Upstream, UpstreamError, application, origin
+from relay import Config, FCM, PublicResolver, Relay, Store, Upstream, UpstreamError, application, origin, timestamp
 
 
 def new_id():
@@ -148,6 +148,258 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         payload = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
         payload["delivery_id"] = self.sent[-1][1]["delivery_id"]
         return await self.client.post("/v1/resolve", headers=headers or self.headers, json=payload | (data or {}))
+
+    def source_event(self, kind, row):
+        if kind == "issue":
+            return {"type": "inbox:new", "payload": {"item": row}}
+        return {"type": "chat:reply_notification", "payload": {
+            "workspace_id": self.ws, "chat_session_id": self.chat, "message_id": row["id"],
+        }}
+
+    async def reopen(self):
+        await self.relay.close()
+        await self.client.close()
+        self.store.db.close()
+        self.store = Store(self.config.database, self.config.key)
+        self.relay = Relay(self.config, self.store, self.upstream, self.fcm)
+        self.client = TestClient(TestServer(application(self.relay, start_worker=False)))
+        await self.client.start_server()
+
+    async def test_whole_second_snapshot_new_events_reconnect_and_reopen(self):
+        second = int(time.time())
+        stamp = datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+        historic = [self.inbox_row(created_at=stamp), self.message(created_at=stamp)]
+        self.inbox.append(historic[0])
+        self.messages.append(historic[1])
+        with patch("relay.time.time", return_value=second + .25) as clock:
+            await self.baseline()
+            cutoff = self.store.db.execute("SELECT cutoff FROM baseline WHERE workspace=?", (self.ws,)).fetchone()[0]
+            self.assertEqual(cutoff, second + .25)
+            self.assertEqual(timestamp(stamp), second)
+            await self.relay.send_pending()
+            self.assertEqual(self.sent, [])
+            fresh = [self.inbox_row(created_at=stamp), self.message(created_at=stamp)]
+            self.inbox.append(fresh[0])
+            self.messages.append(fresh[1])
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 2)
+            task = asyncio.create_task(self.relay.socket(self.user, self.pat, self.ws))
+            try:
+                await asyncio.wait_for(self.connected.wait(), 2)
+                for _ in range(2):
+                    for kind, row in zip(("issue", "chat"), fresh):
+                        self.scanned.clear()
+                        await self.sockets[-1].send_json(self.source_event(kind, row))
+                        await asyncio.wait_for(self.scanned.wait(), 2)
+                        async with self.relay.lock(self.user):
+                            pass
+                await self.relay.send_pending()
+                self.assertEqual(len(self.sent), 2)
+                self.connected.clear()
+                await self.sockets[-1].close()
+                self.inbox.append(self.inbox_row(created_at=stamp))
+                self.messages.append(self.message(created_at=stamp))
+                await asyncio.wait_for(self.connected.wait(), 4)
+                async with self.relay.lock(self.user):
+                    pass
+                await self.relay.scan(self.user, self.pat)
+                await self.relay.send_pending()
+                self.assertEqual(len(self.sent), 4)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            clock.return_value = second + 1.25
+            later = datetime.fromtimestamp(second + 1, timezone.utc).isoformat(timespec="seconds")
+            self.inbox.append(self.inbox_row(created_at=later))
+            self.messages.append(self.message(created_at=later))
+            await self.relay.scan(self.user, self.pat)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery WHERE state='pending'").fetchone()[0], 2)
+            await self.reopen()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 6)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 6)
+            self.assertEqual(len({data["delivery_id"] for _, data in self.sent}), 6)
+            sources = []
+            for _, data in self.sent:
+                req = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
+                response = await self.client.post("/v1/resolve", headers=self.headers, json=req | {"delivery_id": data["delivery_id"]})
+                self.assertEqual(response.status, 200)
+                target = await response.json()
+                source = target["inbox_id"] if target["kind"] == "issue" else target["message_id"]
+                self.assertNotIn(source, {row["id"] for row in historic})
+                sources.append(source)
+            self.assertEqual(len(set(sources)), 6)
+
+    async def test_live_events_during_initial_snapshot_override_only_their_identities(self):
+        second = int(time.time())
+        stamp = datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+        self.inbox.append(self.inbox_row(created_at=stamp))
+        self.messages.append(self.message(created_at=stamp))
+        fresh = [self.inbox_row(created_at=stamp), self.message(created_at=stamp)]
+        original_get = self.upstream.get
+        injected, scans_done, captured = False, asyncio.Event(), asyncio.Event()
+        scans = 0
+        original_scan = self.relay.scan
+        original_send = self.fcm.send
+
+        async def get(token, path, workspace=None):
+            nonlocal injected
+            if path == "/api/inbox/" and workspace == self.ws and not injected:
+                self.assertTrue(self.sockets, "Authenticate WS before the initial REST snapshot")
+                injected = True
+                self.inbox.append(fresh[0])
+                self.messages.append(fresh[1])
+                for kind, row in zip(("issue", "chat"), fresh):
+                    await self.sockets[-1].send_json(self.source_event(kind, row))
+            return await original_get(token, path, workspace)
+
+        async def scan(user, token):
+            nonlocal scans
+            result = await original_scan(user, token)
+            scans += 1
+            if scans >= 3:
+                scans_done.set()
+            return result
+
+        async def send(token, data):
+            result = await original_send(token, data)
+            if len(self.sent) == 2:
+                captured.set()
+            return result
+
+        self.upstream.get, self.relay.scan, self.fcm.send = get, scan, send
+        with patch("relay.time.time", return_value=second + .25):
+            await self.bind()
+            worker = asyncio.create_task(self.relay.run())
+            try:
+                await asyncio.wait_for(scans_done.wait(), 5)
+                await asyncio.wait_for(captured.wait(), 5)
+                async with self.relay.lock(self.user):
+                    pass
+                self.assertEqual(len(self.sent), 2)
+                sources = []
+                for _, data in self.sent:
+                    target = self.store.open(self.store.db.execute("SELECT target FROM delivery WHERE id=?", (data["delivery_id"],)).fetchone()[0], data["delivery_id"])
+                    sources.append(target.get("inbox_id") or target["message_id"])
+                self.assertCountEqual(sources, [row["id"] for row in fresh])
+            finally:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+                await self.relay.close()
+
+    async def test_live_identity_survives_incomplete_snapshot_and_sqlite_reopen(self):
+        second = int(time.time())
+        stamp = datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+        fresh = [self.inbox_row(created_at=stamp), self.message(created_at=stamp)]
+        self.inbox.append(self.inbox_row(created_at=stamp))
+        self.messages.append(self.message(created_at=stamp))
+        self.inbox.append(fresh[0])
+        self.messages.append(fresh[1])
+        original_get = self.upstream.get
+
+        async def incomplete(token, path, workspace=None):
+            if path == "/api/chat/sessions":
+                raise UpstreamError(503)
+            return await original_get(token, path, workspace)
+
+        with patch("relay.time.time", return_value=second + .25):
+            await self.bind()
+            self.upstream.get = incomplete
+            for kind, row in zip(("issue", "chat"), fresh):
+                with self.assertRaises(UpstreamError):
+                    await self.relay.event(self.user, self.pat, self.source_event(kind, row))
+            self.assertFalse(self.store.snapshot_ready(self.user, self.ws, time.time(), self.config.ttl))
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM baseline_event WHERE live=1").fetchone()[0], 2)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 0)
+            self.upstream.get = original_get
+            await self.reopen()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 2)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 2)
+
+    async def test_observed_live_ids_before_workspace_snapshot_keep_their_ttl(self):
+        second = int(time.time())
+        stamp = datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+        fresh = [self.inbox_row(created_at=stamp), self.message(created_at=stamp)]
+        self.inbox.extend([self.inbox_row(created_at=stamp), fresh[0]])
+        self.messages.extend([self.message(created_at=stamp), fresh[1]])
+        original_get = self.upstream.get
+        with patch("relay.time.time", return_value=second + .25) as clock:
+            await self.bind()
+
+            async def delayed_discovery(token, path, workspace=None):
+                if path == "/api/workspaces":
+                    clock.return_value = second + 2.25
+                return await original_get(token, path, workspace)
+
+            self.upstream.get = delayed_discovery
+            for kind, row in zip(("issue", "chat"), fresh):
+                await self.relay.event(self.user, self.pat, self.source_event(kind, row))
+            await self.relay.send_pending()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 2)
+            targets = [self.store.open(row["target"], row["id"]) for row in self.store.db.execute("SELECT * FROM delivery")]
+            self.assertCountEqual([target.get("inbox_id") or target["message_id"] for target in targets], [row["id"] for row in fresh])
+
+    async def test_read_boundary_history_and_expired_snapshot_do_not_replay(self):
+        second = int(time.time())
+        stamp = datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+        self.inbox.append(self.inbox_row(created_at=stamp, read=True))
+        self.messages.append(self.message(created_at=stamp))
+        self.unread = False
+        with patch("relay.time.time", return_value=second + .25) as clock:
+            await self.baseline()
+            self.inbox[0]["read"] = False
+            self.unread = True
+            self.inbox.append(self.inbox_row(created_at=stamp))
+            self.messages.append(self.message(created_at=stamp))
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 2)
+            clock.return_value = second + 901.25
+            self.store.cleanup(time.time())
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM baseline_event").fetchone()[0], 0)
+            fresh_stamp = datetime.fromtimestamp(second + 901, timezone.utc).isoformat(timespec="seconds")
+            self.inbox.append(self.inbox_row(created_at=fresh_stamp))
+            self.messages.append(self.message(created_at=fresh_stamp))
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            await self.relay.scan(self.user, self.pat)
+            await self.relay.send_pending()
+            self.assertEqual(len(self.sent), 4)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM delivery").fetchone()[0], 2)
+            self.assertEqual(self.store.db.execute("SELECT count(*) FROM baseline_event").fetchone()[0], 0)
+
+    async def test_initialized_inbox_is_not_blocked_by_chat_scan_failure(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        original_get = self.upstream.get
+
+        async def failed_chat(token, path, workspace=None):
+            if path == "/api/chat/sessions":
+                raise UpstreamError(503)
+            return await original_get(token, path, workspace)
+
+        self.upstream.get = failed_chat
+        with self.assertRaises(UpstreamError):
+            await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
+        self.upstream.get = original_get
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 1)
 
     async def test_chat_detail_access_and_list_unread_are_distinct_contracts(self):
         await self.baseline()
