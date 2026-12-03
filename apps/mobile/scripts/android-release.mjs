@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pushReleaseConfig, verifyPushManifest } from "./push-release-config.mjs";
 
 const mobileRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.chdir(mobileRoot);
@@ -54,6 +55,11 @@ const apiUrl = endpoint("EXPO_PUBLIC_API_URL");
 const webUrl = endpoint("EXPO_PUBLIC_WEB_URL", true);
 process.env.EXPO_PUBLIC_API_URL = apiUrl;
 if (webUrl) process.env.EXPO_PUBLIC_WEB_URL = webUrl;
+const pushConfig = pushReleaseConfig(process.env);
+if (pushConfig.pushRelayUrl) {
+  process.env.EXPO_PUBLIC_PUSH_RELAY_URL = pushConfig.pushRelayUrl;
+  process.env.EXPO_PUBLIC_PUSH_UPSTREAM_URL = pushConfig.pushUpstreamUrl;
+}
 const keystore = resolve(required("MULTICA_ANDROID_KEYSTORE"));
 const passwordFile = resolve(required("MULTICA_ANDROID_STORE_PASSWORD_FILE"));
 const keyPasswordFile = resolve(process.env.MULTICA_ANDROID_KEY_PASSWORD_FILE ?? passwordFile);
@@ -106,6 +112,9 @@ if (!entries.split("\n").includes("assets/index.android.bundle")) {
 }
 const badging = run(tool("aapt"), ["dump", "badging", apk], true);
 if (/application-debuggable/.test(badging)) throw new Error("Release APK is debuggable");
+if (pushConfig.pushRelayUrl) {
+  verifyPushManifest(run(tool("aapt"), ["dump", "xmltree", apk, "AndroidManifest.xml"], true), pushConfig);
+}
 const sha256 = createHash("sha256").update(readFileSync(apk)).digest("hex");
 const metadata = {
   applicationId: config.android.package,
@@ -121,6 +130,9 @@ const metadata = {
   webUrl,
   cleartextAllowed: process.env.EXPO_ANDROID_ALLOW_CLEARTEXT === "1",
   firebaseConfigured: Boolean(config.android.googleServicesFile),
+  firebaseProjectId: config.android.googleServicesFile
+    ? JSON.parse(readFileSync(config.android.googleServicesFile, "utf8")).project_info.project_id : null,
+  ...pushConfig,
   sha256,
   certificateSha256: signature.match(/certificate SHA-256 digest: ([a-fA-F0-9]+)/)?.[1],
   embeddedBundle: true,

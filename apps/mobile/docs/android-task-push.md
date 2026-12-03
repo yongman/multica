@@ -44,6 +44,13 @@ PATs, login tokens or `GOOGLE_APPLICATION_CREDENTIALS` in the APK/build config.*
 Without Firebase client configuration or a trusted relay pair the app keeps
 normal login, Inbox and foreground sync, but cannot receive relay push.
 
+For CI/tag releases, the [protected pairing handoff](../../../push-relay/RELEASING.md#pairing-handoff-to-the-operator)
+uses public origin/project variables and existing encrypted Android client/signing
+secrets. An isolated `push-relay-vX.Y.Z` tag builds the relay image and matching
+APK without publishing the original services. The APK sidecar records both
+compiled origins and Firebase project; the build also checks native manifest
+metadata. Missing approved real inputs mean no matched test APK is available.
+
 ## Independent relay
 
 Use [the relay deployment, protocol and operations guide](../../../push-relay/README.md).

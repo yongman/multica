@@ -1,10 +1,10 @@
 name: Push Relay
 on:
   pull_request:
-    paths: ["push-relay/**", ".github/workflows/push-relay.yml"]
+    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/*release*", "scripts/push-release.test.mjs"]
   push:
     branches: [main, android]
-    paths: ["push-relay/**", ".github/workflows/push-relay.yml"]
+    paths: ["push-relay/**", ".github/workflows/push-relay*.yml", ".github/workflows/android-apk-release.yml", "apps/mobile/scripts/*release*", "scripts/push-release.test.mjs"]
 permissions:
   contents: read
 jobs:
@@ -23,3 +23,26 @@ jobs:
       - run: python -m pip install -r push-relay/requirements.txt
       - run: python -m unittest -v
         working-directory: push-relay
+  release-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter multica
+      - run: node --test scripts/push-release.test.mjs apps/mobile/scripts/android-release.test.mjs
+  image:
+    needs: [test, release-contracts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: push-relay
+          file: push-relay/Dockerfile
+          platforms: linux/amd64
+          push: false

@@ -7,15 +7,16 @@ fail() {
 }
 
 tag=${GITHUB_REF#refs/tags/}
+version_tag=${tag#push-relay-}
 if [[ "$GITHUB_REF" != refs/tags/* ||
-      ! "$tag" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
-  fail "expected a canonical vX.Y.Z tag (major 0–2099, minor and patch 0–999)"
+      ! "$version_tag" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+  fail "expected vX.Y.Z or push-relay-vX.Y.Z (major 0–2099, minor and patch 0–999)"
 fi
 major=${BASH_REMATCH[1]}
 minor=${BASH_REMATCH[2]}
 patch=${BASH_REMATCH[3]}
 (( major <= 2099 )) || fail "major version exceeds 2099"
-version=${tag#v}
+version=${version_tag#v}
 version_code=$((1 + major * 1000000 + minor * 1000 + patch))
 apk="multica-${version}-${version_code}.apk"
 source_commit=$(git rev-parse --verify "${GITHUB_SHA}^{commit}")
@@ -39,11 +40,15 @@ validate_release_ref() {
 }
 
 valid_metadata() {
-  jq -e --arg source "$source_commit" --arg version "$version" --argjson code "$version_code" '
+  jq -e --arg source "$source_commit" --arg version "$version" --argjson code "$version_code" \
+    --arg relay "${EXPO_PUBLIC_PUSH_RELAY_URL%/}" --arg upstream "${EXPO_PUBLIC_PUSH_UPSTREAM_URL%/}" \
+    --arg project "$MULTICA_ANDROID_FIREBASE_PROJECT_ID" '
     .sourceCommit == $source and .sourceDirty == false and
     .applicationId == "ai.multica.mobile" and .appEnv == "production" and
     .cleartextAllowed == false and .version == $version and .versionCode == $code and
-    .firebaseConfigured == true and .abis == ["arm64-v8a"] and
+    .firebaseConfigured == true and .firebaseProjectId == $project and
+    .pushRelayUrl == $relay and .pushUpstreamUrl == $upstream and .apiUrl == $upstream and
+    .abis == ["arm64-v8a"] and
     (.sha256 | test("^[0-9a-f]{64}$"))
   ' >/dev/null
 }
@@ -59,6 +64,9 @@ check_payload() (
 
 build_apk() (
   local signing_dir output sdk_tools badging cert native_abis
+  [[ "${PUSH_RELEASE_ENABLED:-}" == true ]] || fail "configure the approved push-release environment"
+  : "${EXPO_PUBLIC_WEB_URL:?Configure the matching Android Web URL}"
+  node apps/mobile/scripts/push-release-config.mjs
   : "${MULTICA_ANDROID_KEYSTORE_BASE64:?Configure the release keystore secret}"
   : "${MULTICA_ANDROID_STORE_PASSWORD:?Configure the release store password secret}"
   : "${MULTICA_ANDROID_KEY_ALIAS:?Configure the release key alias secret}"
@@ -96,7 +104,6 @@ build_apk() (
   fi
 
   export APP_ENV=production EXPO_ANDROID_PACKAGE_PROD=ai.multica.mobile EXPO_ANDROID_ALLOW_CLEARTEXT=0
-  export EXPO_PUBLIC_API_URL=https://api.multica.ai EXPO_PUBLIC_WEB_URL=https://multica.ai
   export EXPO_ANDROID_VERSION_NAME="$version" EXPO_ANDROID_VERSION_CODE="$version_code"
   export MULTICA_ANDROID_ABIS=arm64-v8a ANDROID_BUILD_TOOLS_VERSION=36.0.0
   export PATH="${JAVA_HOME:?}/bin:$PATH"
@@ -126,6 +133,8 @@ build_apk() (
 
 publish_apk() (
   local output="${RUNNER_TEMP:?}/android-apk" existing
+  [[ "${PUSH_RELEASE_ENABLED:-}" == true ]] || fail "configure the approved push-release environment"
+  node apps/mobile/scripts/push-release-config.mjs
   check_payload "$output"
   validate_release_ref
   if existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null); then
@@ -137,7 +146,7 @@ publish_apk() (
   fi
   gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
     --title "Multica Android $version" \
-    --notes 'Signed ARM64 Android APK with Firebase client configuration. Task notifications require a Multica backend configured for the same Firebase project. This release does not deploy the backend.' \
+    --notes 'Signed ARM64 Android APK with Firebase Android client configuration and a compiled trusted relay/upstream pair. See the JSON sidecar for origins, Firebase project, signer and source SHA. Push uses the independently deployed relay, not new backend APIs. This release does not deploy or upgrade the Multica backend.' \
     "$output/$apk" "$output/$apk.json" "$output/$apk.sha256"
 )
 

@@ -219,10 +219,14 @@ Enable the FCM HTTP v1 API in an approved Firebase project and grant the relay
 identity `cloudmessaging.messages.create`. Prefer workload identity/ADC. For a
 file-based test credential, mount it read-only **only in the relay** and set
 `GOOGLE_APPLICATION_CREDENTIALS`; never copy it into the build context/APK or
-commit/upload it. `compose.yaml` shows that mount, a persistent named state
-volume, a non-root read-only container and localhost-only port. An operator can
-run `docker compose up --build -d` only after deployment approval; this change
-does not run that command. For non-container use, inject environment variables
+commit/upload it. `compose.yaml` consumes a reviewed **image digest** through
+`RELAY_IMAGE` (no implicit local build). It shows that mount, a persistent named
+state volume owned by UID/GID 10001, a non-root read-only container and a
+localhost-only port. Follow [independent release and rollout](RELEASING.md) for
+the isolated `push-relay-vX.Y.Z` tag, protected GHCR/APK publishing, digest output,
+configuration handoff, volume permissions and rollback. Only an authorized
+operator starts the digest-pinned service; this change does not do so.
+For non-container use, inject environment variables
 with your supervisor/secret manager and run `python relay.py`. The app does not
 automatically load `.env` outside Compose. Nginx terminates TLS and limits traffic.
 
@@ -237,6 +241,11 @@ multi-key migration tool. Restoring an old DB can restore revoked state: revoke
 PATs and re-enroll rather than trusting stale backups.
 
 ## Android configuration
+
+For tag-built APKs, use the public repository variables, encrypted client/signing
+secrets and artifact checks in [the release pairing table](RELEASING.md#pairing-handoff-to-the-operator).
+Missing real origins/Firebase approval mean only a build template is ready, not
+a matched test APK. Sending credentials stay exclusively on the relay.
 
 See [Android setup](../apps/mobile/docs/android-task-push.md). In addition to a
 matching Firebase Android **client** file, compile these non-secret values into

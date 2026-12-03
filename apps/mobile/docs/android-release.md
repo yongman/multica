@@ -3,7 +3,7 @@
 The Android client shares the React Native screens, API client and realtime
 subscriptions with iOS. It connects to the public production backend by default.
 It does not run agents on the phone. Optional Firebase task push requires a
-configured APK, configured backend and available Google services; see
+configured APK, independent trusted relay and available Google services; see
 [Android task push](android-task-push.md). Builds without Firebase configuration
 keep the inbox and foreground reconnect/refresh behavior.
 
@@ -69,7 +69,9 @@ that the JS bundle is embedded. Metro is unnecessary for this APK.
 
 The APK and JSON/SHA-256/signature sidecars are in
 `apps/mobile/dist/android/production/`. JSON records the source commit/dirty flag,
-endpoints, app ID, version, minimum/target SDK, ABIs, SHA-256 and certificate digest.
+endpoints, compiled relay/upstream pair, Firebase client project, app ID, version,
+minimum/target SDK, ABIs, SHA-256 and certificate digest. When a relay pair is
+configured, the build checks actual APK manifest metadata, not just the sidecar.
 Build from a clean committed checkout for a handoff.
 
 ## Variants and private backends
@@ -113,10 +115,21 @@ adb install -r apps/mobile/dist/android/production/multica-0.9.15-9016.apk
 ## Publish an ARM64 APK from a Git tag
 
 The **Android APK Release** workflow builds the commit pointed to by the pushed
-tag. That commit must already be in `origin/android` history and contain
+tag: either normal `vX.Y.Z` or isolated **`push-relay-vX.Y.Z`**. For a push-only
+release, use only the isolated namespace: a normal tag also triggers backend/
+web/collab image publishing in the general Release workflow. The isolated tag
+publishes only the relay image and matching APK. Follow the
+[protected relay release runbook](../../../push-relay/RELEASING.md) first;
+maintainers must approve/provision its `push-release` environment, tag rules,
+package policy and explicit `PUSH_RELEASE_ENABLED=true` opt-in. The build and
+publisher use that environment and refuse missing opt-in. Do not treat an
+auto-created environment as protection.
+
+The tagged commit must already be in `origin/android` history and contain
 `.github/workflows/android-apk-release.yml`, including for the first release.
 Use a new tag name. Check the repository's existing tags before choosing one
-because tags are shared across branches.
+because tags are shared across branches and both namespaces share Android's
+versionCode sequence.
 
 The workflow uses the repository's Linux x64 self-hosted runner with the
 `multica-android-cd` label. Keep that runner online before pushing a release tag.
@@ -130,7 +143,9 @@ retains ownership of its GitHub Releases.
 
 ### Configure release signing and Firebase
 
-Set these GitHub Actions repository secrets before pushing the tag.
+Have the configuration owner supply these existing GitHub Actions secrets
+through the approved protected release configuration before pushing the tag.
+Do not paste their contents into an issue or release log.
 
 | Secret | Value |
 | --- | --- |
@@ -143,7 +158,23 @@ Set these GitHub Actions repository secrets before pushing the tag.
 Set the repository variable `MULTICA_ANDROID_FIREBASE_PROJECT_ID` to the
 expected Firebase project ID. Tagged builds refuse missing or mismatched
 configuration and verify that the APK embeds that project. Firebase sending
-credentials belong on the Multica backend, not in GitHub Actions or the APK.
+credentials belong **only on the independent relay**, not the original Multica
+backend, GitHub Actions or the APK.
+
+Set these additional **public repository variables** to the approved real
+configuration (not synthetic test values):
+
+| Variable | Value |
+| --- | --- |
+| `MULTICA_ANDROID_PUSH_RELAY_URL` | Phone-reachable HTTPS relay origin |
+| `MULTICA_ANDROID_PUSH_UPSTREAM_URL` | Actual API HTTPS origin matching `RELAY_UPSTREAM`; also the APK's default API origin |
+| `MULTICA_ANDROID_WEB_URL` | Corresponding HTTPS Web origin |
+
+The workflow exports the pair for both prebuild/native metadata and the JS
+bundle. Tagged builds fail without the pair or when the API origin differs;
+they do not silently build a Firebase-only APK with push disabled. If approved
+origins/client configuration are unavailable, report these missing inputs and
+hand off the template rather than label an APK matched or testable.
 
 Use the authorized key whose certificate matches the currently distributed
 `ai.multica.mobile` APK. Get the certificate SHA-256 from that known APK with
@@ -156,13 +187,17 @@ directory in runner temporary storage and removes them on exit.
 
 ### Choose and push the version
 
-For a canonical `vX.Y.Z` tag, the APK `versionName` is `X.Y.Z` and its
+For `vX.Y.Z` or `push-relay-vX.Y.Z`, the APK `versionName` is `X.Y.Z` and its
 `versionCode` is `1 + X × 1,000,000 + Y × 1,000 + Z`. The major component is
 0–2099 and the minor and patch components are 0–999. Leading zeroes,
 prerelease suffixes and build metadata are rejected. Choose a version greater than
 the last distributed `versionCode` for this app and signer, including manual
 releases. The workflow sets `EXPO_ANDROID_VERSION_NAME` and the existing
 `EXPO_ANDROID_VERSION_CODE` for this production build.
+
+**For relay-only publishing, substitute `push-relay-vX.Y.Z` in the tag commands
+below; do not push a general tag.** See the independent runbook for the digest
+artifact and matching source/pair checks.
 
 Before tagging, update `apps/mobile/package.json` and the default Android
 `versionCode` in `apps/mobile/app.config.ts` to match the planned release.
@@ -181,7 +216,9 @@ On a fork, the workflow publishes the APK, `.sha256` and `.json` sidecars to
 **Releases → your tag** after verification. The same files are available for
 three days under **Actions → Android APK Release → your run → Artifacts →
 android-apk**. The JSON records the exact source commit, ABI, Android version,
-signer and Firebase configuration status. Run
+signer, Firebase project and compiled relay/upstream origins. Compare its source
+SHA with the relay's `relay-image.json` and its configuration with the approved
+deployment before handoff. No real FCM/device result is implied by this match. Run
 `sha256sum -c multica-0.1.7-1008.apk.sha256` to check the downloaded APK.
 
 Keep the original tag when retrying a failed release. A rerun does not replace

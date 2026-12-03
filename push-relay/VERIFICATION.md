@@ -1,5 +1,35 @@
 # Local verification
 
+## Independent release automation increment
+
+The relay runtime, Dockerfile, native transport and notification behavior are
+unchanged from the snapshot repair below. This increment adds isolated tag/CD,
+digest-pinned Compose and matched-APK configuration checks; it does not publish,
+deploy, sign a real APK or establish device acceptance.
+
+| Check | Result / evidence boundary |
+| --- | --- |
+| Relay suite, Python 3.10 / 3.12 | **28/28 each**: original 23 runtime tests retained plus 5 release-validator tests using disposable local Git remotes. Refuses untrusted events/forks, missing opt-in, invalid tags, wrong checkout, moved/deleted tags and off-android commits. |
+| Release/APK contract tests | **10/10**: 4 actual workflow configuration invariants + 6 Android build/release tests. Isolated tags select only relay and APK, never backend/web/collab publishers. Confirms permissions/protected environment, no PR login/push, paired inputs, native metadata parser, source/project/origin sidecar checks and existing publish CLI through a fake `gh` with a non-installable fixture. No real GitHub release is created by tests. |
+| Workflow/shell validation | `actionlint` passed on all 3 touched workflows with the existing custom self-hosted runner label declared locally; `bash -n` passed. |
+| Docker / actual Compose | Local **linux/amd64** build passed using the unchanged Dockerfile. Disposable synthetic-credential run passed health before/after same-volume restart, UID/GID 10001 state ownership, non-root/read-only rootfs and loopback binding. Test container/network/volume removed. No upstream or Google FCM requests. |
+| Native manifest verifier | Passed against an actual `aapt dump xmltree` of previously compiled release resources with synthetic relay/upstream origins. This checks the parser against Android tooling, not a newly signed/matched APK. |
+| Mobile checks | Typecheck/lint passed; **90 files / 1006 Vitest tests**, iOS wrapper and **6 Android release-script tests** passed. No UI/native runtime changes. |
+| Repository script suite | **186/187 passed**. The existing migration-number fixture still exits 128 on Git 2.34.1 because `merge-tree --write-tree` is unsupported; no migration/backend changes. New release invariants pass. |
+| Diff boundary | `git diff --check` passed; no `server/` change. |
+
+The protected multi-platform publish path (AMD64 + ARM64), remote GHCR digest /
+provenance / SBOM, environment approvals and release asset upload were **not
+executed**. ARM64 runtime was not tested. No approved actual origins/Firebase
+sending identity were supplied, so no matched APK is claimed. Package lookup
+returned 404; visibility and deployment-host pull access are unverified. Existing
+other image packages being public does not authorize making this package public.
+The release owner must approve/provision the isolated namespace, protected
+`push-release` environment/opt-in and package policy, then use the reviewed SHA
+only after required CI. See [release handoff](RELEASING.md).
+
+## Prior snapshot repair verification (retained)
+
 Results after the whole-second initial-snapshot update, retaining the Chat
 contract, source-workspace, native transport and multi-device lease regressions.
 Previous reviewed head: `6bdc835c7b6c8df4bace37ff733dc62e69f6dd69`;
