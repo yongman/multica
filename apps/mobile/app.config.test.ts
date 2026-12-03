@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigContext } from "expo/config";
 import createConfig from "./app.config";
+import { version as projectVersion } from "./package.json";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -73,13 +74,26 @@ describe("iOS scene lifecycle configuration", () => {
 });
 
 describe("Android build identity", () => {
+  it("defaults to the project version and its release build number", () => {
+    vi.stubEnv("APP_ENV", "production");
+    vi.stubEnv("EXPO_ANDROID_VERSION_NAME", undefined);
+    vi.stubEnv("EXPO_ANDROID_VERSION_CODE", undefined);
+    const [major, minor, patch] = projectVersion.split(".").map(Number);
+    const config = createConfig({ config: {} } as ConfigContext);
+    expect(config.version).toBe(projectVersion);
+    expect(config.android?.versionCode).toBe(1 + major * 1_000_000 + minor * 1_000 + patch);
+  });
+
   it("keeps package overrides isolated between variants", () => {
     vi.stubEnv("EXPO_ANDROID_PACKAGE_PROD", "com.example.multica");
     vi.stubEnv("APP_ENV", "staging");
     expect(createConfig({ config: {} } as ConfigContext).android?.package).toBe("ai.multica.mobile.staging");
     vi.stubEnv("APP_ENV", "production");
+    vi.stubEnv("EXPO_ANDROID_VERSION_NAME", "0.1.16");
     vi.stubEnv("EXPO_ANDROID_VERSION_CODE", "17");
-    expect(createConfig({ config: {} } as ConfigContext).android).toMatchObject({
+    const config = createConfig({ config: {} } as ConfigContext);
+    expect(config.version).toBe("0.1.16");
+    expect(config.android).toMatchObject({
       package: "com.example.multica", versionCode: 17, softwareKeyboardLayoutMode: "resize",
     });
   });

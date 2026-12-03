@@ -106,8 +106,8 @@ Increase `EXPO_ANDROID_VERSION_CODE` for each distributed update. Keep the
 application ID and signing key stable:
 
 ```bash
-EXPO_ANDROID_VERSION_CODE=9 pnpm -C apps/mobile android:release
-adb install -r apps/mobile/dist/android/production/multica-0.1.6-9.apk
+pnpm -C apps/mobile android:release
+adb install -r apps/mobile/dist/android/production/multica-0.9.15-9016.apk
 ```
 
 ## Publish an ARM64 APK from a Git tag
@@ -163,6 +163,9 @@ prerelease suffixes and build metadata are rejected. Choose a version greater th
 the last distributed `versionCode` for this app and signer, including manual
 releases. The workflow sets `EXPO_ANDROID_VERSION_NAME` and the existing
 `EXPO_ANDROID_VERSION_CODE` for this production build.
+
+Before tagging, update `apps/mobile/package.json` and the default Android
+`versionCode` in `apps/mobile/app.config.ts` to match the planned release.
 
 After the workflow commit has been pushed to `android`, fetch that branch and
 tag the intended commit. For example, if `v0.1.7` is available and code 1008

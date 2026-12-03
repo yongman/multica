@@ -1,5 +1,6 @@
 import type { ExpoConfig, ConfigContext } from "expo/config";
 import { readFileSync } from "node:fs";
+import { version as projectVersion } from "./package.json";
 
 /**
  * Dynamic Expo config — replaces app.json so we can read APP_ENV at runtime
@@ -17,7 +18,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   if (!["development", "staging", "production"].includes(env)) {
     throw new Error(`Unsupported APP_ENV: ${env}`);
   }
-  const versionCode = Number(process.env.EXPO_ANDROID_VERSION_CODE ?? "9");
+  const versionCode = Number(process.env.EXPO_ANDROID_VERSION_CODE ?? "9016");
   if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000) {
     throw new Error("EXPO_ANDROID_VERSION_CODE must be an integer from 1 to 2100000000");
   }
@@ -45,7 +46,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? "Multica (Staging)"
         : "Multica (Dev)",
     slug: "multica-mobile",
-    version: (isProd ? process.env.EXPO_ANDROID_VERSION_NAME : undefined) ?? "0.1.6",
+    version: (isProd ? process.env.EXPO_ANDROID_VERSION_NAME : undefined) ?? projectVersion,
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: "multica",
