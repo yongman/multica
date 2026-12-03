@@ -1,6 +1,8 @@
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,6 +29,8 @@ class ReleaseTest(unittest.TestCase):
         self.run_git("push", "origin", "android", "--tags")
         self.env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag",
                     "GITHUB_REPOSITORY": "yongman/multica", "PUSH_RELEASE_ENABLED": "true",
+                    "PUSH_RELAY_DOCKERHUB_REPO": "fixtureaccount/multica-push-relay",
+                    "DOCKERHUB_USERNAME": "fixtureaccount", "DOCKERHUB_TOKEN": "synthetic-token",
                     "GITHUB_REF": "refs/tags/push-relay-v1.2.3", "GITHUB_SHA": self.sha}
         previous = Path.cwd()
         os.chdir(self.checkout)
@@ -40,8 +44,63 @@ class ReleaseTest(unittest.TestCase):
         result = release_metadata(self.env)
         self.assertEqual(result["version"], "v1.2.3")
         self.assertEqual(result["source"], self.sha)
-        self.assertEqual(result["tags"], "ghcr.io/yongman/multica-push-relay:push-relay-v1.2.3,"
-                         f"ghcr.io/yongman/multica-push-relay:sha-{self.sha}")
+        self.assertEqual(result["image"], "docker.io/fixtureaccount/multica-push-relay")
+        self.assertEqual(result["tags"], "docker.io/fixtureaccount/multica-push-relay:push-relay-v1.2.3,"
+                         f"docker.io/fixtureaccount/multica-push-relay:sha-{self.sha}")
+        self.assertNotIn(self.env["DOCKERHUB_TOKEN"], str(result))
+
+    def test_explicit_docker_io_prefix_normalizes_to_same_image(self):
+        expected = release_metadata(self.env)
+        self.assertEqual(release_metadata({**self.env, "PUSH_RELAY_DOCKERHUB_REPO":
+                                          "docker.io/fixtureaccount/multica-push-relay"}), expected)
+
+    def test_cli_emits_only_public_dockerhub_metadata(self):
+        script = Path(__file__).with_name("release.py").resolve()
+        output = self.root / "outputs"
+        result = subprocess.run([sys.executable, str(script)],
+                                env={**self.env, "GITHUB_OUTPUT": str(output)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = json.loads(result.stdout)
+        self.assertEqual(metadata["image"], "docker.io/fixtureaccount/multica-push-relay")
+        self.assertEqual(metadata["source"], self.sha)
+        self.assertIn(f"tags={metadata['tags']}\n", output.read_text())
+        self.assertNotIn("synthetic-token", result.stdout + result.stderr + output.read_text())
+
+    def test_invalid_or_unapproved_repository_rejected_before_git(self):
+        for repository in ("", "multica-push-relay", "ghcr.io/fixtureaccount/relay",
+                           "index.docker.io/fixtureaccount/relay", "https://docker.io/fixtureaccount/relay",
+                           "docker.io/fixtureaccount/relay:latest", "fixtureaccount/relay@sha256:abc",
+                           "fixtureaccount/nested/relay", "otheraccount/relay", "Fixtureaccount/relay",
+                           "fixtureaccount/Relay", "fixtureaccount/.relay", "fixtureaccount/relay-",
+                           " fixtureaccount/relay", "fixtureaccount/relay\n", "fixtureaccount/relay;echo injected",
+                           "fixtureaccount/relay\nimage=other", "fixtureaccount/" + "r" * 256,
+                           "docker.io/docker.io/fixtureaccount/relay"):
+            with self.subTest(repository=repository), patch("release.git") as git:
+                with self.assertRaises(ValueError):
+                    release_metadata({**self.env, "PUSH_RELAY_DOCKERHUB_REPO": repository})
+                git.assert_not_called()
+
+    def test_missing_or_invalid_credentials_rejected_without_leaking_or_outputs(self):
+        script = Path(__file__).with_name("release.py").resolve()
+        output = self.root / "outputs"
+        for key, values in (("DOCKERHUB_USERNAME", (None, "", "otheraccount", "Fixtureaccount", "fixtureaccount\n")),
+                            ("DOCKERHUB_TOKEN", (None, "", " ", "synthetic-token\n", "synthetic-token\x7f"))):
+            for value in values:
+                env = {**self.env, "GITHUB_OUTPUT": str(output)}
+                if value is None:
+                    env.pop(key)
+                else:
+                    env[key] = value
+                with self.subTest(key=key, value=value), patch("release.git") as git:
+                    with self.assertRaises(ValueError) as error:
+                        release_metadata(env)
+                    self.assertNotIn("synthetic-token", str(error.exception))
+                    git.assert_not_called()
+                    result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Relay release refused:", result.stderr)
+                    self.assertNotIn("synthetic-token", result.stdout + result.stderr)
+                    self.assertFalse(output.exists())
 
     def test_untrusted_events_forks_and_unapproved_configuration_fail_before_fetch(self):
         for override in ({"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_EVENT_NAME": "workflow_dispatch"},

@@ -223,7 +223,7 @@ commit/upload it. `compose.yaml` consumes a reviewed **image digest** through
 `RELAY_IMAGE` (no implicit local build). It shows that mount, a persistent named
 state volume owned by UID/GID 10001, a non-root read-only container and a
 localhost-only port. Follow [independent release and rollout](RELEASING.md) for
-the isolated `push-relay-vX.Y.Z` tag, protected GHCR/APK publishing, digest output,
+the isolated `push-relay-vX.Y.Z` tag, protected public Docker Hub/APK publishing, digest output,
 configuration handoff, volume permissions and rollback. Only an authorized
 operator starts the digest-pinned service; this change does not do so.
 For non-container use, inject environment variables

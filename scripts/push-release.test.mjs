@@ -32,9 +32,9 @@ test("isolated push tags trigger only relay and matching APK, never general serv
   assert.deepEqual(Object.keys(relay.on), ["push"]);
 });
 
-test("only the protected publisher can write packages after all tag tests pass", () => {
+test("protected Docker Hub publishing uses explicit configuration and no GitHub package permissions", () => {
   assert.deepEqual(relay.permissions, { contents: "read" });
-  assert.equal(relay.jobs.publish.permissions.packages, "write");
+  assert.deepEqual(relay.jobs.publish.permissions, { contents: "read" });
   assert.equal(relay.jobs.publish.environment, "push-release");
   assert.equal(relay.jobs.publish.needs, "verify");
   assert.match(relay.jobs.publish.if, /github.repository == 'yongman\/multica'/);
@@ -47,13 +47,27 @@ test("only the protected publisher can write packages after all tag tests pass",
   const login = steps.findIndex((step) => step.uses?.startsWith("docker/login-action@"));
   assert.ok(validation >= 0 && login > validation);
   assert.match(steps[validation].env.PUSH_RELEASE_ENABLED, /vars.PUSH_RELEASE_ENABLED/);
+  assert.equal(steps[validation].env.PUSH_RELAY_DOCKERHUB_REPO, "${{ vars.PUSH_RELAY_DOCKERHUB_REPO }}");
+  assert.equal(steps[validation].env.DOCKERHUB_USERNAME, "${{ secrets.DOCKERHUB_USERNAME }}");
+  assert.equal(steps[validation].env.DOCKERHUB_TOKEN, "${{ secrets.DOCKERHUB_TOKEN }}");
+  assert.deepEqual(steps[login].with, {
+    registry: "docker.io", username: "${{ secrets.DOCKERHUB_USERNAME }}", password: "${{ secrets.DOCKERHUB_TOKEN }}",
+  });
+  for (const job of Object.values(relay.jobs)) assert.equal(job.permissions?.packages, undefined);
+  assert.ok(!JSON.stringify(relay).includes("ghcr.io"));
+  assert.ok(!JSON.stringify(relay).includes("secrets.GITHUB_TOKEN"));
   const build = steps.find((step) => step.uses?.startsWith("docker/build-push-action@"));
   assert.equal(build.with.context, "push-relay");
   assert.equal(build.with.file, "push-relay/Dockerfile");
   assert.equal(build.with.push, true);
   assert.deepEqual(build.with.platforms.split(","), ["linux/amd64", "linux/arm64"]);
   for (const key of ["secrets", "secret-envs", "build-args"]) assert.equal(build.with[key], undefined);
-  assert.ok(steps.some((step) => step.run?.includes("steps.build.outputs.digest") || step.env?.DIGEST?.includes("steps.build.outputs.digest")));
+  const record = steps.find((step) => step.env?.DIGEST?.includes("steps.build.outputs.digest"));
+  assert.equal(record.env.IMAGE, "${{ steps.meta.outputs.image }}");
+  assert.match(record.run, /\$IMAGE@\$DIGEST/);
+  assert.match(record.run, /relay-image\.json/);
+  assert.match(record.run, /GITHUB_STEP_SUMMARY/);
+  assert.ok(steps.some((step) => step.uses?.startsWith("actions/upload-artifact@") && step.with.path === "relay-image.json"));
 });
 
 test("PR verification has no registry credentials or publication permissions", () => {

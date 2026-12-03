@@ -1,5 +1,39 @@
 # Local verification
 
+## Public Docker Hub release configuration
+
+Previous reviewed head: `9538c991687899035d3b2bf1e7ec1a085c278bc4`.
+The independent relay publisher now logs into `docker.io` using protected
+`push-release` environment secrets, with `contents: read` only. Its explicit
+repository variable normalizes to `docker.io/<namespace>/<repository>` and must
+use the publishing account's namespace. Missing/invalid repository or credentials
+fail before Git fetch/login without credential output. Tag/repository/ancestry,
+opt-in, multi-platform builds and digest handoff retain their previous gates.
+No notification runtime, native module, Dockerfile, APK verifier or `server/`
+implementation changed in this increment.
+
+| Check | Result / boundary |
+| --- | --- |
+| Python 3.10 / 3.12 | **32/32 each**: all 23 notification-runtime regressions plus nine release tests. Disposable Git remotes cover normalization, CLI metadata/output, malformed/foreign destinations, missing credentials, redacted errors/no output on failure, event/tag/ancestry guards. No registry request or real credential. |
+| Release contracts | **44/44, zero skipped** with `ANDROID_HOME=/opt/android MULTICA_TEST_ANDROID_TOOLS=1 node --test scripts/push-release.test.mjs apps/mobile/scripts/android-release.test.mjs apps/mobile/scripts/android-artifact.integration.test.mjs`. Includes read-only GitHub permissions, Docker Hub login/input wiring, isolated triggers, multi-platform/digest outputs and retained signed synthetic APK rerun coverage. |
+| Repository scripts | `corepack pnpm test:scripts`: **187/188**. The unchanged migration fixture expects `git merge-tree --write-tree`, unsupported by local Git 2.34.1 (exit 128). The suite is not reported as all green. |
+| Workflow / shell / Compose | Actionlint on the three release/relay workflows (existing custom runner label declared locally), `bash -n` on the APK publisher and runbook snippets, standalone Compose v2 configuration with synthetic environment, and `git diff --check` passed. Configuration validation does not start a container or publish an image. |
+
+Use the repository's pinned package manager through `corepack pnpm`; the default
+PATH pnpm 8 cannot read this lockfile. Dependencies were installed with frozen
+lockfile/ignored scripts using pnpm 10.28.2 without changing the lockfile.
+No repeated mobile/native/UI build was needed for this publishing-only increment;
+the retained runtime evidence below describes its own earlier verification.
+
+The runbook requires Docker Hub **Public** visibility confirmation and an
+anonymous digest pull before deployment; it supports the approved AMD64
+`webserver` host's standalone `/usr/local/bin/docker-compose` v2.24.7 as well as
+`docker compose`. No Docker Hub repository/visibility/secrets were configured,
+real tag pushed, image published, PR merged or service deployed during development.
+The target account/repository and protected publishing credentials remain operator
+inputs. Remote digest/provenance/SBOM, ARM64 runtime and the real APK/FCM/GMS/UI
+matrix remain separate release/operations/testing checks.
+
 ## APK release rerun repair
 
 Previous reviewed head: `469ebb4bcf321ee2ffcd7ef799cc20e9c3da995a`.
@@ -48,15 +82,12 @@ deploy, sign a real APK or establish device acceptance.
 | Repository script suite | **186/187 passed**. The existing migration-number fixture still exits 128 on Git 2.34.1 because `merge-tree --write-tree` is unsupported; no migration/backend changes. New release invariants pass. |
 | Diff boundary | `git diff --check` passed; no `server/` change. |
 
-The protected multi-platform publish path (AMD64 + ARM64), remote GHCR digest /
+The protected multi-platform publish path (AMD64 + ARM64), remote registry digest /
 provenance / SBOM, environment approvals and release asset upload were **not
-executed**. ARM64 runtime was not tested. No approved actual origins/Firebase
-sending identity were supplied, so no matched APK is claimed. Package lookup
-returned 404; visibility and deployment-host pull access are unverified. Existing
-other image packages being public does not authorize making this package public.
-The release owner must approve/provision the isolated namespace, protected
-`push-release` environment/opt-in and package policy, then use the reviewed SHA
-only after required CI. See [release handoff](RELEASING.md).
+executed** during that earlier increment. ARM64 runtime was not tested. No
+actual-origin matched APK or real Firebase sender/device result was claimed.
+The current Docker Hub public-image policy and deployment prerequisites above
+supersede the earlier registry proposal; see [release handoff](RELEASING.md).
 
 ## Prior snapshot repair verification (retained)
 

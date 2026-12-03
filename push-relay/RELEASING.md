@@ -2,7 +2,8 @@
 
 ## Scope and prerequisites
 
-Use the existing repository, GHCR and Android signing pipeline. The isolated
+Use the existing GitHub repository and Android signing pipeline, with a public
+Docker Hub repository for the independent relay image. The isolated
 entry point is an annotated **`push-relay-vX.Y.Z` tag** on a reviewed commit
 already in `origin/android`. It automatically runs **Push Relay Release** and
 **Android APK Release**, but does not match the general `v*.*.*` Release workflow.
@@ -14,18 +15,31 @@ check this isolation; validators additionally reject malformed/moved/deleted
 and off-branch tags. Ancestry is not proof of code review: retain normal review,
 required CI and release protection before tagging/approving a run.
 
-Only `yongman/multica` can publish the relay workflow. The proposed package is
-**`ghcr.io/yongman/multica-push-relay`**. Existing backend/web/collab packages are
-not reused. A read-only package lookup returned 404 during preparation: the relay
-package's existence/visibility and host pull access are **not established**.
-Repository access or an agent's credentials do not establish an operator's access.
-The maintainer must approve first package creation, repository linkage and
-visibility under the existing GHCR account policy; this change does not create a
-registry, change visibility, or grant permissions. Do not publish a public package
-as a workaround. A private package requires a protected host credential with
-`read:packages` and access to that package (and organization SSO when applicable).
-Store it in the host's approved Docker credential helper, not Compose/Git/comments.
-For a public package, anonymous digest pulls work only after visibility is verified.
+Only `yongman/multica` can publish the relay workflow. Configure the explicitly
+approved **public Docker Hub repository** using protected environment variable
+`PUSH_RELAY_DOCKERHUB_REPO=<namespace>/<repository>` (the explicit
+`docker.io/<namespace>/<repository>` form is also accepted). Both forms normalize
+to **`docker.io/<namespace>/<repository>`**. There is no default namespace or
+registry fallback. Other registries, URLs, tags, digests, nested paths, uppercase
+names and malformed or empty inputs are rejected before registry login.
+
+The namespace must exactly equal protected secret `DOCKERHUB_USERNAME`, a lowercase
+Docker Hub account ID (4–30 alphanumeric characters). This release path supports
+only that account's own namespace; publishing under an organization would need a
+separately reviewed authorization policy. Repository names use lowercase letters,
+digits and Docker repository separators (`.`, `_`, `__`, or hyphens), between
+alphanumeric components. The normalized image name is limited to 255 characters.
+The release owner selects the approved account/repository; examples do not select
+an external namespace. Existing backend/web/collab images are not reused.
+
+Before enabling release, the owner must create or verify the approved Docker Hub
+repository and confirm **Public** visibility in Docker Hub. Supply a dedicated,
+revocable Docker Hub token with only the permissions needed to push that repository
+(no delete/admin access; scope to the target wherever the account supports it).
+The workflow does not create repositories, change visibility or configure access.
+After publishing, verify an **anonymous digest pull** before deployment; a successful
+authenticated push is not proof of public visibility. The deployment host needs no
+registry login for this public image. Do not copy CI publishing credentials to it.
 
 ### One-time protected configuration (maintainer action, not performed here)
 
@@ -38,13 +52,16 @@ For a public package, anonymous digest pulls work only after visibility is verif
    normal Android release path). Do not authorize branches. Confirm plan/support
    for these protections; do not silently omit unavailable protection.
 3. Only after approval, set environment variable **`PUSH_RELEASE_ENABLED=true`**.
-   Missing/false opt-in refuses publication before GHCR login or APK signing.
+   Missing/false opt-in refuses publication before Docker Hub login or APK signing.
    GitHub can auto-create a referenced environment without protection; therefore
    its name alone is not a gate. Leave opt-in unset until protections are verified.
-4. Confirm the repository's existing `GITHUB_TOKEN` can publish the approved
-   package. Only the relay publisher requests `packages: write`; test/PR jobs
-   have `contents: read`, no login and no package writes. APK building retains
-   read-only access; only its separate publisher has `contents: write`.
+4. Set protected environment variable **`PUSH_RELAY_DOCKERHUB_REPO`** and secrets
+   **`DOCKERHUB_USERNAME`** / **`DOCKERHUB_TOKEN`** in **`push-release`**. Missing,
+   malformed or mismatched configuration/credentials fail closed before Git fetch
+   or registry login, with no credential values in errors or metadata. No registry
+   credential is used by PR/tests. Relay publishing has only `contents: read` and
+   requests no GitHub package-write permission. APK building retains read-only
+   access; only its separate publisher has `contents: write` for GitHub assets.
 5. Keep the existing authorized Android signing secrets in the protected release
    configuration, and the `multica-android-cd` self-hosted runner restricted to
    trusted repository releases. Configure the public repository variables below
@@ -52,7 +69,7 @@ For a public package, anonymous digest pulls work only after visibility is verif
 
 The release workflows fail closed without opt-in; no protection or publishing
 permission was created or widened while developing this change. Environment/tag
-protection, package creation/visibility/pull authorization and actual origin/
+protection, Docker Hub public visibility/anonymous pull verification and actual origin/
 Firebase approval remain release-owner prerequisites, not claims of readiness.
 
 ## Pairing handoff to the operator
@@ -91,13 +108,13 @@ configuration is not authorization to use it or evidence of a sender/device test
 
 For example, isolated tag `push-relay-v0.9.16` at source `<40-character SHA>`:
 
-- Image tags: `ghcr.io/yongman/multica-push-relay:push-relay-v0.9.16` and
-  `ghcr.io/yongman/multica-push-relay:sha-<full source SHA>`.
+- Image tags: `docker.io/<approved-namespace>/<approved-repository>:push-relay-v0.9.16` and
+  `docker.io/<approved-namespace>/<approved-repository>:sha-<full source SHA>`.
 - OCI version `v0.9.16`, revision `<full SHA>`, source repository URL.
 - Multi-platform index: **linux/amd64 + linux/arm64** using the same Dockerfile.
   Buildx/QEMU builds the ARM64 variant; CI's PR build is AMD64 only. Actual ARM64
   runtime acceptance is not implied. Other platforms are not supported here.
-- Deploy **`ghcr.io/yongman/multica-push-relay@sha256:<index digest>`** from the
+- Deploy **`docker.io/<approved-namespace>/<approved-repository>@sha256:<index digest>`** from the
   successful run, never a moving version/SHA tag. Rerunning a build can change
   a tag's digest because the base image/dependencies may change; only the digest
   is immutable. No `latest` tag is written.
@@ -175,7 +192,8 @@ protected operator-owned deployment directory. Set `RELAY_IMAGE` from the exact
 `relay-image.json` reference and fill approved runtime values. Protect `.env`
 (mode 0600), its parent and credential file; environment inspection is privileged
 access to the relay. To keep it outside that directory, use the same absolute
-`RELAY_ENV_FILE` and `docker compose --env-file` path consistently for all commands. Mount sending credentials read-only and make them readable
+`RELAY_ENV_FILE` and Compose `--env-file` path consistently for all commands.
+Mount sending credentials read-only and make them readable
 by **UID/GID 10001** without world-readable permissions. With workload identity,
 omit the example credential bind and use the platform's approved ADC mechanism.
 Never pass credentials as image build arguments or add them to the build context.
@@ -190,13 +208,35 @@ and binds only `127.0.0.1:8088`. Put the approved HTTPS/rate-limiting proxy in f
 Keep health details internal or behind the approved probe/network ACL; do not
 publish metrics/IDs by exposing `/healthz` unconditionally.
 
+The approved `webserver` host is **linux/amd64** and has standalone Compose
+**`/usr/local/bin/docker-compose` v2.24.7**, without a `docker compose` plugin.
+Use the available Compose v2 interface consistently for rollout, stop and rollback;
+the Bash array below supports either interface. This does not install a plugin or
+change the host. The multi-platform image index includes the host's AMD64 variant;
+ARM64 publication/runtime still needs separate verification.
+
 On an approved first install or upgrade (commands do not authorize a deployment):
 
 ```bash
+set -euo pipefail
 # Inside the dedicated deployment directory, with the same project name every time:
-docker compose -p multica-push-relay config --quiet
-docker compose -p multica-push-relay pull relay
-docker compose -p multica-push-relay up -d --no-build relay
+if docker compose version >/dev/null 2>&1; then
+  compose=(docker compose)
+else
+  compose=(/usr/local/bin/docker-compose)
+fi
+"${compose[@]}" version
+"${compose[@]}" -p multica-push-relay config --quiet
+# Set this to relay-image.json's exact reference. Do not paste publishing credentials.
+approved_image='docker.io/<approved-namespace>/<approved-repository>@sha256:<index-digest>'
+# A fresh config proves no cached Docker Hub login was needed to pull this digest.
+( anonymous_config=$(mktemp -d)
+  trap 'rm -rf "$anonymous_config"' EXIT
+  DOCKER_CONFIG="$anonymous_config" docker pull "$approved_image"
+)
+# Continue only after the anonymous pull succeeds and RELAY_IMAGE matches that pin.
+"${compose[@]}" -p multica-push-relay pull relay
+"${compose[@]}" -p multica-push-relay up -d --no-build relay
 # Host-side liveness only; separately verify external TLS/origin and upstream auth_ack.
 python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/healthz', timeout=3)"
 ```
@@ -209,10 +249,13 @@ relay-owned schema is backward compatible before promising rollback. This releas
 adds no new runtime schema change relative to the preceding snapshot repair.
 Never change backend UUID/key or delete the volume during a normal image update.
 
-To stop, use `docker compose -p multica-push-relay stop relay`; withdraw only this
+To stop, use `"${compose[@]}" -p multica-push-relay stop relay` with the same
+interface and deployment directory; withdraw only this
 relay's proxy route if necessary and retain state/key. For compatible rollback,
-stop relay, restore `RELAY_IMAGE` to the recorded old digest, pull if needed and
-start the same service/project/volume. Do not use `down -v`. For an incompatible
+stop relay, restore `RELAY_IMAGE` to the recorded old digest, then use the same
+`"${compose[@]}" -p multica-push-relay pull relay` and
+`"${compose[@]}" -p multica-push-relay up -d --no-build relay` commands with the
+same project/volume. Do not use `down -v`. For an incompatible
 schema, use the reviewed recovery plan rather than blindly reopening an old DB.
 Restoring old state can resurrect revoked bindings; revoke PATs and re-enroll as
 needed. Rollback never changes/restarts the original Multica server/database.
