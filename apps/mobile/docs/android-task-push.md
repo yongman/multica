@@ -106,8 +106,13 @@ retain the tap for resume/reconnect within the same binding/session/expiry.
 ## Reliability and verification
 
 The relay does not provide absolute lossless replay or guaranteed delivery.
-Initial authorization establishes a time baseline, not a history notification
-storm. Inbox has an upstream 2000-row active-list boundary; Chat recovery has
+Initial authorization establishes an identity snapshot after WS authentication,
+not a timestamp-only history replay. Whole-second REST times include the initial
+second: snapshot identities suppress existing items while subsequent IDs and
+observed concurrent live events remain eligible, with durable source-ID dedupe.
+Unobserved events included in an initial snapshot can still be indistinguishable
+from history; the relay guide defines this conservative boundary.
+Inbox has an upstream 2000-row active-list boundary; Chat recovery has
 bounded cursor pages and cannot reconstruct all live-only eligibility state.
 The relay guide documents these tradeoffs and the 15-minute source-event TTL.
 

@@ -86,13 +86,31 @@ sent to FCM. The Firebase service identity exists only on the relay.
 
 1. A per-user/per-workspace `/ws?workspace_id=...` sends an auth first frame and
    **waits for `auth_ack`**. Both `inbox:new` and `chat:reply_notification` wake an
-   authoritative REST scan. Their payload text is ignored. Native alerts are
-   not duplicated by JS realtime banners.
+   authoritative REST scan. Only validated source identities are retained as
+   short-lived live observations, never their payload text or a payload-supplied
+   target. REST and the current binding/access checks remain authoritative.
+   Native alerts are not duplicated by JS realtime banners.
 2. Polling (60 seconds by default), every authenticated reconnect and relay
-   restart scan both Inbox and Chat. Each workspace establishes a durable
-   first-observed timestamp **before** its initial fetch; older history is never
-   pushed. Newly joined workspaces also start with a fresh baseline. An event
-   arriving during the first fetch can be delivered if newer than that cutoff.
+   restart scan both Inbox and Chat. A new workspace's initial snapshot starts
+   **after WS authentication**, not in the worker's discovery poll. The relay
+   keeps the precise start time, but REST comparison includes that entire second
+   because the upstream serializes these timestamps to whole seconds.
+   **Rounding alone is not the baseline:** an identity snapshot suppresses items
+   already visible in that first second, including recent read Chat messages
+   that could otherwise reappear when a new reply makes the session unread.
+   IDs first appearing after the snapshot are new even in the same second.
+   An authenticated live source identity wins if a concurrent event is also
+   included in the initial snapshot. If workspace discovery delays snapshot
+   startup, an already observed live ID can also bypass the later baseline's
+   timestamp cutoff, but never its source TTL or the REST eligibility checks.
+   Duplicate WS/REST observations still use the same durable source-ID dedupe
+   and outbox transaction.
+   The snapshot completion marker and historical identities commit together
+   only after both REST paths succeed. Live identities survive an incomplete
+   snapshot and SQLite reopen; an existing cutoff without a completed snapshot
+   is conservatively snapshotted before using its boundary second. Snapshot
+   metadata expires after the boundary recovery window; live observations are
+   time-bounded as well. Reconnects do not reset baselines or source dedupe.
 3. Inbox uses `GET /api/inbox/` (upstream's active, access-filtered list, max 2000
    rows). Only current `member` recipient rows tied to an issue are candidates.
    Issue-less notices and rows removed/archived/deleted before a scan cannot be
@@ -123,14 +141,22 @@ sent to FCM. The Firebase service identity exists only on the relay.
    Device-local dedupe retains the last 128 IDs; exactly-once display is not
    promised. A crash after provider acceptance can repeat a stable ID.
 
-There is **no transaction with the upstream event bus**, no absolute lossless
-recovery, no guarantee of timeliness/delivery and no automatic history replay
-for a newly registered device. Retained history is intentionally short.
+There is **no transaction with the upstream event bus** or atomic cross-endpoint
+snapshot. With whole-second timestamps, a row already in the initial snapshot
+cannot be classified as preexisting versus concurrent if its live identity was
+never observed (for example, a lost connection/frame during initialization).
+The conservative choice is historical suppression. Objects absent from the
+initial API view, such as archived/inaccessible or list/page-truncated history,
+also cannot be distinguished perfectly if they later appear in that same
+boundary second. There is no absolute lossless recovery, timeliness/delivery
+guarantee or automatic history replay for a newly registered device. Retained
+history is intentionally short.
 
 ## Queue and credential lifecycle
 
-SQLite WAL stores accounts, baselines, device capabilities/tombstones, seen IDs
-and delivery states (`pending`, `sent`, `suppressed`, `failed`, `unregistered`).
+SQLite WAL stores accounts, precise baselines, expiring baseline/live source
+identities and snapshot completion markers, device capabilities/tombstones,
+seen IDs and delivery states (`pending`, `sent`, `suppressed`, `failed`, `unregistered`).
 Send at most six times, with exponential backoff plus jitter, max five-minute
 base delay, bounded `Retry-After`, and at least 60 seconds for a 429. Retry only
 within the original expiry. Only FCM's explicit `UNREGISTERED` disables a token;
@@ -268,17 +294,21 @@ must be checked explicitly; their production SHA is unknown.
 
 `test_relay.py` runs real local HTTP/WS servers implementing those existing
 contracts, with a fake FCM boundary. It covers authorization/isolation,
-first baseline, both event paths and reconnect, pagination, persistent outbox
-reopen, dedupe, retries/expiry, preferences, access loss, invalid token,
+whole-second initial snapshots (historical, concurrent and subsequent events),
+both event paths and reconnect, pagination, persistent outbox/relay reopen,
+dedupe, retries/expiry, preferences, access loss, invalid token,
 revocation races/tickets, token ownership, encrypted storage, SSRF and target
 resolution. Mobile tests cover schema/origin/session/resource-read/navigation
 wiring. Chat fixtures distinguish detail access fields from list-only unread
 projections, and cross-workspace resource-read tests exercise upstream slug
 precedence. Native tests cover receive gates, persisted bindings and the production
 relay transport over real loopback HTTPS with the resolved Android OkHttp version,
-including every relay route and supported redirect status. These JVM/Robolectric
-network tests are **not an instrumented APK, live upstream integration or real
-FCM/Android display acceptance**.
+including every relay route and supported redirect status. Supplemental loopback
+integration against the pinned unmodified upstream router/WS and disposable
+PostgreSQL verifies both notification paths through a **test FCM receiver** and
+authenticated target resolution, including the same-second boundary. That is
+not a deployed upstream or real FCM send. JVM/Robolectric network tests are
+**not instrumented APK or FCM/Android display acceptance**.
 
 Before device acceptance, use only an approved test account/Firebase identity
 and a GMS device. Record upstream SHA, APK version/signature, relay build,
