@@ -13,7 +13,19 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from cryptography.exceptions import InvalidTag
 
-from relay import Config, FCM, PublicResolver, Relay, Store, Upstream, UpstreamError, application, origin, timestamp
+from relay import (
+    Config,
+    FCM,
+    PublicResolver,
+    Relay,
+    Store,
+    Upstream,
+    UpstreamError,
+    application,
+    clean_preview_summary,
+    origin,
+    timestamp,
+)
 
 
 def new_id():
@@ -27,11 +39,13 @@ def date(offset=0):
 class RelayIntegration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.user, self.other, self.ws, self.ws2, self.issue, self.chat = [new_id() for _ in range(6)]
-        self.inbox, self.messages, self.sockets = [], [], []
+        self.inbox, self.messages, self.comments, self.sockets = [], [], [], []
         self.prefs = {}
         self.access = True
         self.revoked = False
         self.unread = True
+        self.comments_error = None
+        self.messages_error = None
         self.issue_status = "in_review"
         self.issue_status_name = ""
         self.issue_title = "Implement task notifications"
@@ -112,6 +126,10 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         if request.path == "/api/issues/" + self.issue:
             return web.json_response({"id": self.issue, "workspace_id": self.ws, "status": self.issue_status,
                                       "status_name": self.issue_status_name, "title": self.issue_title})
+        if request.path == "/api/issues/" + self.issue + "/comments":
+            if self.comments_error:
+                raise web.HTTPServiceUnavailable()
+            return web.json_response(self.comments)
         if request.path == "/api/chat/sessions":
             return web.json_response([self.chat_session()] if ws == self.ws and self.messages else [])
         if request.path == "/api/chat/sessions/" + self.chat:
@@ -119,6 +137,8 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
             return web.json_response(self.chat_session() | {"has_unread": False, "unread_count": 0, "last_message": None})
         if request.path == f"/api/chat/sessions/{self.chat}/messages/page":
             self.page_calls.append(dict(request.query))
+            if self.messages_error:
+                raise web.HTTPServiceUnavailable()
             return web.json_response({"messages": self.messages, "has_more": False})
         if request.path == "/redirect":
             raise web.HTTPFound("http://127.0.0.1:1/metadata")
@@ -133,12 +153,16 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
     def inbox_row(self, **updates):
         row = {"id": new_id(), "workspace_id": self.ws, "recipient_type": "member", "recipient_id": self.user,
                "issue_id": self.issue, "read": False, "archived": False, "created_at": date(),
-               "title": "Private business title", "body": "Sensitive business text"}
+               "title": "Private business title", "body": "Sensitive business text", "details": None}
         return row | updates
 
     def message(self, **updates):
         return {"id": new_id(), "created_at": date(), "role": "assistant", "message_kind": "message",
                 "content": "Private assistant text", "task_id": new_id(), "failure_reason": None} | updates
+
+    def comment(self, **updates):
+        return {"id": new_id(), "issue_id": self.issue, "created_at": date(),
+                "content": "Private comment text", "deleted_at": None} | updates
 
     async def bind(self):
         response = await self.client.post("/v1/authorize", headers=self.headers, json={"credential": self.pat})
@@ -524,7 +548,8 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(previews["issue"], {"kind": "issue", "status": "in_review",
                                               "title": self.issue_title})
-        self.assertEqual(previews["chat"], {"kind": "chat", "title": self.chat_title})
+        self.assertEqual(previews["chat"], {"kind": "chat", "title": self.chat_title,
+                                            "comment_summary": "Private chat body"})
 
         self.issue_status = "customer_review"
         self.issue_status_name = "客户审核"
@@ -536,6 +561,93 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(await response.json(), {"kind": "issue", "status": "customer_review",
                                                   "status_name": "客户审核", "title": self.issue_title})
+
+    async def test_preview_prefers_trigger_comment_skips_tombstones_and_cleans_markdown(self):
+        trigger = self.comment(content="# [@Ray](mention://member/" + self.user + ") **Review**\n> keep this")
+        self.comments.extend([
+            self.comment(created_at=date(-2), content="Older comment"),
+            trigger,
+            self.comment(created_at=date(1), content="Newest comment"),
+            self.comment(created_at=date(2), content="Deleted newest", deleted_at=date(2)),
+        ])
+        await self.baseline()
+        self.inbox.append(self.inbox_row(details={"comment_id": trigger["id"]}))
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        issue_delivery = next(
+            payload["delivery_id"] for _, payload in self.sent
+            if self.store.open(
+                self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                payload["delivery_id"])["kind"] == "issue"
+        )
+
+        response = await self.preview(issue_delivery)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["comment_summary"], "@Ray Review keep this")
+        self.assertEqual(self.store.open(
+            self.store.db.execute("SELECT target FROM delivery WHERE id=?", (issue_delivery,)).fetchone()[0],
+            issue_delivery,
+        )["comment_id"], trigger["id"])
+        self.assertNotIn(trigger["content"], json.dumps(self.sent))
+        self.assertNotIn(trigger["content"], json.dumps(self.requests))
+
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        fallback_delivery = next(
+            payload["delivery_id"] for _, payload in self.sent
+            if self.store.open(
+                self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                payload["delivery_id"])["kind"] == "issue"
+                and payload["delivery_id"] != issue_delivery
+        )
+        response = await self.preview(fallback_delivery)
+        self.assertEqual((await response.json())["comment_summary"], "Newest comment")
+
+    async def test_preview_comment_summary_is_bounded_and_failures_degrade(self):
+        long_comment = self.comment(content="# " + ("word " * 100))
+        self.comments.extend([self.comment(created_at=date(-1), content="Older comment"), long_comment])
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        issue_delivery = next(
+            payload["delivery_id"] for _, payload in self.sent
+            if self.store.open(
+                self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                payload["delivery_id"])["kind"] == "issue"
+        )
+        response = await self.preview(issue_delivery)
+        summary = (await response.json())["comment_summary"]
+        self.assertLessEqual(len(summary), 220)
+        self.assertTrue(summary.endswith("…"))
+
+        self.comments_error = True
+        response = await self.preview(issue_delivery)
+        self.assertEqual(await response.json(), {"kind": "issue", "status": "in_review",
+                                                  "title": self.issue_title})
+
+    async def test_chat_preview_uses_target_message_then_degrades_on_message_failure(self):
+        self.comments.clear()
+        await self.baseline()
+        target = self.message(content="Target **reply**")
+        self.messages.extend([target, self.message(content="Newer reply")])
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        chat_delivery = next(
+            payload["delivery_id"] for _, payload in self.sent
+            if self.store.open(
+                self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                payload["delivery_id"])["kind"] == "chat"
+                and self.store.open(
+                    self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                    payload["delivery_id"])["message_id"] == target["id"]
+        )
+        response = await self.preview(chat_delivery)
+        self.assertEqual((await response.json())["comment_summary"], "Target reply")
+        self.messages_error = True
+        response = await self.preview(chat_delivery)
+        self.assertEqual(await response.json(), {"kind": "chat", "title": self.chat_title})
 
     async def test_preview_rejects_wrong_capability_and_suppresses_stale_state(self):
         await self.baseline()
@@ -773,6 +885,13 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
 
 
 class Boundaries(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_summary_strips_markdown_and_control_characters(self):
+        summary = clean_preview_summary(
+            "## Result\n\n| A | B |\n| --- | --- |\n"
+            "[DAT-123](mention://issue/123) **done**\n```\nsecret\n``` \u0000"
+        )
+        self.assertEqual(summary, "Result | A | B | DAT-123 done secret")
+
     async def test_origin_and_dns_ssrf_guards(self):
         for value in ("http://example.com", "https://user:secret@example.com", "https://example.com/path", "https://example.com?u=http://localhost", "file:///etc/passwd"):
             with self.assertRaises(ValueError):

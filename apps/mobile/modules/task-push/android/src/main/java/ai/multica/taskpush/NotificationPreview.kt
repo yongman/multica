@@ -3,13 +3,22 @@ package ai.multica.taskpush
 import org.json.JSONObject
 
 internal data class PreviewDecision(
-  val text: String? = null,
+  val title: String? = null,
+  val body: String? = null,
   val suppressed: Boolean = false,
+)
+
+internal data class NotificationContent(
+  val title: String,
+  val body: String,
+  val publicTitle: String,
+  val publicBody: String,
 )
 
 internal object NotificationPreview {
   private const val MAX_STATUS = 100
   private const val MAX_TITLE = 240
+  private const val MAX_SUMMARY = 240
 
   fun decide(
     status: Int,
@@ -36,15 +45,30 @@ internal object NotificationPreview {
           val label = statusName.ifEmpty {
             statusLabel(statusKey) ?: statusLabel("unknown") ?: "Task update"
           }
-          PreviewDecision(text = issueFormat(label, title))
+          PreviewDecision(
+            title = issueFormat(label, title),
+            body = clean(response.optString("comment_summary"), MAX_SUMMARY).ifEmpty { null },
+          )
         }
       }
       "chat" -> {
         val title = clean(response.optString("title"), MAX_TITLE).ifEmpty { chatFallback }
-        PreviewDecision(text = chatFormat(title))
+        PreviewDecision(
+          title = chatFormat(title),
+          body = clean(response.optString("comment_summary"), MAX_SUMMARY).ifEmpty { null },
+        )
       }
       else -> PreviewDecision()
     }
+  }
+
+  fun content(decision: PreviewDecision, publicTitle: String, publicBody: String): NotificationContent {
+    return NotificationContent(
+      title = decision.title ?: publicTitle,
+      body = decision.body ?: decision.title ?: publicBody,
+      publicTitle = publicTitle,
+      publicBody = publicBody,
+    )
   }
 
   internal fun clean(value: String, limit: Int): String {
@@ -54,6 +78,8 @@ internal object NotificationPreview {
         else append(char)
       }
     }
-    return safe.trim().replace(Regex("\\s+"), " ").take(limit)
+    val collapsed = safe.trim().replace(Regex("\\s+"), " ")
+    if (collapsed.length <= limit) return collapsed
+    return collapsed.take((limit - 1).coerceAtLeast(1)).trimEnd() + "…"
   }
 }
