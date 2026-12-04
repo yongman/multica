@@ -25,6 +25,11 @@ from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
+PREVIEW_RESPONSE_LIMIT = 512 * 1024
+PREVIEW_TIMEOUT = 2
+PREVIEW_SUMMARY_LIMIT = 220
+
+
 def uid(value):
     if not isinstance(value, str) or str(uuid.UUID(value)) != value:
         raise ValueError("invalid UUID")
@@ -40,6 +45,29 @@ def clean_preview_text(value, limit):
         return ""
     cleaned = "".join(" " if unicodedata.category(char).startswith("C") else char for char in value)
     return " ".join(cleaned.split())[:limit].strip()
+
+
+def clean_preview_summary(value, limit=PREVIEW_SUMMARY_LIMIT):
+    """Convert a comment/message body into a short, notification-safe summary."""
+    if not isinstance(value, str):
+        return ""
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    # Keep readable link text, including Multica mention links, while dropping
+    # the target URL and any opaque mention identifier.
+    text = re.sub(r"\[([^\]]+)\]\([^)\n]*\)", r"\1", text)
+    # Remove fenced-code markers, heading/quote markers and table separators.
+    text = re.sub(r"(?m)^\s*(`{3,}|~{3,})[^\n]*$", "", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = re.sub(r"(?m)^\s*>\s?", "", text)
+    text = re.sub(r"(?m)^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$", "", text)
+    text = text.replace("`", "")
+    # These characters are formatting noise in the compact notification view.
+    text = re.sub(r"[*_~]", "", text)
+    text = "".join(" " if unicodedata.category(char).startswith("C") else char for char in text)
+    text = " ".join(text.split()).strip()
+    if len(text) <= limit:
+        return text
+    return text[:max(1, limit - 1)].rstrip() + "…"
 
 
 def origin(value, private=False):
@@ -113,7 +141,7 @@ class Upstream:
         if address and not config.allow_private and not address.is_global:
             raise ValueError("private upstream address denied")
 
-    async def get(self, token, path, workspace=None):
+    async def get(self, token, path, workspace=None, max_bytes=8 * 1024 * 1024):
         headers = {"Authorization": "Bearer " + token}
         if workspace:
             headers["X-Workspace-ID"] = uid(workspace)
@@ -124,7 +152,7 @@ class Upstream:
             body = bytearray()
             async for chunk in res.content.iter_chunked(64 * 1024):
                 body.extend(chunk)
-                if len(body) > 8 * 1024 * 1024:
+                if len(body) > max_bytes:
                     raise ValueError("upstream response too large")
             return json.loads(body)
 
@@ -134,11 +162,17 @@ class Upstream:
         me = await self.get(token, "/api/me")
         return uid(me["id"])
 
-    async def messages(self, token, ws, session, cutoff):
+    async def messages(self, token, ws, session, cutoff, max_bytes=8 * 1024 * 1024):
         query = {"limit": "100"}
         result = []
         for _ in range(20):
-            page = await self.get(token, f"/api/chat/sessions/{uid(session)}/messages/page?" + urlencode(query), ws)
+            path = f"/api/chat/sessions/{uid(session)}/messages/page?" + urlencode(query)
+            if max_bytes == 8 * 1024 * 1024:
+                # Preserve the small test/embedding seam used by older relay
+                # integrations that override get(token, path, workspace).
+                page = await self.get(token, path, ws)
+            else:
+                page = await self.get(token, path, ws, max_bytes=max_bytes)
             rows = page["messages"]
             result.extend(m for m in rows if timestamp(m["created_at"]) >= cutoff)
             if not page["has_more"] or not rows or min(timestamp(m["created_at"]) for m in rows) < cutoff:
@@ -146,6 +180,13 @@ class Upstream:
             cursor = page["next_cursor"]
             query.update(before_created_at=cursor["created_at"], before_id=uid(cursor["id"]))
         return result
+
+    async def issue_comments(self, token, ws, issue):
+        # Keep this call on the v0.14.0-compatible unparameterized endpoint.
+        return await asyncio.wait_for(
+            self.get(token, f"/api/issues/{uid(issue)}/comments", ws, max_bytes=PREVIEW_RESPONSE_LIMIT),
+            PREVIEW_TIMEOUT,
+        )
 
 
 class Store:
@@ -383,6 +424,94 @@ class Relay:
     def lock(self, user):
         return self.locks.setdefault(user, asyncio.Lock())
 
+    @staticmethod
+    def _comment_id(row):
+        details = row.get("details") if isinstance(row, dict) else None
+        candidate = row.get("comment_id") if isinstance(row, dict) else None
+        if not candidate and isinstance(details, dict):
+            candidate = details.get("comment_id")
+        if not isinstance(candidate, str):
+            return None
+        try:
+            return uid(candidate)
+        except (ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _valid_comment(row, issue_id):
+        if not isinstance(row, dict) or row.get("issue_id") not in (None, issue_id):
+            return False
+        if row.get("deleted_at"):
+            return False
+        return isinstance(row.get("content"), str) and bool(row["content"].strip())
+
+    @staticmethod
+    def _comment_sort_key(row):
+        try:
+            created = timestamp(row["created_at"])
+        except (KeyError, TypeError, ValueError):
+            created = float("-inf")
+        return created, str(row.get("id", ""))
+
+    async def _issue_comment_summary(self, token, target):
+        try:
+            rows = await self.upstream.issue_comments(token, target["workspace_id"], target["issue_id"])
+            if not isinstance(rows, list):
+                return None
+            valid = [row for row in rows if self._valid_comment(row, target["issue_id"])]
+            preferred_id = target.get("comment_id")
+            ordered = sorted(valid, key=self._comment_sort_key, reverse=True)
+            if preferred_id:
+                ordered = [row for row in ordered if row.get("id") == preferred_id] + [
+                    row for row in ordered if row.get("id") != preferred_id
+                ]
+            for row in ordered:
+                summary = clean_preview_summary(row["content"])
+                if summary:
+                    return summary
+        except (aiohttp.ClientError, asyncio.TimeoutError, UpstreamError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            pass
+        return None
+
+    @staticmethod
+    def _valid_chat_message(row):
+        return (
+            isinstance(row, dict)
+            and row.get("role") == "assistant"
+            and row.get("message_kind") == "message"
+            and not row.get("failure_reason")
+            and row.get("task_id")
+            and isinstance(row.get("content"), str)
+            and bool(row["content"].strip())
+        )
+
+    async def _chat_message_summary(self, token, target):
+        try:
+            rows = await asyncio.wait_for(
+                self.upstream.messages(
+                    token,
+                    target["workspace_id"],
+                    target["chat_session_id"],
+                    time.time() - self.config.ttl,
+                    max_bytes=PREVIEW_RESPONSE_LIMIT,
+                ),
+                PREVIEW_TIMEOUT,
+            )
+            valid = [row for row in rows if self._valid_chat_message(row)]
+            preferred_id = target.get("message_id")
+            ordered = sorted(valid, key=self._comment_sort_key, reverse=True)
+            if preferred_id:
+                ordered = [row for row in ordered if row.get("id") == preferred_id] + [
+                    row for row in ordered if row.get("id") != preferred_id
+                ]
+            for row in ordered:
+                summary = clean_preview_summary(row["content"])
+                if summary:
+                    return summary
+        except (aiohttp.ClientError, asyncio.TimeoutError, UpstreamError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            pass
+        return None
+
     async def eligible(self, token, user, target, check_state=True):
         ws = uid(target["workspace_id"])
         prefs = (await self.upstream.get(token, "/api/notification-preferences", ws))["preferences"]
@@ -439,6 +568,9 @@ class Relay:
             result = {"kind": "issue", "status": status, "title": title}
             if status_name:
                 result["status_name"] = status_name
+            comment_summary = await self._issue_comment_summary(token, target)
+            if comment_summary:
+                result["comment_summary"] = comment_summary
             return result
 
         if target["kind"] != "chat":
@@ -454,7 +586,11 @@ class Relay:
         if not current or current["creator_id"] != user or current["workspace_id"] != ws or \
                 current["status"] != "active" or not current["has_unread"] or current.get("channel_source"):
             return {"suppressed": True}
-        return {"kind": "chat", "title": clean_preview_text(session.get("title"), 240)}
+        result = {"kind": "chat", "title": clean_preview_text(session.get("title"), 240)}
+        message_summary = await self._chat_message_summary(token, target)
+        if message_summary:
+            result["comment_summary"] = message_summary
+        return result
 
     async def scan(self, user, token):
         return await self._scan(user, token, initialize=True)
@@ -497,7 +633,8 @@ class Relay:
             if row["read"] or row["archived"]:
                 continue
             target = {"kind": "issue", "workspace_id": ws, "workspace": workspace["slug"],
-                      "issue_id": uid(row["issue_id"]), "inbox_id": row["id"], "comment_id": None}
+                      "issue_id": uid(row["issue_id"]), "inbox_id": row["id"],
+                      "comment_id": self._comment_id(row)}
             candidates.append((target, event, created))
         if not initial:
             for target, event, created in candidates:

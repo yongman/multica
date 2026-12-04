@@ -64,12 +64,22 @@ upstream URL or redirect destination is trusted. Max request size is 16 KiB.
 
 Issue target: `{kind: "issue", workspace_id, workspace, issue_id, comment_id}`.
 Chat target: `{kind: "chat", workspace_id, workspace, chat_session_id, message_id}`.
-Preview Issue response: `{kind:"issue", status, status_name?, title}`. The relay
-cleans and bounds these fields after the authenticated upstream read; `status_name`
-is present for custom display names and the Android client localizes built-in
-status keys. Preview Chat response: `{kind:"chat", title}`. A suppressed or
-rejected current state returns `{suppressed:true}` or an HTTP 403/404, and never
-returns the resource title or chat content.
+Preview Issue response: `{kind:"issue", status, status_name?, title,
+comment_summary?}`. The relay cleans and bounds these fields after the
+authenticated upstream read; `status_name` is present for custom display names
+and the Android client localizes built-in status keys. `comment_summary` is the
+latest nonempty, nondeleted comment, preferring the inbox row's
+`details.comment_id` when the row provides one. Preview Chat response is
+`{kind:"chat", title, comment_summary?}`, using the target message when it is
+available and otherwise the latest valid assistant reply. Summary reads use the
+existing unparameterized v0.14.0 comments endpoint, a 512 KiB response cap and
+a two-second relay-side timeout. A failed, oversized or empty summary read
+is omitted and does not fail the preview; the response still contains the
+status/title fields. A suppressed or rejected current state returns
+`{suppressed:true}` or an HTTP 403/404, and never returns the resource title or
+chat content. Summary text is cleaned of Markdown formatting, mention/link
+targets, control characters and excess whitespace, then clipped to 220
+characters. Comment/message bodies, titles and summaries are never logged.
 The mobile client validates the schema, rereads the original Issue/Chat using
 the current login and explicit source `X-Workspace-ID`, then navigates. Issue
 clicks open the issue (without a comment anchor in this first relay). Chat
@@ -87,12 +97,16 @@ The **only FCM data fields** are strings:
 There is no FCM `notification` section: the native service first verifies
 binding and expiry, then asks the pinned relay for a short-lived preview over
 HTTPS. The relay response is checked again against the current binding before
-the native service records the delivery and displays `status: title` for Issues
-or `Chat reply: title` for Chat. A preview timeout, network error or upstream
-failure falls back to the generic APK-local text; an explicit suppression or
-lost capability does not display an alert. No PAT, session token, private key,
-issue/chat ID, business title/body, email, URL or workspace slug is sent to
-FCM. The Firebase service identity exists only on the relay.
+the native service records the delivery. The notification title is
+`status: title` for Issues or `Chat reply: title` for Chat, and the optional
+`comment_summary` becomes the private notification body. Without a summary,
+the formatted title is used as the body so the notification remains useful
+without an empty line. A preview timeout, network error or upstream failure
+falls back to the generic APK-local text; an explicit suppression or lost
+capability does not display an alert. The lock-screen public version stays
+generic. No PAT, session token, private key, issue/chat ID, business title/body,
+email, URL or workspace slug is sent to FCM. The Firebase service identity
+exists only on the relay.
 
 ## Event recovery and its limits
 

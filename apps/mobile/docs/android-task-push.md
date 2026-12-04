@@ -103,9 +103,17 @@ binding generation, pointer expiry and bounded duplicate history before asking
 the pinned relay for a display preview. The relay authenticates the delivery
 with the active device capability and encrypted PAT, then rechecks the source
 Issue or Chat in its workspace. Issue previews return a bounded status key,
-optional custom `status_name`, and title; Chat previews return the session title.
-Android formats them as `status: title` and `Chat reply: title`, with localized
-built-in status labels and a custom status name when present.
+optional custom `status_name`, title and optional `comment_summary`; Chat
+previews return the session title and optional `comment_summary`. Issue
+summaries prefer the inbox row's triggering comment and otherwise use the
+newest nondeleted comment. Chat summaries prefer the target message and
+otherwise use the newest valid assistant reply. The relay uses the existing
+unparameterized comments API with a 512 KiB response cap and a two-second
+timeout; summary failures degrade to the status/title response.
+Android formats the title as `status: title` or `Chat reply: title`, with
+localized built-in status labels and a custom status name when present. The
+summary is shown in the private notification body; if it is absent, the
+formatted title is used as the body.
 
 The native handler releases its state lock before the network request and
 performs the bounded preview request synchronously on the FCM service worker
@@ -117,9 +125,11 @@ Explicit relay suppression for read, archived, snoozed, muted, inaccessible or
 expired resources drops the notification. Preview timeout, offline operation,
 malformed data and transient relay/upstream errors fall back to the original
 generic text. The full notification uses `BigTextStyle` with private visibility;
-its public lock-screen version remains generic. Only short-lived
-delivery/binding/backend UUIDs, generation and expiry go to FCM. Realtime still
-updates caches without producing another Android banner.
+its public lock-screen version remains generic and never includes the comment
+summary. Only short-lived delivery/binding/backend UUIDs, generation and expiry
+go to FCM. The relay does not log comment/message bodies or notification
+summaries. Realtime still updates caches without producing another Android
+banner.
 
 A warm/cold tap uses the current login plus device capability to resolve the
 pointer at the relay. The app then reads the original Issue or Chat through the
@@ -153,8 +163,9 @@ no OEM fallback channel. FCM accepted does not mean received or displayed.
 Run mobile typecheck/lint/tests and, after prebuild,
 `:task-push:testReleaseUnitTest` for native gate/state and real loopback HTTPS
 transport tests. These exercise the production Kotlin client and the Android
-app's resolved OkHttp dependency under JVM/Robolectric, not an instrumented APK
-or a device display. Relay tests run
+app's resolved OkHttp dependency under JVM/Robolectric, including preview
+title/body fallback and generic public-version content. They do not exercise an
+instrumented APK or a device display. Relay tests run
 independently with `python -m unittest -v` in `push-relay/`. Those tests use
 controlled HTTP/WS/native/FCM substitutes, not production credentials.
 A separate approved test account, Firebase sender/client configuration and GMS

@@ -50,16 +50,20 @@ class TaskMessagingService : FirebaseMessagingService() {
     launch.action = "ai.multica.taskpush.$id"
     val pending = PendingIntent.getActivity(this, id.hashCode(), launch,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val text = decision.text ?: getString(R.string.task_push_body)
+    val content = NotificationPreview.content(
+      decision,
+      getString(R.string.task_push_title),
+      getString(R.string.task_push_body),
+    )
     val alert = NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.ic_task_push)
-      .setContentTitle(getString(R.string.task_push_title))
-      .setContentText(text)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setContentTitle(content.title)
+      .setContentText(content.body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
       .setPublicVersion(NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_task_push)
-        .setContentTitle(getString(R.string.task_push_title))
-        .setContentText(getString(R.string.task_push_body))
+        .setContentTitle(content.publicTitle)
+        .setContentText(content.publicBody)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .build())
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
