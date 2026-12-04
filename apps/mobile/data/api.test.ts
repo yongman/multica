@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "./api";
+import { EMPTY_ISSUE_FALLBACK } from "./schemas";
 
 // api.ts refuses to load without a base URL; set it before the import runs.
 vi.hoisted(() => {
@@ -9,7 +10,9 @@ vi.hoisted(() => {
 });
 
 // The real store pulls in expo-secure-store; the client only needs the slug.
-vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => null }));
+const workspace = vi.hoisted(() => ({ slug: null as string | null }));
+vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => workspace.slug }));
+afterEach(() => { workspace.slug = null; });
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   Networking: { clearCookies: (done: (cleared: boolean) => void) => done(false) },
@@ -20,16 +23,59 @@ vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 describe("mobile push response compatibility", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each([{}, { enabled: "true" }, { enabled: true, config: { backend_id: "invalid" } }])(
-    "disables registration for malformed configuration %j", async (body) => {
-      vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
-      expect(await api.getPushConfig()).toEqual({ enabled: false });
-    },
-  );
+  it("refuses navigation when the original resource cannot be parsed", async () => {
+    const fetch = vi.fn(async () => Response.json({ workspace: "../private", issue_id: "invalid" }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.recheckPushTarget({ kind: "issue", workspace_id: "source-id", workspace: "source",
+      issue_id: "issue", comment_id: null })).toBe(false);
+    expect(fetch).toHaveBeenCalledWith("https://api.example.test/api/issues/issue", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Workspace-ID": "source-id" }),
+    }));
+    expect(await api.recheckPushTarget({ kind: "chat", workspace_id: "source-id", workspace: "source",
+      chat_session_id: "chat", message_id: "message" })).toBe(false);
+    expect(fetch).toHaveBeenLastCalledWith("https://api.example.test/api/chat/sessions/chat", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Workspace-ID": "source-id" }),
+    }));
+  });
 
-  it("refuses navigation from malformed resolved targets", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: "../private", issue_id: "invalid" })));
-    expect(await api.getPushTarget("notification")).toBeNull();
+  it("requires the original resource ID and source workspace to match for both target types", async () => {
+    const issue = { kind: "issue" as const, workspace_id: "source", workspace: "source", issue_id: "issue", comment_id: null };
+    const chat = { kind: "chat" as const, workspace_id: "source", workspace: "source", chat_session_id: "chat", message_id: "message" };
+    for (const [target, body] of [[issue, { ...EMPTY_ISSUE_FALLBACK, id: "issue", workspace_id: "source" }],
+      [chat, { id: "chat", workspace_id: "source", status: "active" }]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+      expect(await api.recheckPushTarget(target)).toBe(true);
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...body, workspace_id: "other" })));
+      expect(await api.recheckPushTarget(target)).toBe(false);
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...body, id: "other" })));
+      expect(await api.recheckPushTarget(target)).toBe(false);
+    }
+  });
+
+  it.each(["issue", "chat"] as const)("rechecks a source %s while a different workspace is active", async (kind) => {
+    workspace.slug = "current";
+    const shared = { workspace_id: "source-id", workspace: "source" };
+    const target = kind === "chat"
+      ? { ...shared, kind, chat_session_id: "chat", message_id: "message" }
+      : { ...shared, kind, issue_id: "issue", comment_id: null };
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      // The original upstream gives slug precedence over ID.
+      const selected = headers["X-Workspace-Slug"] || headers["X-Workspace-ID"];
+      return selected === "source-id" ? Response.json(kind === "chat"
+        ? { id: "chat", workspace_id: "source-id", status: "active" }
+        : { ...EMPTY_ISSUE_FALLBACK, id: "issue", workspace_id: "source-id" })
+        : Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.recheckPushTarget(target)).resolves.toBe(true);
+    expect(workspace.slug).toBe("current");
+    expect(fetch.mock.calls[0][1]?.headers).not.toHaveProperty("X-Workspace-Slug");
+    for (const status of [403, 404]) {
+      fetch.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(api.recheckPushTarget(target)).rejects.toMatchObject({ status });
+      expect(workspace.slug).toBe("current");
+    }
   });
 
   it("acknowledges a loaded issue through the existing group-read endpoint", async () => {

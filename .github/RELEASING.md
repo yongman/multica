@@ -26,6 +26,21 @@ When raising the security floor, update all Go workflows and the pinned
 Go builder image in `Dockerfile` together so shipped binaries also receive
 the fixes.
 
+## Independent push relay and Android release
+
+Push-only releases use **`push-relay-vX.Y.Z`**, not `vX.Y.Z`. The isolated tag
+runs `.github/workflows/push-relay-release.yml` and the existing Android APK
+workflow without matching this runbook's general Release workflow. It does not
+publish backend/web/collab images or change GitHub Latest. Follow
+[`push-relay/RELEASING.md`](../push-relay/RELEASING.md) for required review/CI,
+the approved `push-release` environment and explicit opt-in, the public Docker
+Hub repository plus `PUSH_RELAY_DOCKERHUB_REPO`, `DOCKERHUB_USERNAME`, and
+`DOCKERHUB_TOKEN` configuration, public visibility and anonymous digest pulls,
+source/version/index digest output, matching APK configuration and relay-only
+rollout/rollback. This namespace/protected configuration must be approved and
+provisioned by maintainers before its first release; a referenced environment
+name alone is not evidence of protection.
+
 ## Emergency vulnerability-scan bypass
 
 Use the bypass only when `govulncheck` itself or its live vulnerability database

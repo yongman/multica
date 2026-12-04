@@ -110,7 +110,10 @@
   },
   "push": {
     "title": "Android 任務推送",
-    "enable": "開啟任務通知",
+    "enable": "授權並開啟通知",
+    "disable": "撤銷此安裝的授權",
+    "pat": "個人存取權杖（PAT）",
+    "relay_consent": "僅在信任下方 relay 可完整存取帳號時繼續。它會加密儲存 PAT，在 App 關閉後監聽通知。首次使用或輪換時貼上專用 PAT，隨時可在帳號設定中撤銷權杖。",
     "settings": "開啟系統通知設定",
     "unavailable": "此平台暫不支援任務推送。",
     "unconfigured": "此 APK 未設定 Firebase，可在收件匣查看任務更新。",
@@ -118,11 +121,11 @@
     "permission": "Android 通知權限尚未開啟，請在系統設定中允許通知。",
     "channel": "任務通知管道已關閉，請在系統設定中開啟。",
     "off": "此安裝尚未開啟任務推送。",
-    "server_disabled": "此伺服器未啟用 Firebase 任務推送。",
+    "server_disabled": "請向受信 relay 授權本人的 PAT 以開啟推送。",
     "mismatch": "此 APK 與伺服器的 Firebase 設定不相符。",
     "registering": "正在註冊此安裝...",
-    "chat_scope": "獨立聊天回覆不透過 Android 任務推送傳送。",
+    "chat_scope": "包含獨立聊天回覆，點擊後開啟來源工作區的聊天清單。",
     "registered": "此安裝已註冊任務推送。送達取決於 Google 服務、網路和 Android 設定。",
-    "error": "任務推送註冊失敗，請重試開啟通知。"
+    "error": "推送設定失敗，請檢查受信 relay 設定、PAT 和網路後重試。"
   }
 }

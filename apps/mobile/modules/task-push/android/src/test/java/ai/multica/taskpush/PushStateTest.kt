@@ -50,6 +50,20 @@ class PushStateTest {
     assertEquals(bound.getString("installation_id"), returned.getString("installation_id"))
   }
 
+  @Test fun explicitRevokePersistsOptOutAndRelayTombstoneAcrossTokenRefresh() {
+    val bound = PushState.binding(context, "user", "backend", "https://relay.example")
+    val data = message(bound)
+    assertTrue(PushState.accept(context, data, false))
+    PushState.disable(context)
+    PushState.rotateToken(context, "new-fcm-token")
+    val state = PushState.read(context)
+    assertFalse(state.getBoolean("enabled"))
+    assertFalse(PushState.accept(context, data, false))
+    val revoke = state.getJSONArray("revocations").getJSONObject(0)
+    assertEquals("https://relay.example", revoke.getString("api_url"))
+    assertTrue(revoke.getLong("generation") > bound.getLong("generation"))
+  }
+
   @Test fun retirementAlsoInvalidatesAnUnboundPendingTokenCallback() {
     val before = PushState.read(context).getLong("generation")
     PushState.retire(context)

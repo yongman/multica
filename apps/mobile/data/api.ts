@@ -153,7 +153,7 @@ import { buildCommentUpdateBody } from "./revision";
 import { getServerConfig, initializeServerConfig, useServerConfigStore } from "./server-config-store";
 import { joinServerPath } from "@/lib/server-url";
 import { initializeNativeSession } from "./native-session";
-import { PushConfigSchema, PushTargetSchema, type PushConfig, type PushTarget, type Registration } from "./push/schemas";
+import type { PushTarget } from "./push/schemas";
 
 export interface LoginResponse {
   token: string;
@@ -268,7 +268,7 @@ class ApiClient {
     };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     const slug = getCurrentSlug();
-    if (slug && !headers["X-Workspace-Slug"]) headers["X-Workspace-Slug"] = slug;
+    if (slug && !headers["X-Workspace-Slug"] && !headers["X-Workspace-ID"]) headers["X-Workspace-Slug"] = slug;
 
     // Hermes lacks AbortSignal.any/timeout. Forward caller cancellation and
     // keep the controller until the body finishes, including multipart writes.
@@ -371,20 +371,22 @@ class ApiClient {
   }
 
   // --- Auth ---
-  async getPushConfig(): Promise<PushConfig> {
-    return this.fetchValidated("/api/mobile-push/config", PushConfigSchema, { enabled: false });
-  }
-
-  async registerPush(input: Registration): Promise<void> {
-    await this.fetch<void>("/api/mobile-push/registration", { method: "PUT", body: JSON.stringify(input) });
+  async recheckPushTarget(target: PushTarget): Promise<boolean> {
+    const headers = { "X-Workspace-ID": target.workspace_id };
+    if (target.kind === "issue") {
+      const issue = await this.fetchValidatedWith<Issue | null>(
+        `/api/issues/${target.issue_id}`, IssueSchema.nullable(), null, { method: "GET", headers },
+      );
+      return issue?.id === target.issue_id && issue.workspace_id === target.workspace_id;
+    }
+    const session = await this.fetchValidatedWith<ChatSession | null>(
+      `/api/chat/sessions/${target.chat_session_id}`, ChatSessionSchema.nullable(), null, { method: "GET", headers },
+    );
+    return session?.id === target.chat_session_id && session.workspace_id === target.workspace_id;
   }
 
   async markIssueInboxRead(id: string): Promise<void> {
     await this.fetch<void>(`/api/inbox/issues/${id}/read`, { method: "POST" });
-  }
-
-  async getPushTarget(id: string): Promise<PushTarget | null> {
-    return this.fetchValidated(`/api/mobile-push/deliveries/${id}`, PushTargetSchema.nullable(), null);
   }
 
   async sendCode(email: string): Promise<void> {

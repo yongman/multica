@@ -27,12 +27,14 @@ export const RevocationsSchema = z.array(RegistrationSchema.pick({
   installation_id: true, secret: true, generation: true,
 }).extend({ api_url: z.url(), revocation_ticket: z.string().max(128) }));
 
-export const PushTargetSchema = z.object({
+const workspaceTarget = {
   workspace_id: z.uuid(),
-  workspace: z.string().min(1),
-  issue_id: z.uuid(),
-  comment_id: z.uuid().nullable(),
-});
+  workspace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/),
+};
+export const PushTargetSchema = z.discriminatedUnion("kind", [
+  z.object({ ...workspaceTarget, kind: z.literal("issue"), issue_id: z.uuid(), comment_id: z.uuid().nullable() }),
+  z.object({ ...workspaceTarget, kind: z.literal("chat"), chat_session_id: z.uuid(), message_id: z.uuid() }),
+]);
 export type PushTarget = z.infer<typeof PushTargetSchema>;
 
 export const TapSchema = z.object({

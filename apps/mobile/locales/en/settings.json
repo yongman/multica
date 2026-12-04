@@ -110,7 +110,10 @@
   },
   "push": {
     "title": "Android task push",
-    "enable": "Enable task notifications",
+    "enable": "Authorize and enable notifications",
+    "disable": "Revoke this installation",
+    "pat": "Personal access token (PAT)",
+    "relay_consent": "Only continue if you trust the relay below with full account access. It stores your PAT encrypted to watch notifications while the app is closed. Paste a dedicated PAT on first use or to rotate it; revoke it in account settings at any time.",
     "settings": "Open notification settings",
     "unavailable": "Task push is unavailable on this platform.",
     "unconfigured": "This APK has no Firebase configuration. Task updates remain available in the inbox.",
@@ -118,11 +121,11 @@
     "permission": "Android notifications are blocked. Allow notifications in system settings.",
     "channel": "The task notification channel is blocked. Enable it in system settings.",
     "off": "Task push is off on this installation.",
-    "server_disabled": "This server has not enabled Firebase task push.",
+    "server_disabled": "Authorize your personal PAT with the trusted relay to enable push.",
     "mismatch": "This APK and server use different Firebase configurations.",
     "registering": "Registering this installation...",
-    "chat_scope": "Standalone chat replies are not sent through Android task push.",
+    "chat_scope": "Includes standalone chat replies. Tapping opens the source workspace’s chat list.",
     "registered": "This installation is registered for task push. Delivery depends on Google services, network and Android settings.",
-    "error": "Task push registration failed. Try enabling notifications again."
+    "error": "Push setup failed. Check the trusted relay configuration, PAT and connection, then try again."
   }
 }

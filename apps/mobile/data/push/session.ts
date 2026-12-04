@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError } from "@/data/api";
-import { getServerConfig } from "@/data/server-config-store";
+import { pushRelay, pushRelayUrl } from "./relay-client";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { taskPush } from "./native";
 import { RegistrationSchema, RevocationsSchema, validTap, type Registration } from "./schemas";
@@ -33,20 +33,14 @@ export async function flushPushRevocations(): Promise<void> {
   if (!taskPush) return;
   const pending = RevocationsSchema.parse(JSON.parse(taskPush.revocations()));
   for (const item of pending) {
-    // These requests intentionally have no account token or current-server
-    // headers. Each saved capability is sent only to its original API.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    // Native transport applies the same APK origin policy without an account token,
+    // including after the user has switched accounts/backends or signed out.
     try {
       const { api_url, ...body } = item;
-      const response = await fetch(`${api_url}/api/mobile-push/revoke`, {
-        method: "POST", credentials: "omit", signal: controller.signal,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      });
+      const code = await pushRelay.revokePush(api_url, body);
       // A newer binding supersedes an older revoke, hence 409 is settled.
-      if (response.ok || response.status === 409) taskPush.ackRevoke(api_url, item.generation);
+      if ((code >= 200 && code < 300) || code === 409) taskPush.ackRevoke(api_url, item.generation);
     } catch { /* Persisted native tombstones retry on resume/reconnect. */ }
-    finally { clearTimeout(timer); }
   }
 }
 
@@ -67,23 +61,23 @@ async function reconcile(userID: string): Promise<void> {
   if (!native.enabled) { forgetRegistration(); status("off"); return; }
   try {
     status("registering");
-    const server = await api.getPushConfig();
+    const server = await pushRelay.getPushConfig();
     if (!current()) return;
-    if (!server.enabled || !server.config || !server.revocation_ticket) {
+    if (!server.enabled || !server.config || server.revocation_ticket === undefined) {
       taskPush.retire(); forgetRegistration(); status("server_disabled"); return;
     }
     if (server.config.project_id !== native.project_id || server.config.package_name !== native.package_name) {
       taskPush.retire(); forgetRegistration(); status("mismatch"); return;
     }
     const input = RegistrationSchema.parse(JSON.parse(await taskPush.prepare(
-      userID, server.config.backend_id, getServerConfig().apiUrl, server.revocation_ticket,
+      userID, server.config.backend_id, pushRelayUrl(), server.revocation_ticket,
     )));
     if (!current()) return;
     // Save before awaiting registration so a warm tap can be checked. Native
     // already rejects every earlier binding and generation.
     registration = input;
     registrationEpoch = at;
-    await api.registerPush(input);
+    await pushRelay.registerPush(input);
     if (!current()) return;
     status("registered");
   } catch {
@@ -105,7 +99,7 @@ export async function synchronizePush(userID: string): Promise<void> {
 }
 
 export async function resolvePushTap(): Promise<{
-  target: NonNullable<Awaited<ReturnType<typeof api.getPushTarget>>>;
+  target: NonNullable<Awaited<ReturnType<typeof pushRelay.getPushTarget>>>;
   deliveryID: string;
 } | null> {
   if (!taskPush || !registration || resolvingTap || sessionEpochChanged(registrationEpoch)) return null;
@@ -124,13 +118,14 @@ export async function resolvePushTap(): Promise<{
   const current = () => !sessionEpochChanged(at) && sameBinding(registration, binding) &&
     pendingTap === pending && taskPush?.peekTap() === raw && !!validTap(raw, binding);
   try {
-    const target = await api.getPushTarget(tap.delivery_id);
+    const target = await pushRelay.getPushTarget(tap.delivery_id, binding);
+    const accessible = target && await api.recheckPushTarget(target);
     if (!current()) {
       taskPush.ackTap(raw);
       if (pendingTap === pending) pendingTap = null;
       return null;
     }
-    if (!target) { acknowledgePushTap(tap.delivery_id); return null; }
+    if (!target || !accessible) { acknowledgePushTap(tap.delivery_id); return null; }
     return { target, deliveryID: tap.delivery_id };
   } catch (error) {
     // Network failures, timeouts, throttling and server errors retry on the next

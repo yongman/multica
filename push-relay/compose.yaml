@@ -1,0 +1,22 @@
+# Operator-run example for a public Docker Hub image only. Pin a reviewed release digest, not a moving tag.
+# Put a TLS/rate-limiting proxy in front of this loopback-only port.
+services:
+  relay:
+    image: ${RELAY_IMAGE:?set the approved docker.io/namespace/repository@sha256:digest}
+    restart: unless-stopped
+    env_file: ${RELAY_ENV_FILE:-.env}
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/fcm.json
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - state:/state
+      - ${FCM_CREDENTIALS_FILE:?mount an approved test credential file}:/run/secrets/fcm.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  state:

@@ -22,13 +22,19 @@ export function TaskPushBridge() {
       const opened = await resolvePushTap();
       if (!opened || disposed || sessionEpochChanged(at)) return;
       const { target, deliveryID } = opened;
-      router.push({
-        pathname: "/[workspace]/issue/[id]",
-        params: {
-          workspace: target.workspace, id: target.issue_id,
-          highlight: target.comment_id ?? undefined, h: deliveryID,
-        },
-      });
+      if (target.kind === "chat") {
+        // Chat selection is owned by its workspace-mounted screen. Enter the
+        // source workspace's list rather than restoring another workspace's pointer.
+        router.push({ pathname: "/[workspace]/chat-sessions", params: { workspace: target.workspace } });
+      } else {
+        router.push({
+          pathname: "/[workspace]/issue/[id]",
+          params: {
+            workspace: target.workspace, id: target.issue_id,
+            highlight: target.comment_id ?? undefined, h: deliveryID,
+          },
+        });
+      }
       acknowledgePushTap(deliveryID);
     };
     let refreshing = false;

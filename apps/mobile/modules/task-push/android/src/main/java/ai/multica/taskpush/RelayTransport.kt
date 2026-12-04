@@ -1,0 +1,109 @@
+package ai.multica.taskpush
+
+import android.content.Context
+import android.content.pm.PackageManager
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+
+/** A dedicated, cookie-free transport scoped to immutable APK metadata. */
+internal class RelayTransport(
+  private val config: Config,
+  builder: OkHttpClient.Builder = OkHttpClient.Builder()
+) {
+  internal data class Config(val relay: String, val upstream: String) {
+    companion object {
+      const val RELAY_KEY = "ai.multica.taskpush.RELAY_ORIGIN"
+      const val UPSTREAM_KEY = "ai.multica.taskpush.UPSTREAM_ORIGIN"
+
+      fun fromContext(context: Context): Config {
+        val info = context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+        return Config(info.metaData?.getString(RELAY_KEY) ?: "", info.metaData?.getString(UPSTREAM_KEY) ?: "")
+      }
+    }
+  }
+
+  internal data class Reply(val status: Int, val body: String)
+  private val client = builder
+    .followRedirects(false).followSslRedirects(false)
+    .retryOnConnectionFailure(false)
+    .cookieJar(CookieJar.NO_COOKIES)
+    .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+    .cache(null)
+    .callTimeout(15, TimeUnit.SECONDS)
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
+    .build()
+
+  private fun origin(raw: String): HttpUrl {
+    val url = requireNotNull(raw.toHttpUrlOrNull())
+    require(url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+      url.encodedPath == "/" && url.query == null && url.fragment == null)
+    require(raw == url.toString() || raw + "/" == url.toString())
+    return url
+  }
+
+  fun request(raw: String, success: (Reply) -> Unit, failure: () -> Unit) {
+    require(raw.toByteArray(Charsets.UTF_8).size <= 32 * 1024)
+    val input = JSONObject(raw)
+    val relay = origin(config.relay)
+    val upstream = origin(config.upstream)
+    require(origin(input.getString("origin")) == relay)
+    val path = input.getString("path")
+    val methods = mapOf("/v1/authorize" to "POST", "/v1/config" to "GET",
+      "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST")
+    val method = requireNotNull(methods[path])
+    require(input.getString("method") == method)
+    val anonymous = path == "/v1/revoke"
+    val token = input.opt("token")
+    if (anonymous) {
+      require(token == null || token == JSONObject.NULL)
+    } else {
+      require(origin(input.getString("upstream")) == upstream)
+      require(token is String && token.isNotBlank() && token.length <= 8192 &&
+        token.all { it.code in 33..126 })
+    }
+    val body = input.opt("body")
+    require(if (method == "GET") body == null || body == JSONObject.NULL
+      else body is String && body.toByteArray(Charsets.UTF_8).size <= 16 * 1024)
+    val request = Request.Builder()
+      .url(relay.newBuilder().encodedPath(path).build())
+      .header("Content-Type", "application/json")
+      .header("Cache-Control", "no-store")
+      .apply { if (!anonymous) header("Authorization", "Bearer $token") }
+      .method(method, if (body is String) body.toRequestBody("application/json".toMediaType()) else null)
+      .build()
+    client.newCall(request).enqueue(object : Callback {
+      override fun onFailure(call: Call, e: IOException) { failure() }
+      override fun onResponse(call: Call, response: Response) {
+        val reply = try {
+          response.use {
+            val output = java.io.ByteArrayOutputStream()
+            response.body?.byteStream()?.use { stream ->
+              val buffer = ByteArray(4096)
+              while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                require(output.size() + count <= 64 * 1024)
+                output.write(buffer, 0, count)
+              }
+            }
+            Reply(response.code, output.toString("UTF-8"))
+          }
+        } catch (_: Exception) { failure(); return }
+        success(reply)
+      }
+    })
+  }
+}

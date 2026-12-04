@@ -103,6 +103,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     plugins: [
       "./plugins/with-android-release",
+      ["./plugins/with-push-relay", {
+        relay: process.env.EXPO_PUBLIC_PUSH_RELAY_URL ?? "",
+        upstream: process.env.EXPO_PUBLIC_PUSH_UPSTREAM_URL ?? "",
+      }],
       "expo-router",
       "expo-image",
       "expo-localization",

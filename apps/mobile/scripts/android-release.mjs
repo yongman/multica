@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pushReleaseConfig, verifyPushManifest } from "./push-release-config.mjs";
 
 const mobileRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.chdir(mobileRoot);
@@ -54,6 +55,11 @@ const apiUrl = endpoint("EXPO_PUBLIC_API_URL");
 const webUrl = endpoint("EXPO_PUBLIC_WEB_URL", true);
 process.env.EXPO_PUBLIC_API_URL = apiUrl;
 if (webUrl) process.env.EXPO_PUBLIC_WEB_URL = webUrl;
+const pushConfig = pushReleaseConfig(process.env);
+if (pushConfig.pushRelayUrl) {
+  process.env.EXPO_PUBLIC_PUSH_RELAY_URL = pushConfig.pushRelayUrl;
+  process.env.EXPO_PUBLIC_PUSH_UPSTREAM_URL = pushConfig.pushUpstreamUrl;
+}
 const keystore = resolve(required("MULTICA_ANDROID_KEYSTORE"));
 const passwordFile = resolve(required("MULTICA_ANDROID_STORE_PASSWORD_FILE"));
 const keyPasswordFile = resolve(process.env.MULTICA_ANDROID_KEY_PASSWORD_FILE ?? passwordFile);
@@ -77,6 +83,19 @@ run("pnpm", ["exec", "expo", "prebuild", "-p", "android", "--no-install"]);
 const config = JSON.parse(run("pnpm", ["exec", "expo", "config", "--type", "public", "--json"], true));
 const outputDir = join(mobileRoot, "dist", "android", env);
 mkdirSync(outputDir, { recursive: true });
+const releaseRecord = {
+  sourceCommit: run("git", ["rev-parse", "HEAD"], true),
+  sourceDirty: run("git", ["status", "--porcelain", "--untracked-files=normal"], true) !== "",
+  applicationId: config.android.package, version: config.version, versionCode: config.android.versionCode,
+  appEnv: env, apiUrl, webUrl, ...pushConfig,
+  abis: architectures.split(","), cleartextAllowed: process.env.EXPO_ANDROID_ALLOW_CLEARTEXT === "1",
+  firebaseConfigured: Boolean(config.android.googleServicesFile),
+  firebaseProjectId: config.android.googleServicesFile
+    ? JSON.parse(readFileSync(config.android.googleServicesFile, "utf8")).project_info.project_id : null,
+};
+const assetsDir = join(mobileRoot, "android/app/src/main/assets");
+mkdirSync(assetsDir, { recursive: true });
+writeFileSync(join(assetsDir, "multica-release.json"), `${JSON.stringify(releaseRecord)}\n`);
 run("./android/gradlew", [
   "-p", "android", ":app:assembleRelease", "--no-daemon", "--console=plain",
   `--max-workers=${process.env.MULTICA_ANDROID_BUILD_WORKERS ?? "4"}`,
@@ -106,21 +125,15 @@ if (!entries.split("\n").includes("assets/index.android.bundle")) {
 }
 const badging = run(tool("aapt"), ["dump", "badging", apk], true);
 if (/application-debuggable/.test(badging)) throw new Error("Release APK is debuggable");
+if (pushConfig.pushRelayUrl) {
+  verifyPushManifest(run(tool("aapt"), ["dump", "xmltree", apk, "AndroidManifest.xml"], true), pushConfig);
+}
 const sha256 = createHash("sha256").update(readFileSync(apk)).digest("hex");
 const metadata = {
-  applicationId: config.android.package,
-  version: config.version,
-  versionCode: config.android.versionCode,
+  ...releaseRecord,
   minSdk: badging.match(/sdkVersion:'(\d+)'/)?.[1],
   targetSdk: badging.match(/targetSdkVersion:'(\d+)'/)?.[1],
   abis: [...badging.matchAll(/native-code:(.*)/g)].flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((a) => a[1])),
-  sourceCommit: run("git", ["rev-parse", "HEAD"], true),
-  sourceDirty: run("git", ["status", "--porcelain", "--untracked-files=normal"], true) !== "",
-  appEnv: env,
-  apiUrl,
-  webUrl,
-  cleartextAllowed: process.env.EXPO_ANDROID_ALLOW_CLEARTEXT === "1",
-  firebaseConfigured: Boolean(config.android.googleServicesFile),
   sha256,
   certificateSha256: signature.match(/certificate SHA-256 digest: ([a-fA-F0-9]+)/)?.[1],
   embeddedBundle: true,

@@ -6,7 +6,8 @@
  * Group labels describe the same server-side semantics as web; divergent
  * labels would violate behavioral parity (apps/mobile/CLAUDE.md).
  */
-import { ActivityIndicator, PermissionsAndroid, Platform, ScrollView, View } from "react-native";
+import { useState } from "react";
+import { ActivityIndicator, Alert, PermissionsAndroid, Platform, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
@@ -23,7 +24,9 @@ import { useUpdateNotificationPreferences } from "@/data/mutations/notification-
 import { useT } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { taskPush } from "@/data/push/native";
-import { synchronizePush, usePushStatus } from "@/data/push/session";
+import { clearPushSession, flushPushRevocations, synchronizePush, usePushStatus } from "@/data/push/session";
+import { pushRelay, trustedRelayUrl } from "@/data/push/relay-client";
+import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/data/auth-store";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 
@@ -83,6 +86,25 @@ export default function NotificationsSettingsScreen() {
   const mutation = useUpdateNotificationPreferences();
   const pushStatus = usePushStatus((s) => s.status);
   const userID = useAuthStore((s) => s.user?.id);
+  const [credential, setCredential] = useState("");
+  const [authorizing, setAuthorizing] = useState(false);
+  let relayLabel = "";
+  try { relayLabel = trustedRelayUrl(); } catch { /* Unconfigured builds cannot grant credentials. */ }
+
+  const authorizePush = async () => {
+    const at = currentSessionEpoch();
+    setAuthorizing(true);
+    try {
+      await flushPushRevocations();
+      if (sessionEpochChanged(at)) return;
+      if (credential) await pushRelay.authorize(credential);
+      if (sessionEpochChanged(at)) return;
+      setCredential("");
+      await enablePush();
+    } catch {
+      if (!sessionEpochChanged(at)) Alert.alert(t("push.title"), t("push.error"));
+    } finally { setAuthorizing(false); }
+  };
 
   const enablePush = async () => {
     if (!taskPush || !userID) return;
@@ -136,8 +158,22 @@ export default function NotificationsSettingsScreen() {
         <Section title={t("push.title")}>
           <View className="px-4 py-3 gap-3">
             <Text className="text-sm text-muted-foreground">{t(`push.${pushStatus}`)}</Text>
-            <Button onPress={() => { void enablePush(); }} disabled={pushStatus === "registering"}>
+            <Text className="text-sm text-muted-foreground">{t("push.relay_consent")}</Text>
+            {relayLabel ? <Text selectable className="text-xs text-muted-foreground">{relayLabel}</Text> : null}
+            <Input
+              value={credential} onChangeText={setCredential} secureTextEntry editable={!authorizing && !!relayLabel}
+              autoCapitalize="none" autoCorrect={false} placeholder={t("push.pat")}
+              accessibilityLabel={t("push.pat")}
+            />
+            <Button onPress={() => { void authorizePush(); }} disabled={!relayLabel || authorizing || pushStatus === "registering"}>
               <Text>{t("push.enable")}</Text>
+            </Button>
+            <Button variant="outline" disabled={authorizing} onPress={() => {
+              taskPush?.disable(); clearPushSession(); setCredential("");
+              void flushPushRevocations();
+              if (userID) void synchronizePush(userID);
+            }}>
+              <Text>{t("push.disable")}</Text>
             </Button>
             <Button variant="outline" onPress={() => taskPush?.openSettings()}>
               <Text>{t("push.settings")}</Text>

@@ -22,7 +22,7 @@
     "ios:device:prod:release": "dotenv -e .env.production.local -e .env.production -- cross-env APP_ENV=production ./scripts/ios-run.sh --device --configuration Release",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run && bash scripts/ios-run.test.sh && node --test scripts/android-release.test.mjs"
+    "test": "vitest run && bash scripts/ios-run.test.sh && node --test scripts/android-release.test.mjs scripts/android-artifact.integration.test.mjs"
   },
   "dependencies": {
     "@expo/dom-webview": "~57.0.1",
