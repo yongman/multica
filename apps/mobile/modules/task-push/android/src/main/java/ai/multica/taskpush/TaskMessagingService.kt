@@ -25,14 +25,13 @@ class TaskMessagingService : FirebaseMessagingService() {
       if (!allowed(this)) null else PushState.previewRequest(this, message.data)
     } ?: return
     try {
-      relayTransport.request(request,
-        { reply -> finishNotification(message.data, NotificationPreview.decide(
-          reply.status, reply.body, ::statusLabel,
-          { status, title -> getString(R.string.task_push_issue_format, status, title) },
-          { title -> getString(R.string.task_push_chat_format, title) },
-          getString(R.string.task_push_chat_fallback),
-        )) },
-        { finishNotification(message.data, PreviewDecision()) })
+      val reply = relayTransport.requestBlocking(request)
+      finishNotification(message.data, NotificationPreview.decide(
+        reply.status, reply.body, ::statusLabel,
+        { status, title -> getString(R.string.task_push_issue_format, status, title) },
+        { title -> getString(R.string.task_push_chat_format, title) },
+        getString(R.string.task_push_chat_fallback),
+      ))
     } catch (_: Exception) {
       finishNotification(message.data, PreviewDecision())
     }

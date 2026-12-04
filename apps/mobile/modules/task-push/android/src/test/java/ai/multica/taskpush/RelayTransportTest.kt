@@ -88,6 +88,18 @@ class RelayTransportTest {
     assertEquals(0, destination.requestCount)
   }
 
+  @Test fun blockingPreviewDoesNotReturnBeforeTheResponseIsRead() {
+    source.enqueue(MockResponse().setResponseCode(200).setBody("""{"suppressed":true}""")
+      .setBodyDelay(150, TimeUnit.MILLISECONDS))
+    val started = System.nanoTime()
+    val reply = transport.requestBlocking(input("/v1/preview").toString())
+    val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+    assertEquals(200, reply.status)
+    assertEquals("""{"suppressed":true}""", reply.body)
+    assertTrue("blocking preview returned too early: ${elapsed}ms", elapsed >= 100)
+    assertNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+  }
+
   @Test fun nativeHttpsOriginPolicyAppliesToEveryRouteAndRedirectStatus() {
     for (code in listOf(301, 302, 303, 307, 308)) {
       for (path in routes.keys) {

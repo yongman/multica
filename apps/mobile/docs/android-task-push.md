@@ -108,8 +108,11 @@ Android formats them as `status: title` and `Chat reply: title`, with localized
 built-in status labels and a custom status name when present.
 
 The native handler releases its state lock before the network request and
-reacquires it before committing the delivery. A concurrent logout, revoke,
-backend switch or token rotation therefore prevents the alert from being shown.
+performs the bounded preview request synchronously on the FCM service worker
+thread. It reacquires the lock before committing the delivery and returns from
+`onMessageReceived` only after preview, fallback selection, and notification
+dispatch finish. A concurrent logout, revoke, backend switch or token rotation
+therefore prevents the alert from being shown.
 Explicit relay suppression for read, archived, snoozed, muted, inaccessible or
 expired resources drops the notification. Preview timeout, offline operation,
 malformed data and transient relay/upstream errors fall back to the original
