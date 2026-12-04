@@ -677,6 +677,66 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         response = await self.preview(issue_delivery)
         self.assertEqual(response.status, 404)
 
+    async def test_preview_fetches_independent_upstream_reads_concurrently(self):
+        self.comments.append(self.comment(content="Concurrent comment summary"))
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message(content="Concurrent chat summary"))
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        deliveries = {}
+        for _, payload in self.sent:
+            raw_target = self.store.db.execute(
+                "SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)
+            ).fetchone()[0]
+            deliveries[self.store.open(raw_target, payload["delivery_id"])["kind"]] = payload["delivery_id"]
+
+        original_get = self.upstream.get
+        for kind, expected_paths in (
+            (
+                "issue",
+                {
+                    "/api/notification-preferences",
+                    "/api/issues/" + self.issue,
+                    "/api/inbox/",
+                    "/api/issues/" + self.issue + "/comments",
+                },
+            ),
+            (
+                "chat",
+                {
+                    "/api/notification-preferences",
+                    "/api/chat/sessions/" + self.chat,
+                    "/api/chat/sessions",
+                    f"/api/chat/sessions/{self.chat}/messages/page",
+                },
+            ),
+        ):
+            in_flight = set()
+            all_arrived = asyncio.Event()
+
+            async def synchronized_get(token, path, workspace=None, max_bytes=8 * 1024 * 1024):
+                base_path = path.split("?", 1)[0]
+                if base_path in expected_paths:
+                    in_flight.add(base_path)
+                    if in_flight == expected_paths:
+                        all_arrived.set()
+                    await asyncio.wait_for(all_arrived.wait(), 2)
+                return await original_get(token, path, workspace, max_bytes=max_bytes)
+
+            self.upstream.get = synchronized_get
+            try:
+                response = await self.preview(deliveries[kind])
+                self.assertEqual(response.status, 200)
+                body = await response.json()
+                self.assertEqual(in_flight, expected_paths)
+                if kind == "issue":
+                    self.assertEqual(body["comment_summary"], "Concurrent comment summary")
+                else:
+                    self.assertEqual(body["comment_summary"], "Concurrent chat summary")
+            finally:
+                self.upstream.get = original_get
+
     async def test_ws_auth_ack_both_events_and_reconnect_backfill(self):
         await self.baseline()
         task = asyncio.create_task(self.relay.socket(self.user, self.pat, self.ws))

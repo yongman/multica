@@ -6,13 +6,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 
 class TaskMessagingService : FirebaseMessagingService() {
-  private val relayTransport by lazy { RelayTransport(RelayTransport.Config.fromContext(this)) }
+  @VisibleForTesting
+  internal var relayTransportFactory: (Context) -> RelayTransport = {
+    RelayTransport(RelayTransport.Config.fromContext(it))
+  }
+  private val relayTransport by lazy { relayTransportFactory(this) }
 
   override fun onNewToken(token: String) {
     PushState.rotateToken(this, token)
@@ -24,17 +30,32 @@ class TaskMessagingService : FirebaseMessagingService() {
     val request = synchronized(PushState) {
       if (!allowed(this)) null else PushState.previewRequest(this, message.data)
     } ?: return
-    try {
-      val reply = relayTransport.requestBlocking(request)
-      finishNotification(message.data, NotificationPreview.decide(
+    val decision = try {
+      val reply = relayTransport.previewBlocking(request)
+      if (reply.status !in 200..299 && reply.status != 403 && reply.status != 404) {
+        logPreviewFallback("http_${reply.status}")
+      }
+      NotificationPreview.decide(
         reply.status, reply.body, ::statusLabel,
         { status, title -> getString(R.string.task_push_issue_format, status, title) },
         { title -> getString(R.string.task_push_chat_format, title) },
         getString(R.string.task_push_chat_fallback),
-      ))
-    } catch (_: Exception) {
-      finishNotification(message.data, PreviewDecision())
+      ).also { decided ->
+        if (reply.status in 200..299 && !decided.suppressed && decided.title == null) {
+          logPreviewFallback("invalid_payload")
+        }
+      }
+    } catch (e: Exception) {
+      // Log only a redacted failure category; never log capability secrets,
+      // delivery IDs, tokens, task titles, or comment content.
+      logPreviewFallback(e.javaClass.simpleName.ifEmpty { "Exception" })
+      PreviewDecision()
     }
+    finishNotification(message.data, decision)
+  }
+
+  private fun logPreviewFallback(reason: String) {
+    Log.w(TAG, "Preview fallback: $reason")
   }
 
   private fun finishNotification(data: Map<String, String>, decision: PreviewDecision) {
@@ -86,6 +107,7 @@ class TaskMessagingService : FirebaseMessagingService() {
   }
 
   companion object {
+    internal const val TAG = "TaskMessagingService"
     const val CHANNEL = "multica_tasks_v1"
     const val TAP = "multica_task_push"
     fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)

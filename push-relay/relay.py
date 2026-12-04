@@ -546,50 +546,85 @@ class Relay:
     async def preview(self, token, user, target):
         """Return display-only data after checking the current upstream state."""
         ws = uid(target["workspace_id"])
-        prefs = (await self.upstream.get(token, "/api/notification-preferences", ws))["preferences"]
-        if prefs.get("system_notifications") == "muted":
-            return {"suppressed": True}
-
-        if target["kind"] == "issue":
-            issue = await self.upstream.get(token, "/api/issues/" + uid(target["issue_id"]), ws)
-            if uid(issue["workspace_id"]) != ws:
+        kind = target.get("kind")
+        if kind == "issue":
+            issue_id = uid(target["issue_id"])
+            prefs_res, issue_res, rows_res, comment_res = await asyncio.gather(
+                self.upstream.get(token, "/api/notification-preferences", ws),
+                self.upstream.get(token, "/api/issues/" + issue_id, ws),
+                self.upstream.get(token, "/api/inbox/", ws),
+                self._issue_comment_summary(token, target),
+                return_exceptions=True,
+            )
+            for res in (prefs_res, issue_res, rows_res, comment_res):
+                if isinstance(res, asyncio.CancelledError):
+                    raise res
+            if isinstance(prefs_res, BaseException):
+                raise prefs_res
+            prefs = prefs_res["preferences"]
+            if prefs.get("system_notifications") == "muted":
                 return {"suppressed": True}
-            rows = await self.upstream.get(token, "/api/inbox/", ws)
-            row = next((r for r in rows if r["id"] == target["inbox_id"]), None)
+            if isinstance(issue_res, BaseException):
+                raise issue_res
+            if uid(issue_res["workspace_id"]) != ws:
+                return {"suppressed": True}
+            if isinstance(rows_res, BaseException):
+                raise rows_res
+            row = next((r for r in rows_res if r["id"] == target["inbox_id"]), None)
             if not row or row["recipient_type"] != "member" or row["recipient_id"] != user:
                 return {"suppressed": True}
-            if row["issue_id"] != target["issue_id"] or row["read"] or row["archived"]:
+            if row["issue_id"] != issue_id or row["read"] or row["archived"]:
                 return {"suppressed": True}
             if row.get("snoozed_until") and timestamp(row["snoozed_until"]) > time.time():
                 return {"suppressed": True}
-            status = clean_preview_text(issue.get("status"), 64) or "unknown"
-            status_name = clean_preview_text(issue.get("status_name"), 100)
-            title = clean_preview_text(issue.get("title"), 240) or "Task update"
+            if isinstance(comment_res, BaseException):
+                raise comment_res
+            status = clean_preview_text(issue_res.get("status"), 64) or "unknown"
+            status_name = clean_preview_text(issue_res.get("status_name"), 100)
+            title = clean_preview_text(issue_res.get("title"), 240) or "Task update"
             result = {"kind": "issue", "status": status, "title": title}
             if status_name:
                 result["status_name"] = status_name
-            comment_summary = await self._issue_comment_summary(token, target)
-            if comment_summary:
-                result["comment_summary"] = comment_summary
+            if comment_res:
+                result["comment_summary"] = comment_res
             return result
 
-        if target["kind"] != "chat":
+        if kind != "chat":
             return {"suppressed": True}
 
-        session = await self.upstream.get(token, "/api/chat/sessions/" + uid(target["chat_session_id"]), ws)
-        if session["creator_id"] != user or session["workspace_id"] != ws:
+        chat_id = uid(target["chat_session_id"])
+        prefs_res, session_res, sessions_res, message_res = await asyncio.gather(
+            self.upstream.get(token, "/api/notification-preferences", ws),
+            self.upstream.get(token, "/api/chat/sessions/" + chat_id, ws),
+            self.upstream.get(token, "/api/chat/sessions", ws),
+            self._chat_message_summary(token, target),
+            return_exceptions=True,
+        )
+        for res in (prefs_res, session_res, sessions_res, message_res):
+            if isinstance(res, asyncio.CancelledError):
+                raise res
+        if isinstance(prefs_res, BaseException):
+            raise prefs_res
+        prefs = prefs_res["preferences"]
+        if prefs.get("system_notifications") == "muted":
             return {"suppressed": True}
-        if prefs.get("chat_replies") == "muted" or session["status"] != "active" or session.get("channel_source"):
+        if isinstance(session_res, BaseException):
+            raise session_res
+        if session_res["creator_id"] != user or session_res["workspace_id"] != ws:
             return {"suppressed": True}
-        sessions = await self.upstream.get(token, "/api/chat/sessions", ws)
-        current = next((s for s in sessions if s["id"] == target["chat_session_id"]), None)
+        if prefs.get("chat_replies") == "muted" or session_res["status"] != "active" or session_res.get("channel_source"):
+            return {"suppressed": True}
+        if isinstance(sessions_res, BaseException):
+            raise sessions_res
+        current = next((s for s in sessions_res if s["id"] == chat_id), None)
         if not current or current["creator_id"] != user or current["workspace_id"] != ws or \
                 current["status"] != "active" or not current["has_unread"] or current.get("channel_source"):
             return {"suppressed": True}
-        result = {"kind": "chat", "title": clean_preview_text(session.get("title"), 240)}
-        message_summary = await self._chat_message_summary(token, target)
-        if message_summary:
-            result["comment_summary"] = message_summary
+        if isinstance(message_res, BaseException):
+            raise message_res
+        result = {"kind": "chat", "title": clean_preview_text(session_res.get("title"), 240)}
+        if message_res:
+            result["comment_summary"] = message_res
         return result
 
     async def scan(self, user, token):

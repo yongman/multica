@@ -20,8 +20,16 @@ import org.json.JSONObject
 /** A dedicated, cookie-free transport scoped to immutable APK metadata. */
 internal class RelayTransport(
   private val config: Config,
-  builder: OkHttpClient.Builder = OkHttpClient.Builder()
+  builder: OkHttpClient.Builder = OkHttpClient.Builder(),
+  previewConnectTimeoutMs: Long = PREVIEW_CONNECT_TIMEOUT_MS,
+  previewReadTimeoutMs: Long = PREVIEW_READ_TIMEOUT_MS,
+  previewCallTimeoutMs: Long = PREVIEW_CALL_TIMEOUT_MS,
 ) {
+  companion object {
+    internal const val PREVIEW_CONNECT_TIMEOUT_MS = 4_000L
+    internal const val PREVIEW_READ_TIMEOUT_MS = 6_000L
+    internal const val PREVIEW_CALL_TIMEOUT_MS = 8_000L
+  }
   internal data class Config(val relay: String, val upstream: String) {
     companion object {
       const val RELAY_KEY = "ai.multica.taskpush.RELAY_ORIGIN"
@@ -45,10 +53,10 @@ internal class RelayTransport(
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .build()
-  private val previewClient = client.newBuilder()
-    .callTimeout(4, TimeUnit.SECONDS)
-    .connectTimeout(3, TimeUnit.SECONDS)
-    .readTimeout(4, TimeUnit.SECONDS)
+  internal val previewClient = client.newBuilder()
+    .callTimeout(previewCallTimeoutMs, TimeUnit.MILLISECONDS)
+    .connectTimeout(previewConnectTimeoutMs, TimeUnit.MILLISECONDS)
+    .readTimeout(previewReadTimeoutMs, TimeUnit.MILLISECONDS)
     .build()
 
   private fun origin(raw: String): HttpUrl {
@@ -116,7 +124,17 @@ internal class RelayTransport(
    * preview and notification dispatch inside onMessageReceived prevents the
    * service lifecycle from ending before the callback can post the alert.
    */
-  fun requestBlocking(raw: String): Reply {
+  fun previewBlocking(body: String): Reply {
+    val envelope = JSONObject()
+      .put("origin", config.relay)
+      .put("path", "/v1/preview")
+      .put("method", "POST")
+      .put("body", body)
+      .toString()
+    return requestBlocking(envelope)
+  }
+
+  private fun requestBlocking(raw: String): Reply {
     val prepared = prepare(raw)
     return read(prepared.client.newCall(prepared.request).execute())
   }
