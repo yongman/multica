@@ -6,6 +6,7 @@ import { parse } from "yaml";
 const directory = new URL("../.github/workflows/", import.meta.url);
 const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.ya?ml$/.test(name))
   .map((name) => [name, parse(readFileSync(new URL(name, directory), "utf8"))]));
+const releasing = readFileSync(new URL("../.github/RELEASING.md", import.meta.url), "utf8");
 const relay = workflows["push-relay-release.yml"];
 const android = workflows["android-apk-release.yml"];
 const ci = workflows["push-relay.yml"];
@@ -81,6 +82,19 @@ test("PR verification has no registry credentials or publication permissions", (
       if (step.uses?.startsWith("docker/build-push-action@")) assert.equal(step.with.push, false);
     }
   }
+});
+
+test("repository release guide documents the public Docker Hub relay contract", () => {
+  const section = releasing.split("## Independent push relay and Android release", 2)[1]
+    ?.split("## Emergency vulnerability-scan bypass", 2)[0];
+  assert.ok(section);
+  assert.match(section, /public Docker\s+Hub/i);
+  for (const name of ["PUSH_RELAY_DOCKERHUB_REPO", "DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"]) {
+    assert.match(section, new RegExp(`\\\`${name}\\\``));
+  }
+  assert.match(section, /public visibility/i);
+  assert.match(section, /anonymous digest pulls/i);
+  assert.doesNotMatch(section, /GHCR|ghcr\.io|read:packages|packages:\s*write/i);
 });
 
 test("APK builds use the protected environment and explicit repository pairing inputs", () => {

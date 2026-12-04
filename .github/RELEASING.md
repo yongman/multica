@@ -33,7 +33,9 @@ runs `.github/workflows/push-relay-release.yml` and the existing Android APK
 workflow without matching this runbook's general Release workflow. It does not
 publish backend/web/collab images or change GitHub Latest. Follow
 [`push-relay/RELEASING.md`](../push-relay/RELEASING.md) for required review/CI,
-the approved `push-release` environment and explicit opt-in, GHCR permissions,
+the approved `push-release` environment and explicit opt-in, the public Docker
+Hub repository plus `PUSH_RELAY_DOCKERHUB_REPO`, `DOCKERHUB_USERNAME`, and
+`DOCKERHUB_TOKEN` configuration, public visibility and anonymous digest pulls,
 source/version/index digest output, matching APK configuration and relay-only
 rollout/rollback. This namespace/protected configuration must be approved and
 provisioned by maintainers before its first release; a referenced environment
