@@ -543,42 +543,71 @@ class Relay:
         return bool(current and current["creator_id"] == user and current["workspace_id"] == ws and
                     current["status"] == "active" and current["has_unread"] and not current.get("channel_source"))
 
+    @staticmethod
+    def _task_exception(task):
+        if task.cancelled():
+            return asyncio.CancelledError()
+        return task.exception()
+
     async def preview(self, token, user, target):
         """Return display-only data after checking the current upstream state."""
         ws = uid(target["workspace_id"])
         kind = target.get("kind")
         if kind == "issue":
             issue_id = uid(target["issue_id"])
-            prefs_res, issue_res, rows_res, comment_res = await asyncio.gather(
-                self.upstream.get(token, "/api/notification-preferences", ws),
-                self.upstream.get(token, "/api/issues/" + issue_id, ws),
-                self.upstream.get(token, "/api/inbox/", ws),
-                self._issue_comment_summary(token, target),
-                return_exceptions=True,
-            )
-            for res in (prefs_res, issue_res, rows_res, comment_res):
-                if isinstance(res, asyncio.CancelledError):
-                    raise res
-            if isinstance(prefs_res, BaseException):
-                raise prefs_res
-            prefs = prefs_res["preferences"]
-            if prefs.get("system_notifications") == "muted":
-                return {"suppressed": True}
-            if isinstance(issue_res, BaseException):
-                raise issue_res
-            if uid(issue_res["workspace_id"]) != ws:
-                return {"suppressed": True}
-            if isinstance(rows_res, BaseException):
-                raise rows_res
-            row = next((r for r in rows_res if r["id"] == target["inbox_id"]), None)
-            if not row or row["recipient_type"] != "member" or row["recipient_id"] != user:
-                return {"suppressed": True}
-            if row["issue_id"] != issue_id or row["read"] or row["archived"]:
-                return {"suppressed": True}
-            if row.get("snoozed_until") and timestamp(row["snoozed_until"]) > time.time():
-                return {"suppressed": True}
-            if isinstance(comment_res, BaseException):
-                raise comment_res
+            prefs_task = asyncio.create_task(self.upstream.get(token, "/api/notification-preferences", ws))
+            issue_task = asyncio.create_task(self.upstream.get(token, "/api/issues/" + issue_id, ws))
+            rows_task = asyncio.create_task(self.upstream.get(token, "/api/inbox/", ws))
+            comment_task = asyncio.create_task(self._issue_comment_summary(token, target))
+            tasks = (prefs_task, issue_task, rows_task, comment_task)
+            pending = set(tasks)
+            try:
+                while pending:
+                    _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                    if prefs_task.done():
+                        exc = self._task_exception(prefs_task)
+                        if exc is not None:
+                            raise exc
+                        if prefs_task.result()["preferences"].get("system_notifications") == "muted":
+                            return {"suppressed": True}
+                    if issue_task.done():
+                        exc = self._task_exception(issue_task)
+                        if exc is not None:
+                            if (isinstance(exc, UpstreamError) and exc.status in (401, 403, 404)) or prefs_task.done():
+                                raise exc
+                        elif uid(issue_task.result()["workspace_id"]) != ws:
+                            return {"suppressed": True}
+                    if rows_task.done():
+                        exc = self._task_exception(rows_task)
+                        if exc is not None:
+                            if (isinstance(exc, UpstreamError) and exc.status in (401, 403, 404)) or (
+                                prefs_task.done() and issue_task.done()
+                            ):
+                                raise exc
+                        else:
+                            row = next((r for r in rows_task.result() if r["id"] == target["inbox_id"]), None)
+                            if (
+                                not row
+                                or row["recipient_type"] != "member"
+                                or row["recipient_id"] != user
+                                or row["issue_id"] != issue_id
+                                or row["read"]
+                                or row["archived"]
+                                or (row.get("snoozed_until") and timestamp(row["snoozed_until"]) > time.time())
+                            ):
+                                return {"suppressed": True}
+                    if comment_task.done():
+                        exc = self._task_exception(comment_task)
+                        if exc is not None:
+                            raise exc
+                issue_res = issue_task.result()
+                comment_res = comment_task.result()
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
             status = clean_preview_text(issue_res.get("status"), 64) or "unknown"
             status_name = clean_preview_text(issue_res.get("status_name"), 100)
             title = clean_preview_text(issue_res.get("title"), 240) or "Task update"
@@ -593,35 +622,66 @@ class Relay:
             return {"suppressed": True}
 
         chat_id = uid(target["chat_session_id"])
-        prefs_res, session_res, sessions_res, message_res = await asyncio.gather(
-            self.upstream.get(token, "/api/notification-preferences", ws),
-            self.upstream.get(token, "/api/chat/sessions/" + chat_id, ws),
-            self.upstream.get(token, "/api/chat/sessions", ws),
-            self._chat_message_summary(token, target),
-            return_exceptions=True,
-        )
-        for res in (prefs_res, session_res, sessions_res, message_res):
-            if isinstance(res, asyncio.CancelledError):
-                raise res
-        if isinstance(prefs_res, BaseException):
-            raise prefs_res
-        prefs = prefs_res["preferences"]
-        if prefs.get("system_notifications") == "muted":
-            return {"suppressed": True}
-        if isinstance(session_res, BaseException):
-            raise session_res
-        if session_res["creator_id"] != user or session_res["workspace_id"] != ws:
-            return {"suppressed": True}
-        if prefs.get("chat_replies") == "muted" or session_res["status"] != "active" or session_res.get("channel_source"):
-            return {"suppressed": True}
-        if isinstance(sessions_res, BaseException):
-            raise sessions_res
-        current = next((s for s in sessions_res if s["id"] == chat_id), None)
-        if not current or current["creator_id"] != user or current["workspace_id"] != ws or \
-                current["status"] != "active" or not current["has_unread"] or current.get("channel_source"):
-            return {"suppressed": True}
-        if isinstance(message_res, BaseException):
-            raise message_res
+        prefs_task = asyncio.create_task(self.upstream.get(token, "/api/notification-preferences", ws))
+        session_task = asyncio.create_task(self.upstream.get(token, "/api/chat/sessions/" + chat_id, ws))
+        sessions_task = asyncio.create_task(self.upstream.get(token, "/api/chat/sessions", ws))
+        message_task = asyncio.create_task(self._chat_message_summary(token, target))
+        tasks = (prefs_task, session_task, sessions_task, message_task)
+        pending = set(tasks)
+        try:
+            while pending:
+                _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                if prefs_task.done():
+                    exc = self._task_exception(prefs_task)
+                    if exc is not None:
+                        raise exc
+                    prefs = prefs_task.result()["preferences"]
+                    if prefs.get("system_notifications") == "muted" or prefs.get("chat_replies") == "muted":
+                        return {"suppressed": True}
+                if session_task.done():
+                    exc = self._task_exception(session_task)
+                    if exc is not None:
+                        if (isinstance(exc, UpstreamError) and exc.status in (401, 403, 404)) or prefs_task.done():
+                            raise exc
+                    else:
+                        session_res = session_task.result()
+                        if (
+                            session_res["creator_id"] != user
+                            or session_res["workspace_id"] != ws
+                            or session_res["status"] != "active"
+                            or session_res.get("channel_source")
+                        ):
+                            return {"suppressed": True}
+                if sessions_task.done():
+                    exc = self._task_exception(sessions_task)
+                    if exc is not None:
+                        if (isinstance(exc, UpstreamError) and exc.status in (401, 403, 404)) or (
+                            prefs_task.done() and session_task.done()
+                        ):
+                            raise exc
+                    else:
+                        current = next((s for s in sessions_task.result() if s["id"] == chat_id), None)
+                        if (
+                            not current
+                            or current["creator_id"] != user
+                            or current["workspace_id"] != ws
+                            or current["status"] != "active"
+                            or not current["has_unread"]
+                            or current.get("channel_source")
+                        ):
+                            return {"suppressed": True}
+                if message_task.done():
+                    exc = self._task_exception(message_task)
+                    if exc is not None:
+                        raise exc
+            session_res = session_task.result()
+            message_res = message_task.result()
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
         result = {"kind": "chat", "title": clean_preview_text(session_res.get("title"), 240)}
         if message_res:
             result["comment_summary"] = message_res

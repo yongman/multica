@@ -737,6 +737,114 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.upstream.get = original_get
 
+    async def test_preview_suppresses_promptly_when_muted_and_cancels_slow_sibling_reads(self):
+        self.comments.append(self.comment(content="Should stay suppressed"))
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        self.messages.append(self.message(content="Should stay suppressed"))
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        deliveries = {}
+        for _, payload in self.sent:
+            raw_target = self.store.db.execute(
+                "SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)
+            ).fetchone()[0]
+            deliveries[self.store.open(raw_target, payload["delivery_id"])["kind"]] = payload["delivery_id"]
+
+        loop = asyncio.get_running_loop()
+        loop_errors = []
+        previous_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+        original_get = self.upstream.get
+        try:
+            cases = (
+                (
+                    "issue",
+                    {"system_notifications": "muted"},
+                    {
+                        "/api/issues/" + self.issue,
+                        "/api/inbox/",
+                        "/api/issues/" + self.issue + "/comments",
+                    },
+                ),
+                (
+                    "chat",
+                    {"system_notifications": "muted"},
+                    {
+                        "/api/chat/sessions/" + self.chat,
+                        "/api/chat/sessions",
+                        f"/api/chat/sessions/{self.chat}/messages/page",
+                    },
+                ),
+                (
+                    "chat",
+                    {"chat_replies": "muted"},
+                    {
+                        "/api/chat/sessions/" + self.chat,
+                        "/api/chat/sessions",
+                        f"/api/chat/sessions/{self.chat}/messages/page",
+                    },
+                ),
+            )
+            for kind, pref, slow_paths in cases:
+                self.prefs[self.ws] = pref
+                started = set()
+                cancelled = set()
+                never = asyncio.Event()
+
+                async def slow_siblings(token, path, workspace=None, max_bytes=8 * 1024 * 1024):
+                    base_path = path.split("?", 1)[0]
+                    if base_path in slow_paths:
+                        started.add(base_path)
+                        try:
+                            await never.wait()
+                        except asyncio.CancelledError:
+                            cancelled.add(base_path)
+                            raise
+                    return await original_get(token, path, workspace, max_bytes=max_bytes)
+
+                self.upstream.get = slow_siblings
+                response = await asyncio.wait_for(self.preview(deliveries[kind]), 0.5)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"suppressed": True})
+                self.assertEqual(cancelled, started)
+                self.assertTrue(started, f"expected sibling tasks to start for {kind}/{pref}")
+
+            # Also verify non-preference suppression gates (read inbox / read chat) short-circuit slow siblings.
+            self.prefs[self.ws] = {}
+            self.inbox[-1]["read"] = True
+            self.unread = False
+            for kind, slow_paths in (
+                ("issue", {"/api/issues/" + self.issue, "/api/issues/" + self.issue + "/comments"}),
+                ("chat", {"/api/chat/sessions/" + self.chat, f"/api/chat/sessions/{self.chat}/messages/page"}),
+            ):
+                started = set()
+                cancelled = set()
+                never = asyncio.Event()
+
+                async def slow_non_gate(token, path, workspace=None, max_bytes=8 * 1024 * 1024):
+                    base_path = path.split("?", 1)[0]
+                    if base_path in slow_paths:
+                        started.add(base_path)
+                        try:
+                            await never.wait()
+                        except asyncio.CancelledError:
+                            cancelled.add(base_path)
+                            raise
+                    return await original_get(token, path, workspace, max_bytes=max_bytes)
+
+                self.upstream.get = slow_non_gate
+                response = await asyncio.wait_for(self.preview(deliveries[kind]), 0.5)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"suppressed": True})
+                self.assertEqual(cancelled, started)
+
+            await asyncio.sleep(0)
+            self.assertEqual(loop_errors, [])
+        finally:
+            self.upstream.get = original_get
+            loop.set_exception_handler(previous_handler)
+
     async def test_ws_auth_ack_both_events_and_reconnect_backfill(self):
         await self.baseline()
         task = asyncio.create_task(self.relay.socket(self.user, self.pat, self.ws))

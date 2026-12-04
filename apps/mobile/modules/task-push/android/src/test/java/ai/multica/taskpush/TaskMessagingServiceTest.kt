@@ -130,6 +130,9 @@ class TaskMessagingServiceTest {
   private fun postedNotifications(): List<Notification> =
     shadowOf(TaskMessagingService.manager(app)).allNotifications
 
+  private fun notificationByTag(deliveryId: String): Notification? =
+    shadowOf(TaskMessagingService.manager(app)).getNotification(deliveryId, 0)
+
   private fun assertPublicVersionGeneric(notification: Notification) {
     assertEquals(NotificationCompat.VISIBILITY_PRIVATE, notification.visibility)
     val publicVersion = requireNotNull(notification.publicVersion) {
@@ -174,7 +177,7 @@ class TaskMessagingServiceTest {
 
     val notifications = postedNotifications()
     assertEquals(1, notifications.size)
-    val posted = notifications.single()
+    val posted = requireNotNull(notificationByTag(deliveryId))
     assertEquals(
       "审核中: 实现 multica 消息推送",
       posted.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
@@ -191,7 +194,7 @@ class TaskMessagingServiceTest {
 
   @Test fun issuePreviewWithoutCommentFallsBackToFormattedTitleAsBody() {
     val service = createService()
-    val (_, message) = remoteMessage()
+    val (deliveryId, message) = remoteMessage()
     server.enqueue(
       MockResponse().setResponseCode(200).setBody(
         JSONObject()
@@ -205,7 +208,8 @@ class TaskMessagingServiceTest {
     service.onMessageReceived(message)
 
     assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-    val posted = postedNotifications().single()
+    assertEquals(1, postedNotifications().size)
+    val posted = requireNotNull(notificationByTag(deliveryId))
     assertEquals(
       "审核中: 实现 multica 消息推送",
       posted.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
@@ -224,7 +228,7 @@ class TaskMessagingServiceTest {
   @Test fun chatPreviewPostsLocalizedTitleSummaryAndEmptyTitleFallback() {
     val service = createService()
 
-    val (_, first) = remoteMessage()
+    val (firstDeliveryId, first) = remoteMessage()
     server.enqueue(
       MockResponse().setResponseCode(200).setBody(
         JSONObject()
@@ -237,7 +241,7 @@ class TaskMessagingServiceTest {
     service.onMessageReceived(first)
     assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
 
-    val (_, second) = remoteMessage()
+    val (secondDeliveryId, second) = remoteMessage()
     server.enqueue(
       MockResponse().setResponseCode(200).setBody(
         JSONObject()
@@ -249,17 +253,18 @@ class TaskMessagingServiceTest {
     service.onMessageReceived(second)
     assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
 
-    val notifications = postedNotifications()
-    assertEquals(2, notifications.size)
-    assertEquals("聊天回复: 发布讨论", notifications[0].extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
-    assertEquals("已确认今晚发版窗口", notifications[0].extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
-    assertEquals("已确认今晚发版窗口", notifications[0].extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
-    assertPublicVersionGeneric(notifications[0])
+    assertEquals(2, postedNotifications().size)
+    val firstPosted = requireNotNull(notificationByTag(firstDeliveryId))
+    assertEquals("聊天回复: 发布讨论", firstPosted.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+    assertEquals("已确认今晚发版窗口", firstPosted.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    assertEquals("已确认今晚发版窗口", firstPosted.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
+    assertPublicVersionGeneric(firstPosted)
 
-    assertEquals("聊天回复: 新聊天回复", notifications[1].extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
-    assertEquals("聊天回复: 新聊天回复", notifications[1].extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
-    assertEquals("聊天回复: 新聊天回复", notifications[1].extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
-    assertPublicVersionGeneric(notifications[1])
+    val secondPosted = requireNotNull(notificationByTag(secondDeliveryId))
+    assertEquals("聊天回复: 新聊天回复", secondPosted.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+    assertEquals("聊天回复: 新聊天回复", secondPosted.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    assertEquals("聊天回复: 新聊天回复", secondPosted.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
+    assertPublicVersionGeneric(secondPosted)
   }
 
   @Test fun relaySuppressionForbiddenAndNotFoundPostNoNotification() {
@@ -296,9 +301,9 @@ class TaskMessagingServiceTest {
     service.onMessageReceived(timeoutMessage)
     assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
 
-    val notifications = postedNotifications()
-    assertEquals(2, notifications.size)
-    for (posted in notifications) {
+    assertEquals(2, postedNotifications().size)
+    for (deliveryId in listOf(errorDeliveryId, timeoutDeliveryId)) {
+      val posted = requireNotNull(notificationByTag(deliveryId))
       assertEquals("Multica", posted.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
       assertEquals(
         "你有一条任务更新，打开 Multica 查看。",
