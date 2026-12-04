@@ -36,7 +36,10 @@ login credential to an unrelated relay. Configuring another pair requires a
 new native build (prebuild plus APK), not only a JS update. A missing/mismatched
 native pair fails closed. There is no origin in an FCM payload or deep link.
 All relay routes use a dedicated native, cookie-free HTTPS client with a fixed
-route/method policy, bounded time/body sizes and no redirect dispatch.
+route/method policy, bounded time/body sizes and no redirect dispatch. The
+background FCM handler uses the same transport for `POST /v1/preview` with a
+four-second call timeout and sends only the device capability fields from the
+FCM pointer. It never sends the user's PAT or login bearer from the service.
 
 Firebase client identifiers and these two URLs are public configuration, not
 sending credentials. **Never put Firebase private keys, service-account JSON,
@@ -96,10 +99,24 @@ already accepted.
 ## Receive and click behavior
 
 FCM is high-priority **data-only**. The native service verifies version, backend,
-binding generation, pointer expiry and bounded duplicate history before showing
-APK-local generic text. It does not expose business titles or reply bodies.
-Only short-lived delivery/binding/backend UUIDs, generation and expiry go to
-FCM. Realtime still updates caches without producing another Android banner.
+binding generation, pointer expiry and bounded duplicate history before asking
+the pinned relay for a display preview. The relay authenticates the delivery
+with the active device capability and encrypted PAT, then rechecks the source
+Issue or Chat in its workspace. Issue previews return a bounded status key,
+optional custom `status_name`, and title; Chat previews return the session title.
+Android formats them as `status: title` and `Chat reply: title`, with localized
+built-in status labels and a custom status name when present.
+
+The native handler releases its state lock before the network request and
+reacquires it before committing the delivery. A concurrent logout, revoke,
+backend switch or token rotation therefore prevents the alert from being shown.
+Explicit relay suppression for read, archived, snoozed, muted, inaccessible or
+expired resources drops the notification. Preview timeout, offline operation,
+malformed data and transient relay/upstream errors fall back to the original
+generic text. The full notification uses `BigTextStyle` with private visibility;
+its public lock-screen version remains generic. Only short-lived
+delivery/binding/backend UUIDs, generation and expiry go to FCM. Realtime still
+updates caches without producing another Android banner.
 
 A warm/cold tap uses the current login plus device capability to resolve the
 pointer at the relay. The app then reads the original Issue or Chat through the

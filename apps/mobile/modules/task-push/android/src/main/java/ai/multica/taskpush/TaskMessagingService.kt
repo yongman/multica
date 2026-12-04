@@ -12,32 +12,74 @@ import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 
 class TaskMessagingService : FirebaseMessagingService() {
+  private val relayTransport by lazy { RelayTransport(RelayTransport.Config.fromContext(this)) }
+
   override fun onNewToken(token: String) {
     PushState.rotateToken(this, token)
   }
 
   override fun onMessageReceived(message: RemoteMessage) {
-    // Use one lock for binding retirement and local display. A logout that
-    // races this callback either suppresses the alert or clears it afterwards.
-    synchronized(PushState) {
-      if (!allowed(this) || !PushState.accept(this, message.data, true)) return
-      val id = message.data.getValue("delivery_id")
-      val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
-      launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-      launch.putExtra(TAP, JSONObject(message.data).toString())
-      launch.action = "ai.multica.taskpush.$id"
-      val pending = PendingIntent.getActivity(this, id.hashCode(), launch,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-      val alert = NotificationCompat.Builder(this, CHANNEL)
+    // Snapshot only the capability-bound request under the lock. The relay
+    // round trip must not block logout, revocation, or token rotation.
+    val request = synchronized(PushState) {
+      if (!allowed(this)) null else PushState.previewRequest(this, message.data)
+    } ?: return
+    try {
+      relayTransport.request(request,
+        { reply -> finishNotification(message.data, NotificationPreview.decide(
+          reply.status, reply.body, ::statusLabel,
+          { status, title -> getString(R.string.task_push_issue_format, status, title) },
+          { title -> getString(R.string.task_push_chat_format, title) },
+          getString(R.string.task_push_chat_fallback),
+        )) },
+        { finishNotification(message.data, PreviewDecision()) })
+    } catch (_: Exception) {
+      finishNotification(message.data, PreviewDecision())
+    }
+  }
+
+  private fun finishNotification(data: Map<String, String>, decision: PreviewDecision) {
+    // Re-check the generation after the network response, then record the
+    // delivery once even when the current upstream state suppresses display.
+    val accepted = synchronized(PushState) { PushState.complete(this, data) }
+    if (!accepted || decision.suppressed) return
+
+    val id = data["delivery_id"] ?: return
+    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+    launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    launch.putExtra(TAP, JSONObject(data).toString())
+    launch.action = "ai.multica.taskpush.$id"
+    val pending = PendingIntent.getActivity(this, id.hashCode(), launch,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val text = decision.text ?: getString(R.string.task_push_body)
+    val alert = NotificationCompat.Builder(this, CHANNEL)
+      .setSmallIcon(R.drawable.ic_task_push)
+      .setContentTitle(getString(R.string.task_push_title))
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setPublicVersion(NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_task_push)
         .setContentTitle(getString(R.string.task_push_title))
         .setContentText(getString(R.string.task_push_body))
-        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-        .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true)
-        .setTimeoutAfter((message.data.getValue("expires_at").toLong() * 1000 - System.currentTimeMillis()).coerceAtLeast(1))
-        .setContentIntent(pending).build()
-      manager(this).notify(id, 0, alert)
-    }
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .build())
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true)
+      .setTimeoutAfter((data.getValue("expires_at").toLong() * 1000 - System.currentTimeMillis()).coerceAtLeast(1))
+      .setContentIntent(pending).build()
+    manager(this).notify(id, 0, alert)
+  }
+
+  private fun statusLabel(status: String): String? = when (status) {
+    "backlog" -> getString(R.string.task_push_status_backlog)
+    "todo" -> getString(R.string.task_push_status_todo)
+    "in_progress" -> getString(R.string.task_push_status_in_progress)
+    "in_review" -> getString(R.string.task_push_status_in_review)
+    "blocked" -> getString(R.string.task_push_status_blocked)
+    "done" -> getString(R.string.task_push_status_done)
+    "cancelled" -> getString(R.string.task_push_status_cancelled)
+    "unknown" -> getString(R.string.task_push_status_unknown)
+    else -> null
   }
 
   companion object {

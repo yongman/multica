@@ -2,4 +2,15 @@
   <string name="task_push_channel">任务通知</string>
   <string name="task_push_title">Multica</string>
   <string name="task_push_body">你有一条任务更新，打开 Multica 查看。</string>
+  <string name="task_push_issue_format">%1$s: %2$s</string>
+  <string name="task_push_chat_format">聊天回复: %1$s</string>
+  <string name="task_push_chat_fallback">新聊天回复</string>
+  <string name="task_push_status_backlog">待规划</string>
+  <string name="task_push_status_todo">待办</string>
+  <string name="task_push_status_in_progress">进行中</string>
+  <string name="task_push_status_in_review">审核中</string>
+  <string name="task_push_status_blocked">已阻塞</string>
+  <string name="task_push_status_done">已完成</string>
+  <string name="task_push_status_cancelled">已取消</string>
+  <string name="task_push_status_unknown">任务更新</string>
 </resources>

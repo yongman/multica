@@ -10,8 +10,8 @@ an adapted Android app. It does not import, modify, migrate, or upgrade
 
 ```
 existing Multica API + /ws -> relay-owned SQLite outbox -> FCM data pointer
-    -> Android native binding/expiry gate -> authenticated relay resolution
-    -> original Multica resource GET with current login -> workspace navigation
+    -> Android native binding/expiry gate -> authenticated relay preview
+    -> local notification -> authenticated relay resolution -> workspace navigation
 ```
 
 - Each relay trusts **one operator-configured upstream origin**. The APK embeds
@@ -59,10 +59,17 @@ upstream URL or redirect destination is trusted. Max request size is 16 KiB.
 | `PUT /v1/registration` | Current user bearer + existing PAT grant | `{installation_id, secret, generation, binding_id, token, backend_id, project_id, package_name}`; 204. IDs are UUIDs, secret is 32 random bytes as lowercase hex; generation is a positive safe integer. |
 | `POST /v1/revoke` | Device capability, **no account bearer** | `{installation_id, secret, generation, revocation_ticket}`. Generation must exceed the saved generation; stale revokes return 409. An unknown installation requires a one-hour authenticated config ticket; a known installation needs only its original capability. |
 | `POST /v1/resolve` | Current user bearer + device capability | `{delivery_id, installation_id, secret, binding_id, generation}`. Only a sent, unexpired pointer belonging to this exact user/device/binding resolves. Recheck original resource access before returning a typed target. |
+| `POST /v1/preview` | Device capability, **no account bearer** | `{delivery_id, installation_id, secret, binding_id, generation}`. Only a sent, unexpired pointer belonging to this exact user/device/binding is eligible. Recheck current access, read/archive/snooze state and notification preferences, then return a bounded display record or `{suppressed:true}`. |
 | `GET /healthz` | Internal network only | DB check, worker liveness, last successful upstream scan, aggregate failures and pending count; 503 for a stale worker. No user data. |
 
 Issue target: `{kind: "issue", workspace_id, workspace, issue_id, comment_id}`.
 Chat target: `{kind: "chat", workspace_id, workspace, chat_session_id, message_id}`.
+Preview Issue response: `{kind:"issue", status, status_name?, title}`. The relay
+cleans and bounds these fields after the authenticated upstream read; `status_name`
+is present for custom display names and the Android client localizes built-in
+status keys. Preview Chat response: `{kind:"chat", title}`. A suppressed or
+rejected current state returns `{suppressed:true}` or an HTTP 403/404, and never
+returns the resource title or chat content.
 The mobile client validates the schema, rereads the original Issue/Chat using
 the current login and explicit source `X-Workspace-ID`, then navigates. Issue
 clicks open the issue (without a comment anchor in this first relay). Chat
@@ -78,9 +85,14 @@ The **only FCM data fields** are strings:
 ```
 
 There is no FCM `notification` section: the native service first verifies
-binding and expiry, then displays generic APK-local text. No PAT, session token,
-private key, issue/chat ID, business title/body, email, URL or workspace slug is
-sent to FCM. The Firebase service identity exists only on the relay.
+binding and expiry, then asks the pinned relay for a short-lived preview over
+HTTPS. The relay response is checked again against the current binding before
+the native service records the delivery and displays `status: title` for Issues
+or `Chat reply: title` for Chat. A preview timeout, network error or upstream
+failure falls back to the generic APK-local text; an explicit suppression or
+lost capability does not display an alert. No PAT, session token, private key,
+issue/chat ID, business title/body, email, URL or workspace slug is sent to
+FCM. The Firebase service identity exists only on the relay.
 
 ## Event recovery and its limits
 

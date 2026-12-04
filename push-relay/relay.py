@@ -12,6 +12,7 @@ import re
 import socket
 import sqlite3
 import time
+import unicodedata
 import uuid
 from email.utils import parsedate_to_datetime
 from contextlib import suppress
@@ -32,6 +33,13 @@ def uid(value):
 
 def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def clean_preview_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(" " if unicodedata.category(char).startswith("C") else char for char in value)
+    return " ".join(cleaned.split())[:limit].strip()
 
 
 def origin(value, private=False):
@@ -406,6 +414,48 @@ class Relay:
         return bool(current and current["creator_id"] == user and current["workspace_id"] == ws and
                     current["status"] == "active" and current["has_unread"] and not current.get("channel_source"))
 
+    async def preview(self, token, user, target):
+        """Return display-only data after checking the current upstream state."""
+        ws = uid(target["workspace_id"])
+        prefs = (await self.upstream.get(token, "/api/notification-preferences", ws))["preferences"]
+        if prefs.get("system_notifications") == "muted":
+            return {"suppressed": True}
+
+        if target["kind"] == "issue":
+            issue = await self.upstream.get(token, "/api/issues/" + uid(target["issue_id"]), ws)
+            if uid(issue["workspace_id"]) != ws:
+                return {"suppressed": True}
+            rows = await self.upstream.get(token, "/api/inbox/", ws)
+            row = next((r for r in rows if r["id"] == target["inbox_id"]), None)
+            if not row or row["recipient_type"] != "member" or row["recipient_id"] != user:
+                return {"suppressed": True}
+            if row["issue_id"] != target["issue_id"] or row["read"] or row["archived"]:
+                return {"suppressed": True}
+            if row.get("snoozed_until") and timestamp(row["snoozed_until"]) > time.time():
+                return {"suppressed": True}
+            status = clean_preview_text(issue.get("status"), 64) or "unknown"
+            status_name = clean_preview_text(issue.get("status_name"), 100)
+            title = clean_preview_text(issue.get("title"), 240) or "Task update"
+            result = {"kind": "issue", "status": status, "title": title}
+            if status_name:
+                result["status_name"] = status_name
+            return result
+
+        if target["kind"] != "chat":
+            return {"suppressed": True}
+
+        session = await self.upstream.get(token, "/api/chat/sessions/" + uid(target["chat_session_id"]), ws)
+        if session["creator_id"] != user or session["workspace_id"] != ws:
+            return {"suppressed": True}
+        if prefs.get("chat_replies") == "muted" or session["status"] != "active" or session.get("channel_source"):
+            return {"suppressed": True}
+        sessions = await self.upstream.get(token, "/api/chat/sessions", ws)
+        current = next((s for s in sessions if s["id"] == target["chat_session_id"]), None)
+        if not current or current["creator_id"] != user or current["workspace_id"] != ws or \
+                current["status"] != "active" or not current["has_unread"] or current.get("channel_source"):
+            return {"suppressed": True}
+        return {"kind": "chat", "title": clean_preview_text(session.get("title"), 240)}
+
     async def scan(self, user, token):
         return await self._scan(user, token, initialize=True)
 
@@ -693,9 +743,50 @@ def application(relay, start_worker=True):
                 raise web.HTTPNotFound()
             return web.json_response(target)
 
+    async def preview(request):
+        data = await request.json()
+        delivery_id = uid(data["delivery_id"])
+        installation_id = uid(data["installation_id"])
+        binding_id = uid(data["binding_id"])
+        generation = data["generation"]
+        if type(generation) is not int or not 0 < generation < 2**53:
+            raise ValueError("invalid generation")
+        secret = relay.store.secret(data["secret"])
+        row = relay.store.db.execute("SELECT * FROM delivery WHERE id=?", (delivery_id,)).fetchone()
+        if not row or row["expires"] <= time.time() or row["state"] != "sent":
+            raise web.HTTPNotFound()
+        owner = row["user"]
+        async with relay.lock(owner):
+            row = relay.store.db.execute("SELECT * FROM delivery WHERE id=?", (delivery_id,)).fetchone()
+            device = relay.store.db.execute("SELECT * FROM device WHERE installation=? AND active=1",
+                                             (installation_id,)).fetchone()
+            if (not row or row["expires"] <= time.time() or row["state"] != "sent" or
+                    not device or device["user"] != owner or device["installation"] != row["installation"] or
+                    device["binding"] != row["binding"] or binding_id != row["binding"] or
+                    generation != row["generation"] or device["generation"] != row["generation"] or
+                    not hmac.compare_digest(device["secret"], secret)):
+                raise web.HTTPNotFound()
+            token = relay.store.accounts().get(owner)
+            if not token:
+                return web.json_response({"suppressed": True})
+            try:
+                if await relay.upstream.identity(token) != owner:
+                    relay.store.forget(owner)
+                    return web.json_response({"suppressed": True})
+                target = relay.store.open(row["target"], row["id"])
+                return web.json_response(await relay.preview(token, owner, target))
+            except UpstreamError as error:
+                if error.status == 401:
+                    relay.store.forget(owner)
+                    return web.json_response({"suppressed": True})
+                if error.status in (403, 404):
+                    return web.json_response({"suppressed": True})
+                raise
+
     app.add_routes([web.get("/healthz", health), web.post("/v1/authorize", authorize),
                     web.get("/v1/config", config), web.put("/v1/registration", register),
-                    web.post("/v1/revoke", revoke), web.post("/v1/resolve", resolve)])
+                    web.post("/v1/revoke", revoke), web.post("/v1/resolve", resolve),
+                    web.post("/v1/preview", preview)])
 
     async def worker_context(app):
         worker = asyncio.create_task(relay.run())

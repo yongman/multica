@@ -45,6 +45,11 @@ internal class RelayTransport(
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .build()
+  private val previewClient = client.newBuilder()
+    .callTimeout(4, TimeUnit.SECONDS)
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(4, TimeUnit.SECONDS)
+    .build()
 
   private fun origin(raw: String): HttpUrl {
     val url = requireNotNull(raw.toHttpUrlOrNull())
@@ -62,10 +67,11 @@ internal class RelayTransport(
     require(origin(input.getString("origin")) == relay)
     val path = input.getString("path")
     val methods = mapOf("/v1/authorize" to "POST", "/v1/config" to "GET",
-      "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST")
+      "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST",
+      "/v1/preview" to "POST")
     val method = requireNotNull(methods[path])
     require(input.getString("method") == method)
-    val anonymous = path == "/v1/revoke"
+    val anonymous = path == "/v1/revoke" || path == "/v1/preview"
     val token = input.opt("token")
     if (anonymous) {
       require(token == null || token == JSONObject.NULL)
@@ -84,7 +90,7 @@ internal class RelayTransport(
       .apply { if (!anonymous) header("Authorization", "Bearer $token") }
       .method(method, if (body is String) body.toRequestBody("application/json".toMediaType()) else null)
       .build()
-    client.newCall(request).enqueue(object : Callback {
+    (if (path == "/v1/preview") previewClient else client).newCall(request).enqueue(object : Callback {
       override fun onFailure(call: Call, e: IOException) { failure() }
       override fun onResponse(call: Call, response: Response) {
         val reply = try {

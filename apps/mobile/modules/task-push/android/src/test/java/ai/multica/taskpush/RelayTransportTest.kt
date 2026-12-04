@@ -30,7 +30,8 @@ class RelayTransportTest {
   private lateinit var tls: HandshakeCertificates
   private val upstream = "https://upstream.example.test"
   private val routes = mapOf("/v1/authorize" to "POST", "/v1/config" to "GET",
-    "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST")
+    "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST",
+    "/v1/preview" to "POST")
 
   @Before fun setup() {
     val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
@@ -49,10 +50,19 @@ class RelayTransportTest {
   private fun input(path: String): JSONObject {
     val obj = JSONObject().put("origin", source.url("/").toString()).put("upstream", upstream)
       .put("path", path).put("method", routes.getValue(path))
-    if (path != "/v1/revoke") obj.put("token", "synthetic-login-token")
-    if (path != "/v1/config") obj.put("body", JSONObject()
-      .put("credential", "synthetic-personal-token").put("token", "synthetic-fcm-token")
-      .put("secret", "synthetic-device-capability").toString())
+    if (path != "/v1/revoke" && path != "/v1/preview") obj.put("token", "synthetic-login-token")
+    if (path != "/v1/config") {
+      val body = if (path == "/v1/preview") JSONObject()
+        .put("delivery_id", "ac5ecdd0-4f13-4c42-9622-558405322705")
+        .put("installation_id", "7b2d9fd2-8a09-4d4f-8ea8-179e2a11d99d")
+        .put("secret", "synthetic-device-capability")
+        .put("binding_id", "a0a83e11-14b6-4852-a4ef-0d27db0b4f6a")
+        .put("generation", 8)
+      else JSONObject()
+        .put("credential", "synthetic-personal-token").put("token", "synthetic-fcm-token")
+        .put("secret", "synthetic-device-capability")
+      obj.put("body", body.toString())
+    }
     return obj
   }
 
@@ -72,7 +82,7 @@ class RelayTransportTest {
       assertEquals(path, received.path)
       assertEquals(routes[path], received.method)
       assertNull(received.getHeader("Cookie"))
-      if (path == "/v1/revoke") assertNull(received.getHeader("Authorization"))
+      if (path == "/v1/revoke" || path == "/v1/preview") assertNull(received.getHeader("Authorization"))
       else assertEquals("Bearer synthetic-login-token", received.getHeader("Authorization"))
     }
     assertEquals(0, destination.requestCount)

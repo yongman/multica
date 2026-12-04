@@ -85,6 +85,22 @@ class PushStateTest {
     assertEquals(generation, PushState.read(context).getLong("generation"))
   }
 
+  @Test fun previewSnapshotsCapabilityBeforeNetworkAndCommitsAfterGenerationCheck() {
+    val bound = PushState.binding(context, "user", "backend", "https://api.example")
+    val data = message(bound)
+    val request = PushState.previewRequest(context, data)
+    assertNotNull(request)
+    val preview = JSONObject(request!!)
+    assertEquals(data["delivery_id"], preview.getString("delivery_id"))
+    assertEquals(bound.getString("installation_id"), preview.getString("installation_id"))
+    assertEquals(bound.getString("secret"), preview.getString("secret"))
+    assertEquals(bound.getLong("generation"), preview.getLong("generation"))
+    assertTrue(PushState.complete(context, data))
+    assertFalse(PushState.complete(context, data))
+    PushState.rotateToken(context, "rotated-token")
+    assertFalse(PushState.complete(context, data))
+  }
+
   @Test fun pendingTapSurvivesReadsUntilExactAcknowledgement() {
     val bound = PushState.binding(context, "user", "backend", "https://api.example")
     val raw = JSONObject(message(bound)).toString()
