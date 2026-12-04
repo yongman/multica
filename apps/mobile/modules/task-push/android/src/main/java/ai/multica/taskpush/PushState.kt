@@ -95,11 +95,32 @@ internal object PushState {
     return s
   }
 
-  @Synchronized fun accept(context: Context, data: Map<String, String>, dedupe: Boolean): Boolean {
+  private fun matches(context: Context, data: Map<String, String>): Boolean {
     val s = read(context)
-    if (!s.optBoolean("enabled") || !PushGate.accepts(data, s.optString("binding_id"),
-        s.optString("backend_id"), s.getLong("generation"), System.currentTimeMillis() / 1000)) return false
+    return s.optBoolean("enabled") && PushGate.accepts(data, s.optString("binding_id"),
+      s.optString("backend_id"), s.getLong("generation"), System.currentTimeMillis() / 1000)
+  }
+
+  @Synchronized fun accept(context: Context, data: Map<String, String>, dedupe: Boolean): Boolean {
+    if (!matches(context, data)) return false
     if (!dedupe) return true
+    return complete(context, data)
+  }
+
+  @Synchronized fun previewRequest(context: Context, data: Map<String, String>): String? {
+    if (!matches(context, data)) return null
+    return JSONObject()
+      .put("delivery_id", data["delivery_id"])
+      .put("installation_id", read(context).getString("installation_id"))
+      .put("secret", read(context).getString("secret"))
+      .put("binding_id", data["binding_id"])
+      .put("generation", data["generation"]?.toLongOrNull())
+      .toString()
+  }
+
+  @Synchronized fun complete(context: Context, data: Map<String, String>): Boolean {
+    if (!matches(context, data)) return false
+    val s = read(context)
     val seen = s.optJSONArray("seen") ?: JSONArray()
     val id = data["delivery_id"]
     for (i in 0 until seen.length()) if (seen.getString(i) == id) return false

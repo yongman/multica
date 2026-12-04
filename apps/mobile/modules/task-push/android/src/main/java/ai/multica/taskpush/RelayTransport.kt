@@ -45,6 +45,11 @@ internal class RelayTransport(
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .build()
+  private val previewClient = client.newBuilder()
+    .callTimeout(4, TimeUnit.SECONDS)
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(4, TimeUnit.SECONDS)
+    .build()
 
   private fun origin(raw: String): HttpUrl {
     val url = requireNotNull(raw.toHttpUrlOrNull())
@@ -54,7 +59,9 @@ internal class RelayTransport(
     return url
   }
 
-  fun request(raw: String, success: (Reply) -> Unit, failure: () -> Unit) {
+  private data class PreparedRequest(val client: OkHttpClient, val request: Request)
+
+  private fun prepare(raw: String): PreparedRequest {
     require(raw.toByteArray(Charsets.UTF_8).size <= 32 * 1024)
     val input = JSONObject(raw)
     val relay = origin(config.relay)
@@ -62,10 +69,11 @@ internal class RelayTransport(
     require(origin(input.getString("origin")) == relay)
     val path = input.getString("path")
     val methods = mapOf("/v1/authorize" to "POST", "/v1/config" to "GET",
-      "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST")
+      "/v1/registration" to "PUT", "/v1/resolve" to "POST", "/v1/revoke" to "POST",
+      "/v1/preview" to "POST")
     val method = requireNotNull(methods[path])
     require(input.getString("method") == method)
-    val anonymous = path == "/v1/revoke"
+    val anonymous = path == "/v1/revoke" || path == "/v1/preview"
     val token = input.opt("token")
     if (anonymous) {
       require(token == null || token == JSONObject.NULL)
@@ -84,24 +92,41 @@ internal class RelayTransport(
       .apply { if (!anonymous) header("Authorization", "Bearer $token") }
       .method(method, if (body is String) body.toRequestBody("application/json".toMediaType()) else null)
       .build()
-    client.newCall(request).enqueue(object : Callback {
+    return PreparedRequest(if (path == "/v1/preview") previewClient else client, request)
+  }
+
+  private fun read(response: Response): Reply {
+    response.use {
+      val output = java.io.ByteArrayOutputStream()
+      response.body?.byteStream()?.use { stream ->
+        val buffer = ByteArray(4096)
+        while (true) {
+          val count = stream.read(buffer)
+          if (count < 0) break
+          require(output.size() + count <= 64 * 1024)
+          output.write(buffer, 0, count)
+        }
+      }
+      return Reply(response.code, output.toString("UTF-8"))
+    }
+  }
+
+  /**
+   * The FCM service calls this from its worker thread. Keeping the bounded
+   * preview and notification dispatch inside onMessageReceived prevents the
+   * service lifecycle from ending before the callback can post the alert.
+   */
+  fun requestBlocking(raw: String): Reply {
+    val prepared = prepare(raw)
+    return read(prepared.client.newCall(prepared.request).execute())
+  }
+
+  fun request(raw: String, success: (Reply) -> Unit, failure: () -> Unit) {
+    val prepared = prepare(raw)
+    prepared.client.newCall(prepared.request).enqueue(object : Callback {
       override fun onFailure(call: Call, e: IOException) { failure() }
       override fun onResponse(call: Call, response: Response) {
-        val reply = try {
-          response.use {
-            val output = java.io.ByteArrayOutputStream()
-            response.body?.byteStream()?.use { stream ->
-              val buffer = ByteArray(4096)
-              while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                require(output.size() + count <= 64 * 1024)
-                output.write(buffer, 0, count)
-              }
-            }
-            Reply(response.code, output.toString("UTF-8"))
-          }
-        } catch (_: Exception) { failure(); return }
+        val reply = try { read(response) } catch (_: Exception) { failure(); return }
         success(reply)
       }
     })

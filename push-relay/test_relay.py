@@ -32,6 +32,10 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         self.access = True
         self.revoked = False
         self.unread = True
+        self.issue_status = "in_review"
+        self.issue_status_name = ""
+        self.issue_title = "Implement task notifications"
+        self.chat_title = "Push relay discussion"
         self.requests = []
         self.connected = asyncio.Event()
         self.scanned = asyncio.Event()
@@ -106,7 +110,8 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         if request.path == "/api/inbox/":
             return web.json_response(self.inbox if ws == self.ws else [])
         if request.path == "/api/issues/" + self.issue:
-            return web.json_response({"id": self.issue, "workspace_id": self.ws})
+            return web.json_response({"id": self.issue, "workspace_id": self.ws, "status": self.issue_status,
+                                      "status_name": self.issue_status_name, "title": self.issue_title})
         if request.path == "/api/chat/sessions":
             return web.json_response([self.chat_session()] if ws == self.ws and self.messages else [])
         if request.path == "/api/chat/sessions/" + self.chat:
@@ -122,6 +127,7 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
     def chat_session(self):
         return {"id": self.chat, "workspace_id": self.ws, "creator_id": self.user,
                 "status": "active", "has_unread": self.unread,
+                "title": self.chat_title,
                 "last_message": {"created_at": self.messages[-1]["created_at"]} if self.messages else None}
 
     def inbox_row(self, **updates):
@@ -148,6 +154,11 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         payload = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
         payload["delivery_id"] = self.sent[-1][1]["delivery_id"]
         return await self.client.post("/v1/resolve", headers=headers or self.headers, json=payload | (data or {}))
+
+    async def preview(self, delivery_id, data=None):
+        payload = {k: self.registration[k] for k in ("installation_id", "binding_id", "generation", "secret")}
+        payload["delivery_id"] = delivery_id
+        return await self.client.post("/v1/preview", json=payload | (data or {}))
 
     def source_event(self, kind, row):
         if kind == "issue":
@@ -490,6 +501,69 @@ class RelayIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kinds, {"issue", "chat"})
         self.assertEqual(self.page_calls[0], {"limit": "100"})
         self.assertIn(("/api/notification-preferences", self.ws), self.requests)
+
+    async def test_preview_returns_clean_issue_and_chat_content_without_fcm_payload_data(self):
+        await self.baseline()
+        issue_row = self.inbox_row(title="Private issue title", body="Private issue body")
+        chat_message = self.message(content="Private chat body")
+        self.inbox.append(issue_row)
+        self.messages.append(chat_message)
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(all("Private" not in json.dumps(payload) for _, payload in self.sent))
+
+        previews = {}
+        for _, payload in self.sent:
+            row = self.store.db.execute("SELECT * FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()
+            target = self.store.open(row["target"], row["id"])
+            response = await self.preview(payload["delivery_id"])
+            self.assertEqual(response.status, 200, await response.text())
+            previews[target["kind"]] = await response.json()
+
+        self.assertEqual(previews["issue"], {"kind": "issue", "status": "in_review",
+                                              "title": self.issue_title})
+        self.assertEqual(previews["chat"], {"kind": "chat", "title": self.chat_title})
+
+        self.issue_status = "customer_review"
+        self.issue_status_name = "客户审核"
+        response = await self.preview(next(payload["delivery_id"] for _, payload in self.sent
+                                            if self.store.open(
+                                                self.store.db.execute("SELECT target FROM delivery WHERE id=?",
+                                                                      (payload["delivery_id"],)).fetchone()[0],
+                                                payload["delivery_id"])["kind"] == "issue"))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"kind": "issue", "status": "customer_review",
+                                                  "status_name": "客户审核", "title": self.issue_title})
+
+    async def test_preview_rejects_wrong_capability_and_suppresses_stale_state(self):
+        await self.baseline()
+        self.inbox.append(self.inbox_row())
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.scan(self.user, self.pat)
+        await self.relay.send_pending()
+        issue_delivery = next(
+            payload["delivery_id"] for _, payload in self.sent
+            if self.store.open(
+                self.store.db.execute("SELECT target FROM delivery WHERE id=?", (payload["delivery_id"],)).fetchone()[0],
+                payload["delivery_id"])["kind"] == "issue"
+        )
+
+        for updates in ({"secret": "00" * 32}, {"binding_id": new_id()}, {"generation": 3},
+                         {"installation_id": new_id()}):
+            response = await self.preview(issue_delivery, updates)
+            self.assertIn(response.status, (403, 404))
+
+        self.inbox[-1]["read"] = True
+        response = await self.preview(issue_delivery)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"suppressed": True})
+
+        self.store.db.execute("UPDATE delivery SET expires=0 WHERE id=?", (issue_delivery,))
+        self.store.db.commit()
+        response = await self.preview(issue_delivery)
+        self.assertEqual(response.status, 404)
 
     async def test_ws_auth_ack_both_events_and_reconnect_backfill(self):
         await self.baseline()
