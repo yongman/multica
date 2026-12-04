@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -88,16 +89,64 @@ class RelayTransportTest {
     assertEquals(0, destination.requestCount)
   }
 
-  @Test fun blockingPreviewDoesNotReturnBeforeTheResponseIsRead() {
+  @Test fun blockingPreviewBuildsEnvelopeAndDoesNotReturnBeforeResponseIsRead() {
+    val previewBody = JSONObject()
+      .put("delivery_id", "ac5ecdd0-4f13-4c42-9622-558405322705")
+      .put("installation_id", "7b2d9fd2-8a09-4d4f-8ea8-179e2a11d99d")
+      .put("secret", "synthetic-device-capability")
+      .put("binding_id", "a0a83e11-14b6-4852-a4ef-0d27db0b4f6a")
+      .put("generation", 8)
+      .toString()
     source.enqueue(MockResponse().setResponseCode(200).setBody("""{"suppressed":true}""")
       .setBodyDelay(150, TimeUnit.MILLISECONDS))
     val started = System.nanoTime()
-    val reply = transport.requestBlocking(input("/v1/preview").toString())
+    val reply = transport.previewBlocking(previewBody)
     val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
     assertEquals(200, reply.status)
     assertEquals("""{"suppressed":true}""", reply.body)
     assertTrue("blocking preview returned too early: ${elapsed}ms", elapsed >= 100)
+    val received = requireNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+    assertEquals("/v1/preview", received.path)
+    assertEquals("POST", received.method)
+    assertNull(received.getHeader("Authorization"))
+    assertNull(received.getHeader("Cookie"))
+    assertEquals("no-store", received.getHeader("Cache-Control"))
+    assertEquals(previewBody, received.body.readUtf8())
+    assertEquals(0, destination.requestCount)
+  }
+
+  @Test fun previewBlockingEnforcesOriginRedirectAndSizePolicies() {
+    for (code in listOf(301, 302, 303, 307, 308)) {
+      destination.enqueue(MockResponse().setResponseCode(200).setBody("""{"kind":"issue"}"""))
+      source.enqueue(MockResponse().setResponseCode(code).addHeader("Location", destination.url("/v1/preview")))
+      assertEquals(code, transport.previewBlocking("""{"delivery_id":"x"}""").status)
+      assertNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+      assertEquals(0, destination.requestCount)
+    }
+
+    assertThrows(IllegalArgumentException::class.java) {
+      transport.previewBlocking("a".repeat(16 * 1024 + 1))
+    }
+
+    source.enqueue(MockResponse().setResponseCode(200).setBody("b".repeat(64 * 1024 + 1)))
+    assertThrows(IllegalArgumentException::class.java) {
+      transport.previewBlocking("""{"delivery_id":"x"}""")
+    }
     assertNotNull(source.takeRequest(1, TimeUnit.SECONDS))
+
+    for (origin in listOf("", "http://localhost", "https://user:secret@localhost", "https://localhost/path")) {
+      val bad = createTransport(origin)
+      assertThrows(IllegalArgumentException::class.java) { bad.previewBlocking("""{"delivery_id":"x"}""") }
+    }
+  }
+
+  @Test fun previewClientUsesMobileFriendlyBoundedTimeoutsAndSecuritySettings() {
+    assertEquals(4_000, transport.previewClient.connectTimeoutMillis)
+    assertEquals(6_000, transport.previewClient.readTimeoutMillis)
+    assertEquals(8_000, transport.previewClient.callTimeoutMillis)
+    assertFalse(transport.previewClient.followRedirects)
+    assertFalse(transport.previewClient.followSslRedirects)
+    assertEquals(CookieJar.NO_COOKIES, transport.previewClient.cookieJar)
   }
 
   @Test fun nativeHttpsOriginPolicyAppliesToEveryRouteAndRedirectStatus() {

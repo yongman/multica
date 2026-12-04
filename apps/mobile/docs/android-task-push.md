@@ -37,8 +37,8 @@ new native build (prebuild plus APK), not only a JS update. A missing/mismatched
 native pair fails closed. There is no origin in an FCM payload or deep link.
 All relay routes use a dedicated native, cookie-free HTTPS client with a fixed
 route/method policy, bounded time/body sizes and no redirect dispatch. The
-background FCM handler uses the same transport for `POST /v1/preview` with a
-four-second call timeout and sends only the device capability fields from the
+background FCM handler uses the same transport for `POST /v1/preview` with an
+eight-second call timeout and sends only the device capability fields from the
 FCM pointer. It never sends the user's PAT or login bearer from the service.
 
 Firebase client identifiers and these two URLs are public configuration, not
