@@ -2,7 +2,18 @@
   "list": {
     "title": "项目",
     "empty": "还没有项目",
+    "filtered_empty": "没有符合筛选条件的项目",
     "search_placeholder": "搜索项目..."
+  },
+  "filters": {
+    "title": "筛选",
+    "clear": "清除筛选"
+  },
+  "sort": {
+    "title": "项目排序",
+    "updated": "最近更新",
+    "priority": "优先级",
+    "current": "排序：{{order}}"
   },
   "status": {
     "planned": "计划中",

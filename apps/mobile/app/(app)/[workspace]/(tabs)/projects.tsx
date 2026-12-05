@@ -3,8 +3,8 @@
  *
  * The tab-root header owns the title, top safe area and create button.
  *
- * Sort: client-side by `updated_at` desc — most recently touched at top.
- * Mirrors web's default list ordering. WS `project:*` events keep the cache
+ * Filters and ordering are client-side over the complete cached list.
+ * WS `project:*` events keep the cache
  * fresh via the listing-level realtime hook (`useProjectsRealtime` in
  * `_layout.tsx`), so pull-to-refresh is rarely needed but kept for the
  * cellular-edge case where a WS reconnect missed events.
@@ -25,24 +25,51 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ProjectRow } from "@/components/project/project-row";
 import { projectListOptions } from "@/data/queries/projects";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { useProjectsViewStore } from "@/data/stores/projects-view-store";
+import { visibleProjects, type ProjectListSort } from "@/lib/project-list";
+import { useActionSheet } from "@/lib/use-action-sheet";
 import { useT } from "@/lib/i18n";
+
+const SORT_OPTIONS: ProjectListSort[] = ["updated", "priority"];
 
 export default function ProjectsPage() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useT("projects");
+  const statusFilters = useProjectsViewStore((s) => s.statusFilters);
+  const priorityFilters = useProjectsViewStore((s) => s.priorityFilters);
+  const sort = useProjectsViewStore((s) => s.sort);
+  const setSort = useProjectsViewStore((s) => s.setSort);
+  const clearFilters = useProjectsViewStore((s) => s.clearFilters);
+  const { showActionSheetWithOptions } = useActionSheet();
+  const filterCount = statusFilters.length + priorityFilters.length;
 
   const { data, isLoading, error, refetch, isRefetching } = useQuery(
     projectListOptions(wsId),
   );
 
-  const sorted = useMemo(() => {
-    if (!data) return [];
-    return data.filter((p) => !p.archived_at).sort(
-      (a, b) =>
-        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+  const sorted = useMemo(
+    () => visibleProjects(data ?? [], { statusFilters, priorityFilters }, sort),
+    [data, statusFilters, priorityFilters, sort],
+  );
+
+  const openFilters = () => {
+    if (wsSlug) router.push(`/${wsSlug}/projects-filter`);
+  };
+
+  const openSort = () => {
+    showActionSheetWithOptions(
+      {
+        title: t("sort.title"),
+        options: [...SORT_OPTIONS.map((option) => t(`sort.${option}`)), t("common:actions.cancel")],
+        cancelButtonIndex: SORT_OPTIONS.length,
+      },
+      (index) => {
+        const selected = SORT_OPTIONS[index];
+        if (selected) setSort(selected);
+      },
     );
-  }, [data]);
+  };
 
   const goCreate = useCallback(() => {
     if (wsSlug) router.push(`/${wsSlug}/project/new`);
@@ -51,6 +78,31 @@ export default function ProjectsPage() {
   return (
     <View className="flex-1 bg-background">
       <Header title={t("navigation:tabs.projects")} right={<PlusButton onPress={goCreate} />} />
+      <View className="flex-row items-center justify-between gap-2 px-4 py-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={openFilters}
+          accessibilityLabel={t("filters.title")}
+          className={filterCount ? "bg-accent" : ""}
+        >
+          <Text>{t("filters.title")}{filterCount ? ` (${filterCount})` : ""}</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={openSort}
+          accessibilityLabel={t("sort.current", { order: t(`sort.${sort}`) })}
+          className="flex-shrink"
+        >
+          <Text numberOfLines={1}>{t(`sort.${sort}`)}</Text>
+        </Button>
+      </View>
+      {filterCount > 0 ? (
+        <Button variant="ghost" size="sm" className="self-start mx-4 mb-1" onPress={clearFilters}>
+          <Text>{t("filters.clear")}</Text>
+        </Button>
+      ) : null}
       {isLoading ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
@@ -66,8 +118,6 @@ export default function ProjectsPage() {
             <Text>{t("common:actions.retry")}</Text>
           </Button>
         </View>
-      ) : sorted.length === 0 ? (
-        <EmptyState onCreate={goCreate} />
       ) : (
         <FlatList
           data={sorted}
@@ -83,10 +133,22 @@ export default function ProjectsPage() {
               }}
             />
           )}
+          ListEmptyComponent={
+            filterCount > 0 ? (
+              <View className="flex-1 items-center justify-center px-6">
+                <Text className="text-sm text-muted-foreground text-center">
+                  {t("list.filtered_empty")}
+                </Text>
+              </View>
+            ) : (
+              <EmptyState onCreate={goCreate} />
+            )
+          }
           refreshControl={
             <RefreshControl refreshing={isRefetching} onRefresh={refetch} />
           }
           contentContainerClassName="pb-6"
+          contentContainerStyle={sorted.length === 0 ? { flexGrow: 1 } : undefined}
         />
       )}
     </View>

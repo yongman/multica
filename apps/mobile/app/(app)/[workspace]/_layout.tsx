@@ -20,6 +20,7 @@ import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { useNewIssueDraftResetOnWorkspaceChange } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
+import { useProjectsViewStore } from "@/data/stores/projects-view-store";
 import { useT } from "@/lib/i18n";
 
 /**
@@ -127,6 +128,7 @@ export default function WorkspaceLayout() {
 
   useEffect(() => {
     if (matched) {
+      useProjectsViewStore.getState().setWorkspace(matched.id);
       setCurrentWorkspace(matched.id, matched.slug);
     }
   }, [matched, setCurrentWorkspace]);
@@ -325,6 +327,7 @@ export default function WorkspaceLayout() {
         {/* Shared filter sheet for My Issues and the workspace Issues page —
             chooses the right view-store via `?scope=my|all` URL param. */}
         <Stack.Screen name="issues-filter" options={SHEET_OPTIONS} />
+        <Stack.Screen name="projects-filter" options={SHEET_OPTIONS} />
         {/* Chat session-switch sheet. */}
         <Stack.Screen name="chat-sessions" options={SHEET_OPTIONS} />
         {/* Workspace switcher — reached from the More popover's collapsed
