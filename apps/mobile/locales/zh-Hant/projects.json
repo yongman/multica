@@ -2,7 +2,18 @@
   "list": {
     "title": "專案",
     "empty": "還沒有專案",
+    "filtered_empty": "沒有符合篩選條件的專案",
     "search_placeholder": "搜尋專案…"
+  },
+  "filters": {
+    "title": "篩選",
+    "clear": "清除篩選"
+  },
+  "sort": {
+    "title": "專案排序",
+    "updated": "最近更新",
+    "priority": "優先順序",
+    "current": "排序：{{order}}"
   },
   "status": {
     "planned": "計劃中",

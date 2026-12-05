@@ -2,7 +2,18 @@
   "list": {
     "title": "Projects",
     "empty": "No projects yet",
+    "filtered_empty": "No projects match your filters",
     "search_placeholder": "Search projects..."
+  },
+  "filters": {
+    "title": "Filters",
+    "clear": "Clear filters"
+  },
+  "sort": {
+    "title": "Sort projects",
+    "updated": "Recently updated",
+    "priority": "Priority",
+    "current": "Sort: {{order}}"
   },
   "status": {
     "planned": "Planned",
