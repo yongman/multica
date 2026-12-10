@@ -20,7 +20,7 @@ import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { useNewIssueDraftResetOnWorkspaceChange } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
-import { useProjectsViewStore } from "@/data/stores/projects-view-store";
+import { setListPreferencesWorkspace } from "@/data/list-preferences";
 import { useT } from "@/lib/i18n";
 
 /**
@@ -128,7 +128,7 @@ export default function WorkspaceLayout() {
 
   useEffect(() => {
     if (matched) {
-      useProjectsViewStore.getState().setWorkspace(matched.id);
+      setListPreferencesWorkspace(matched.id);
       setCurrentWorkspace(matched.id, matched.slug);
     }
   }, [matched, setCurrentWorkspace]);

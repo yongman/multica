@@ -20,9 +20,10 @@ priority. Empty selections show all non-archived projects; **Clear filters**
 restores them. The sort menu switches between **Recently updated** and
 **Priority** (Urgent, High, Medium, Low, No priority). Equal priorities keep
 the recently updated order; equal timestamps keep their incoming order.
-Filters and sorting survive refresh and navigation during the session.
-Switching workspaces clears filters and keeps sorting; restarting the app
-restores the defaults.
+Issue list filters and scope, and project filters and sorting, survive app
+restarts on this device for the same account and server. Switching workspaces
+clears filters while keeping issue scope and project sorting. **Clear filters**
+is also saved and does not change scope or sorting.
 
 On Android, New issue opens in **Create with agent** each time. **Create manually**
 and **Create with agent** stay at the bottom of the form, above the system

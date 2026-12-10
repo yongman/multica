@@ -39,7 +39,6 @@ import {
   useIssuesViewStore,
   type IssuesScope,
 } from "@/data/stores/issues-view-store";
-import { useClearFiltersOnWorkspaceChange } from "@/lib/use-clear-filters-on-workspace-change";
 import { PRIORITY_LABEL } from "@/lib/issue-status";
 import { useT } from "@/lib/i18n";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
@@ -71,11 +70,6 @@ export default function IssuesPage() {
       params: { workspace: wsSlug, scope: "all" },
     });
   };
-
-  useClearFiltersOnWorkspaceChange(
-    useIssuesViewStore.getState().clearFilters,
-    wsId,
-  );
 
   const catalog = useIssueStatuses();
   const { sections, total, toggleSection, isLoading, error, refetch, isRefetching } = usePagedIssueSections(

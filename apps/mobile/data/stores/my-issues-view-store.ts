@@ -9,10 +9,8 @@
  * Empty filter array = "show all" (matches web's predicate semantics in
  * packages/views/issues/utils/filter.ts).
  *
- * No persist middleware in v1 — matches the existing mobile pattern
- * (auth-store / workspace-store use SecureStore manually for the few values
- * that need restart survival; everything else is in-memory). v2 can add
- * AsyncStorage persistence if cross-restart filter survival is desired.
+ * `data/list-preferences.ts` persists scope and filters with SecureStore,
+ * restoring them before authenticated routes mount.
  */
 import { create } from "zustand";
 import type { IssuePriority, IssueStatus } from "@multica/core/types";

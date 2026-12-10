@@ -20,10 +20,8 @@
  * Empty filter array = "show all" (matches web's predicate semantics in
  * packages/views/issues/utils/filter.ts).
  *
- * No persist middleware — filters are session-scoped. `clearFilters`
- * deliberately does NOT reset `scope` so a workspace switch keeps the
- * user on the same scope tab (web's URL-driven scope reset is incidental
- * to its routing model, not an invariant mobile should mirror).
+ * `data/list-preferences.ts` persists scope and filters. `clearFilters`
+ * deliberately keeps `scope` so a workspace switch stays on the same tab.
  */
 import { create } from "zustand";
 import type { IssuePriority, IssueStatus } from "@multica/core/types";
