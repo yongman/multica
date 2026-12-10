@@ -4,6 +4,8 @@ import type { Issue, IssueStatusEntry, IssueTableQuerySpec } from "@multica/core
 import { issueGroupsOptions, issueGroupRowsOptions } from "@/data/queries/issue-groups";
 import { sortIssueSections } from "./group-issues-by-status";
 
+const expandedByDefault = (status: string) => status !== "done" && status !== "cancelled";
+
 export function usePagedIssueSections(
   wsId: string | null,
   query: IssueTableQuerySpec,
@@ -12,7 +14,7 @@ export function usePagedIssueSections(
   const counts = useQuery(issueGroupsOptions(wsId, query));
   const scope = hashKey([wsId, query]);
   const [folds, setFolds] = useState<Record<string, Record<string, boolean>>>({});
-  const expanded = (status: string) => folds[scope]?.[status] ?? status !== "done";
+  const expanded = (status: string) => folds[scope]?.[status] ?? expandedByDefault(status);
 
   // A refreshed count snapshot can reflect moved/deleted rows. Discard its
   // previous cursor chain so those rows cannot survive in an old tail page.
@@ -40,7 +42,10 @@ export function usePagedIssueSections(
     const results = indexes.map((index) => pages[index]!);
     const unique = new Map<string, Issue>();
     for (const result of results) {
-      for (const row of result.data?.rows ?? []) unique.set(row.issue.id, row.issue);
+      for (const row of result.data?.rows ?? []) {
+        // Realtime may move a row before refreshed counts replace this page.
+        if (row.issue.status === status) unique.set(row.issue.id, row.issue);
+      }
     }
     const tail = results.at(-1);
     const nextCursor = tail?.data?.next_cursor;
@@ -78,7 +83,7 @@ export function usePagedIssueSections(
     refetch: counts.refetch,
     toggleSection: (status: string) => setFolds((current) => ({
       ...current,
-      [scope]: { ...current[scope], [status]: !(current[scope]?.[status] ?? status !== "done") },
+      [scope]: { ...current[scope], [status]: !(current[scope]?.[status] ?? expandedByDefault(status)) },
     })),
   };
 }
