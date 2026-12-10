@@ -10,7 +10,7 @@
  *
  * Status + Priority filters mirror web's MyIssuesHeader filter sub-menus.
  * Filter state lives in `useMyIssuesViewStore` and is cleared on workspace
- * change via the shared `useClearFiltersOnWorkspaceChange` hook.
+ * change by the workspace layout.
  */
 import { useMemo } from "react";
 import { Pressable, SectionList, View } from "react-native";
@@ -36,7 +36,6 @@ import type { MyIssuesScope } from "@/data/queries/issue-keys";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useMyIssuesViewStore } from "@/data/stores/my-issues-view-store";
-import { useClearFiltersOnWorkspaceChange } from "@/lib/use-clear-filters-on-workspace-change";
 import { PRIORITY_LABEL } from "@/lib/issue-status";
 import { useT } from "@/lib/i18n";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
@@ -72,11 +71,6 @@ export default function MyIssues() {
       params: { workspace: wsSlug, scope: "my" },
     });
   };
-
-  useClearFiltersOnWorkspaceChange(
-    useMyIssuesViewStore.getState().clearFilters,
-    wsId,
-  );
 
   const filter = useMemo(
     () => (userId ? buildMyIssuesFilter(scope, userId) : { assignee_id: "" }),

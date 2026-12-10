@@ -12,8 +12,8 @@ interface ProjectsViewState extends ProjectListFilters {
   clearFilters: () => void;
 }
 
-// Like the issue view stores, preferences survive navigation and refresh in
-// memory. Workspace changes clear filters while retaining the chosen sort.
+// data/list-preferences.ts persists these preferences with the issue filters.
+// Workspace changes clear filters while retaining the chosen sort.
 export const useProjectsViewStore = create<ProjectsViewState>((set) => ({
   workspaceId: null,
   statusFilters: [],

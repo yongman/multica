@@ -19,6 +19,7 @@ import { initializeServerConfig } from "./server-config-store";
 import { stopSessionConnections } from "./realtime/session-connections";
 import { clearNativeSessionCookies, initializeNativeSession } from "./native-session";
 import { retireTaskPush } from "./push/native";
+import { resetListPreferences, restoreListPreferences } from "./list-preferences";
 
 interface AuthState {
   user: User | null;
@@ -56,6 +57,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const user = await api.getMe();
       if (sessionEpochChanged(epoch)) return;
+      await restoreListPreferences(user.id);
+      if (sessionEpochChanged(epoch)) return;
       set({ user, isLoading: false });
     } catch (err) {
       if (sessionEpochChanged(epoch)) return;
@@ -91,6 +94,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     await setToken(token);
     if (sessionEpochChanged(epoch)) throw new Error("Server session changed");
     api.setToken(token);
+    await restoreListPreferences(user.id);
+    if (sessionEpochChanged(epoch)) throw new Error("Server session changed");
     set({ user });
     return user;
   },
@@ -100,6 +105,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     // below is async, so until it lands a concurrent read still returns the
     // token being removed — the epoch is what makes this instant.
     invalidateSessionEpoch();
+    resetListPreferences();
     retireTaskPush();
     api.resetSession();
     stopSessionConnections();

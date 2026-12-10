@@ -18,7 +18,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   if (!["development", "staging", "production"].includes(env)) {
     throw new Error(`Unsupported APP_ENV: ${env}`);
   }
-  const versionCode = Number(process.env.EXPO_ANDROID_VERSION_CODE ?? "9022");
+  const versionCode = Number(process.env.EXPO_ANDROID_VERSION_CODE ?? "9023");
   if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000) {
     throw new Error("EXPO_ANDROID_VERSION_CODE must be an integer from 1 to 2100000000");
   }

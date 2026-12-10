@@ -30,14 +30,18 @@ vi.mock("zustand", async (original) => {
 const disk = vi.hoisted(() => ({
   values: new Map<string, string>(),
   readConfig: null as Promise<string | null> | null,
+  readPreferences: null as Promise<string | null> | null,
   deleteToken: null as Promise<void> | null,
   failWrite: false,
   clearCookies: null as Promise<void> | null,
   cookieClears: 0,
 }));
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: vi.fn(async (key: string) =>
-    key === "multica_server_config" && disk.readConfig ? disk.readConfig : disk.values.get(key) ?? null),
+  getItemAsync: vi.fn(async (key: string) => {
+    if (key === "multica_server_config" && disk.readConfig) return disk.readConfig;
+    if (key.startsWith("multica_list_preferences_v1_") && disk.readPreferences) return disk.readPreferences;
+    return disk.values.get(key) ?? null;
+  }),
   setItemAsync: vi.fn(async (key: string, value: string) => {
     if (disk.failWrite) throw new Error("Storage unavailable");
     disk.values.set(key, value);
@@ -74,6 +78,7 @@ beforeEach(() => {
   vi.resetModules();
   disk.values = new Map([["multica_server_config", JSON.stringify(first)], ["multica_token", "a-token"]]);
   disk.readConfig = null;
+  disk.readPreferences = null;
   disk.deleteToken = null;
   disk.failWrite = false;
   disk.clearCookies = null;
@@ -83,6 +88,47 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("persistent instance/session isolation", () => {
+  it.each(["initialize", "verifyCode"] as const)(
+    "restores list preferences before %s exposes the user, and clears memory on logout",
+    async (action) => {
+      const { initializeServerConfig } = await import("./server-config-store");
+      await initializeServerConfig();
+      const read = deferred<string | null>();
+      disk.readPreferences = read.promise;
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json(
+        action === "initialize"
+          ? { id: "user-a" }
+          : { token: "new-token", user: { id: "user-a" } },
+      )));
+      const { useAuthStore } = await import("./auth-store");
+      const storage = await import("expo-secure-store");
+      const { useIssuesViewStore } = await import("./stores/issues-view-store");
+      const { useMyIssuesViewStore } = await import("./stores/my-issues-view-store");
+      const { useProjectsViewStore } = await import("./stores/projects-view-store");
+      const pending = action === "initialize"
+        ? useAuthStore.getState().initialize()
+        : useAuthStore.getState().verifyCode("user@example.test", "123456");
+      await vi.waitFor(() => expect(storage.getItemAsync).toHaveBeenCalledWith(
+        expect.stringMatching(/^multica_list_preferences_v1_/),
+      ));
+      expect(useAuthStore.getState().user).toBeNull();
+      read.resolve(JSON.stringify({
+        issues: { scope: "agents", statusFilters: ["custom-review"], priorityFilters: ["high"] },
+        myIssues: { scope: "created" },
+        projects: { workspaceId: "workspace-a", sort: "priority" },
+      }));
+      await pending;
+      expect(useAuthStore.getState().user?.id).toBe("user-a");
+      expect(useIssuesViewStore.getState().statusFilters).toEqual(["custom-review"]);
+      expect(useMyIssuesViewStore.getState().scope).toBe("created");
+      expect(useProjectsViewStore.getState().sort).toBe("priority");
+      await useAuthStore.getState().logout();
+      expect(useIssuesViewStore.getState().statusFilters).toEqual([]);
+      expect(useMyIssuesViewStore.getState().scope).toBe("assigned");
+      expect(useProjectsViewStore.getState().sort).toBe("updated");
+    },
+  );
+
   it.each(["chat", "inbox", "project", "comment"])("does not revive %s cache or failed-comment state after an actual server switch", async (kind) => {
     const { initializeServerConfig } = await import("./server-config-store");
     await initializeServerConfig();
