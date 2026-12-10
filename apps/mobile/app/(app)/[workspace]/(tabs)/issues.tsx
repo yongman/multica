@@ -5,7 +5,7 @@
  * priority filtering.
  *
  * Counts and independently paged status branches share server-side filters.
- * Done stays count-only until expanded.
+ * Done and Cancelled stay count-only until expanded.
  *
  * Differences vs My Issues (`(tabs)/my-issues.tsx`):
  *   - Workspace-wide list (all issues), not user-scoped.
