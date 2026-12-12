@@ -234,6 +234,7 @@
     "react": "React...",
     "copy": "Copy",
     "select_text": "Select text",
+    "select_text_hint": "Touch and hold a word, then drag the handles and tap Copy.",
     "copy_link": "Copy link",
     "resolve": "Resolve thread",
     "unresolve": "Reopen thread",

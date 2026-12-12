@@ -231,6 +231,7 @@
     "react": "回应...",
     "copy": "复制",
     "select_text": "选择文本",
+    "select_text_hint": "长按文字，拖动手柄调整选区，然后点按\"复制\"。",
     "copy_link": "复制链接",
     "resolve": "解决讨论",
     "unresolve": "重新打开讨论",
