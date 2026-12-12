@@ -231,6 +231,7 @@
     "react": "回應…",
     "copy": "複製",
     "select_text": "選擇文字",
+    "select_text_hint": "長按文字，拖曳控制點調整選取範圍，再點選「複製」。",
     "copy_link": "複製連結",
     "resolve": "解決討論",
     "unresolve": "重新開啟討論",
