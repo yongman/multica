@@ -7,7 +7,7 @@ import { issueWebUrl } from "@/lib/issue-web-url";
  * iOS cannot present the next ActionSheet while the first is dismissing.
  */
 import { useCallback, useState } from "react";
-import { Alert } from "react-native";
+import { Alert, Platform } from "react-native";
 import { useActionSheet } from "@/lib/use-action-sheet";
 import { router } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -160,7 +160,14 @@ export function useCommentLongPress(
             }
             return;
           case "select":
-            useCommentSelectStore.getState().setSelecting(entry.id);
+            if (Platform.OS === "android" && wsSlug) {
+              router.push({
+                pathname: "/[workspace]/issue/[id]/comment/[commentId]/select-text",
+                params: { workspace: wsSlug, id: issueId, commentId: entry.id },
+              });
+            } else {
+              useCommentSelectStore.getState().setSelecting(entry.id);
+            }
             return;
           case "copyLink": {
             if (!commentLink) return;
