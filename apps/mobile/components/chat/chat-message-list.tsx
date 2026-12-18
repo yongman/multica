@@ -8,7 +8,7 @@
  * without adding a border that would shift the layout.
  */
 import { memo, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
@@ -33,6 +33,7 @@ import { formatElapsedMs, formatMessageTime } from "@/lib/format-elapsed";
 import { cn } from "@/lib/utils";
 import { useChatSelectStore } from "@/data/chat-select-store";
 import { useChatMessageLongPress } from "./message-long-press";
+import { ChatTextSelection } from "./chat-text-selection";
 import { ChatEmptyState } from "./chat-empty-state";
 import { ChatTimeline } from "./chat-timeline";
 // Reuse the comment thread's standalone attachment list — same design web
@@ -93,6 +94,9 @@ export function ChatMessageList({
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to the list cells / bubble long-press wrappers normally.
   const selectingId = useChatSelectStore((s) => s.selectingId);
+  // Android keeps a snapshot outside recycled rows so incoming messages and
+  // optimistic ID replacements cannot move the native selection handles.
+  const [selection, setSelection] = useState<string | null>(null);
   // A wakeup turn's input is the runtime's, not a message the person wrote;
   // its content is withheld, so it would render as an empty bubble.
   const messages = useMemo(
@@ -119,18 +123,15 @@ export function ChatMessageList({
     [messages],
   );
 
-  if (loading && messages.length === 0) {
-    return (
+  if (messages.length === 0) {
+    // Rolling back the only pending message hides the modal. Discard its
+    // snapshot here so a retry in the same session cannot reopen it.
+    if (selection !== null) setSelection(null);
+    return loading ? (
       <View className="flex-1 items-center justify-center">
         <ActivityIndicator />
       </View>
-    );
-  }
-
-  if (messages.length === 0) {
-    // Empty new-chat state. Lives here (rather than the parent screen) so
-    // the empty state and the rendered list share spacing/layout rules.
-    return (
+    ) : (
       <ChatEmptyState
         hasSessions={hasSessions}
         agent={agent}
@@ -173,18 +174,13 @@ export function ChatMessageList({
       disabled={!selectingId}
       style={{ flex: 1 }}
     >
-    {/* `key` on first message id forces remount on session switch so
-        `startRenderingFromBottom` re-fires and we land at the new
-        session's bottom (instead of inheriting the previous session's
-        scroll position). Cheap because sessions are switched, not
-        re-rendered every keystroke. */}
     <FlashList
-      key={messages[0]?.id ?? "empty"}
       data={messages}
       keyExtractor={(m) => m.id}
       renderItem={({ item }) => (
         <MessageRow
           message={item}
+          onSelectText={setSelection}
           onQuickAction={onQuickAction}
           quickActionsDisabled={quickActionsDisabled}
         />
@@ -204,7 +200,7 @@ export function ChatMessageList({
               />
             ) : null}
             {queuedMessages.map((row) => (
-              <QueuedMessageRow key={row.task_id} message={row} />
+              <QueuedMessageRow key={row.task_id} message={row} onSelectText={setSelection} />
             ))}
           </View>
         ) : null
@@ -240,6 +236,9 @@ export function ChatMessageList({
       keyboardShouldPersistTaps="handled"
     />
     </Pressable>
+    {selection !== null ? (
+      <ChatTextSelection content={selection} onClose={() => setSelection(null)} />
+    ) : null}
     </ImageSequenceProvider>
   );
 }
@@ -255,10 +254,20 @@ function MessageSeparator() {
  * web and desktop. Once its turn starts the server row returns to the
  * transcript in this position.
  */
-function QueuedMessageRow({ message }: { message: QueuedChatMessage }) {
+function QueuedMessageRow({
+  message,
+  onSelectText,
+}: {
+  message: QueuedChatMessage;
+  onSelectText: (content: string) => void;
+}) {
   const { t } = useT("chat");
   const { colorScheme } = useColorScheme();
-  return (
+  const longPress = useChatMessageLongPress(
+    { id: message.task_id, content: message.content },
+    onSelectText,
+  );
+  const body = (
     <View className="self-end max-w-[80%] items-end gap-1 opacity-60">
       <View
         className="gap-1.5 rounded-xl border-2 border-transparent bg-muted px-3.5 py-2"
@@ -268,6 +277,7 @@ function QueuedMessageRow({ message }: { message: QueuedChatMessage }) {
           <Markdown
             content={message.content}
             attachments={message.attachments}
+            selectable={Platform.OS !== "android"}
             compact
           />
         ) : null}
@@ -288,14 +298,18 @@ function QueuedMessageRow({ message }: { message: QueuedChatMessage }) {
       </View>
     </View>
   );
+  if (Platform.OS !== "android" || !message.content.trim()) return body;
+  return <Pressable onLongPress={longPress.onLongPress}>{body}</Pressable>;
 }
 
 const MessageRow = memo(function MessageRow({
   message,
+  onSelectText,
   onQuickAction,
   quickActionsDisabled,
 }: {
   message: ChatMessage;
+  onSelectText: (content: string) => void;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
 }) {
@@ -305,7 +319,7 @@ const MessageRow = memo(function MessageRow({
   const isSelecting = useChatSelectStore(
     (s) => s.selectingId === message.id,
   );
-  const longPress = useChatMessageLongPress(message);
+  const longPress = useChatMessageLongPress(message, onSelectText);
 
   if (isFailure) {
     return (

@@ -39,6 +39,8 @@ export default defineConfig({
       "components/issue/pickers/assignee-picker-body.test.ts",
       "components/issue/pickers/mention-picker-body.test.ts",
       "components/issue/new-issue-form.test.ts",
+      "components/chat/chat-message-list.test.ts",
+      "components/chat/message-long-press.test.ts",
       "components/composer/message-composer.test.ts",
       "components/auth/task-push-bridge.test.ts",
     ],

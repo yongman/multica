@@ -8,6 +8,7 @@
  * Mirrors the comment actions without sharing their business operations.
  */
 import { useCallback, useState } from "react";
+import { Platform } from "react-native";
 import { useActionSheet } from "@/lib/use-action-sheet";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
@@ -16,7 +17,8 @@ import { useChatSelectStore } from "@/data/chat-select-store";
 import { useT } from "@/lib/i18n";
 
 export function useChatMessageLongPress(
-  message: ChatMessage,
+  message: Pick<ChatMessage, "id" | "content">,
+  onSelectText: (content: string) => void,
 ): { onLongPress: () => void; isPressed: boolean } {
   const [isPressed, setIsPressed] = useState(false);
   const { showActionSheetWithOptions } = useActionSheet();
@@ -65,12 +67,16 @@ export function useChatMessageLongPress(
             }
             return;
           case "select":
-            useChatSelectStore.getState().setSelecting(message.id);
+            if (Platform.OS === "android") {
+              onSelectText(message.content);
+            } else {
+              useChatSelectStore.getState().setSelecting(message.id);
+            }
             return;
         }
       },
     );
-  }, [message, t, showActionSheetWithOptions]);
+  }, [message, onSelectText, t, showActionSheetWithOptions]);
 
   return { onLongPress, isPressed };
 }
