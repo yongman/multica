@@ -123,18 +123,15 @@ export function ChatMessageList({
     [messages],
   );
 
-  if (loading && messages.length === 0) {
-    return (
+  if (messages.length === 0) {
+    // Rolling back the only pending message hides the modal. Discard its
+    // snapshot here so a retry in the same session cannot reopen it.
+    if (selection !== null) setSelection(null);
+    return loading ? (
       <View className="flex-1 items-center justify-center">
         <ActivityIndicator />
       </View>
-    );
-  }
-
-  if (messages.length === 0) {
-    // Empty new-chat state. Lives here (rather than the parent screen) so
-    // the empty state and the rendered list share spacing/layout rules.
-    return (
+    ) : (
       <ChatEmptyState
         hasSessions={hasSessions}
         agent={agent}
