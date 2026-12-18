@@ -532,6 +532,7 @@ export default function ChatTab() {
         className="flex-1"
       >
         <ChatMessageList
+          key={activeSessionId}
           messages={visibleMessages}
           loading={messagesLoading}
           hasSessions={sessions.length > 0}
