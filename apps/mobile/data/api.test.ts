@@ -271,6 +271,44 @@ describe("api.sendChatMessage steering", () => {
 describe("native attachment metadata", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps the upload binding fields and returns a usable attachment id", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
+      id: "attachment-1",
+      workspace_id: "workspace-1",
+      issue_id: "issue-1",
+      comment_id: null,
+      filename: "report.txt",
+      url: "/uploads/report.txt",
+      download_url: "/api/attachments/attachment-1/download",
+      content_type: "text/plain",
+      size_bytes: 12,
+      created_at: "2026-12-20T00:00:00Z",
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.uploadFile(
+      { uri: "file:///report.txt", name: "report.txt", type: "text/plain" },
+      { issueId: "issue-1" },
+    )).resolves.toMatchObject({ id: "attachment-1", filename: "report.txt" });
+
+    const body = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    expect(body.get("issue_id")).toBe("issue-1");
+    expect(body.get("comment_id")).toBeNull();
+  });
+
+  it("rejects an upload response without an attachment id", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      id: "",
+      filename: "report.txt",
+      url: "/uploads/report.txt",
+    })));
+
+    await expect(api.uploadFile(
+      { uri: "file:///report.txt", name: "report.txt", type: "text/plain" },
+      { issueId: "issue-1" },
+    )).rejects.toMatchObject({ message: "Upload response invalid" });
+  });
+
   it("falls back to the validated inline URL when the optional download-intent field drifts", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
       id: "attachment-1", filename: "report.txt", url: "/uploads/report.txt",

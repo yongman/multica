@@ -1411,9 +1411,11 @@ class ApiClient {
       method: "POST", body: formData,
     }, true);
     const parsed = AttachmentSchema.safeParse(json);
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.id.trim() === "") {
       console.error(`[api] ← shape mismatch ${path}`, {
-        error: parsed.error.message,
+        error: parsed.success
+          ? "upload response did not include an attachment id"
+          : parsed.error.message,
       });
       throw new ApiError("Upload response invalid", 0, json);
     }

@@ -148,6 +148,9 @@ export function useCreateComment(issueId: string) {
       qc.invalidateQueries({
         queryKey: issueKeys.timeline(wsId, issueId),
       });
+      qc.invalidateQueries({
+        queryKey: issueKeys.attachments(wsId, issueId),
+      });
     },
   });
 }
