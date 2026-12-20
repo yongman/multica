@@ -21,6 +21,7 @@ import {
   Platform,
   ScrollView,
   TextInput,
+  ToastAndroid,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
@@ -61,9 +62,14 @@ import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useNewIssueDraftStore } from "@/data/stores/new-issue-draft-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
+  getLastUsedCreator,
+  saveLastUsedCreator,
+} from "@/data/last-used-creator";
+import {
   buildQuickCreateRequest,
   getIssueCreators,
 } from "@/lib/issue-creators";
+import type { IssueCreator } from "@/lib/issue-creators";
 import { useMentionInput } from "@/lib/use-mention-input";
 import { newIssueMentionMaxHeight } from "@/lib/new-issue-layout";
 import { useT } from "@/lib/i18n";
@@ -125,6 +131,10 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
   const [prompt, setPrompt] = useState("");
   const [contentHeight, setContentHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
+  const [lastUsedCreatorPreference, setLastUsedCreatorPreference] = useState<{
+    scope: string;
+    creator: IssueCreator | null;
+  } | null>(null);
   const submitting = useRef(false);
   const description = useMentionInput();
   // Attribute chips (status / priority / assignee / due date / project)
@@ -140,13 +150,6 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
   const creator = useNewIssueDraftStore((s) => s.creator);
   const resetDraft = useNewIssueDraftStore((s) => s.reset);
 
-  useEffect(() => {
-    resetDraft(initialProject);
-    return () => {
-      resetDraft();
-    };
-  }, [initialProject, resetDraft]);
-
   const createIssue = useCreateIssue();
   const quickCreate = useQuickCreateIssue();
   const isSubmitting = createIssue.isPending || quickCreate.isPending;
@@ -161,6 +164,29 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
   const projectUnavailable =
     !!projectId && (!selectedProject || !!selectedProject.archived_at);
   const userId = useAuthStore((state) => state.user?.id ?? null);
+  const creatorPreferenceScope = JSON.stringify([userId, wsId]);
+  const lastUsedCreator =
+    lastUsedCreatorPreference?.scope === creatorPreferenceScope
+      ? lastUsedCreatorPreference.creator
+      : null;
+
+  useEffect(() => {
+    resetDraft(initialProject);
+    let cancelled = false;
+    void getLastUsedCreator(userId, wsId).then((savedCreator) => {
+      if (!cancelled) {
+        setLastUsedCreatorPreference({
+          scope: creatorPreferenceScope,
+          creator: savedCreator,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      resetDraft();
+    };
+  }, [creatorPreferenceScope, initialProject, resetDraft, userId, wsId]);
+
   const agents = useQuery({
     ...agentListOptions(wsId),
     enabled: !!wsId && agentMode,
@@ -193,6 +219,12 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
     agents.isError || members.isError || squads.isError || runtimes.isError;
   const waitingForCreators =
     !agents.data || !members.data || !squads.data || !runtimes.data;
+  const lastUsedCreatorIsAvailable =
+    lastUsedCreator?.type === "squad"
+      ? available.squads.some((squad) => squad.id === lastUsedCreator.id)
+      : lastUsedCreator
+        ? available.agents.some((agent) => agent.id === lastUsedCreator.id)
+        : false;
   const agentRequest =
     agentMode && !creatorListFailed && !waitingForCreators
       ? buildQuickCreateRequest(creator, prompt, available, projectId)
@@ -202,6 +234,26 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
     !projectUnavailable &&
     (agentMode ? !!agentRequest : !!title.trim());
 
+  useEffect(() => {
+    if (
+      !lastUsedCreator ||
+      creator ||
+      creatorListFailed ||
+      waitingForCreators
+    ) {
+      return;
+    }
+    if (lastUsedCreatorIsAvailable) {
+      useNewIssueDraftStore.getState().setCreator(lastUsedCreator);
+    }
+  }, [
+    creator,
+    creatorListFailed,
+    lastUsedCreator,
+    lastUsedCreatorIsAvailable,
+    waitingForCreators,
+  ]);
+
   async function onSubmit() {
     if (!canSubmit || submitting.current) return;
     submitting.current = true;
@@ -209,6 +261,10 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
     try {
       if (agentRequest) {
         await quickCreate.mutateAsync(agentRequest);
+        await saveLastUsedCreator(userId, wsId, {
+          type: creator!.type,
+          id: creator!.id,
+        });
       } else {
         await createIssue.mutateAsync({
           title: title.trim(),
@@ -224,7 +280,17 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
       }
       if (!sessionEpochChanged(epoch) && navigation.isFocused()) {
         router.back();
-        if (agentMode) Alert.alert(t("new.agent_sent"), t("new.agent_inbox"));
+        if (agentMode) {
+          if (Platform.OS === "android") {
+            ToastAndroid.showWithGravity(
+              t("new.agent_inbox"),
+              ToastAndroid.LONG,
+              ToastAndroid.BOTTOM,
+            );
+          } else {
+            Alert.alert(t("new.agent_sent"), t("new.agent_inbox"));
+          }
+        }
       }
     } catch (err) {
       submitting.current = false;
