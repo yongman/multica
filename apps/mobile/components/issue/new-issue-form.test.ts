@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { ReactElement, ReactNode } from "react";
-import { Alert } from "react-native";
+import { Alert, ToastAndroid } from "react-native";
 import { router } from "expo-router";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { Agent, Project, RuntimeDevice, Squad } from "@multica/core/types";
@@ -42,6 +42,11 @@ vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
   Alert: { alert: vi.fn() },
   Keyboard: { dismiss: vi.fn() },
+  ToastAndroid: {
+    BOTTOM: "bottom",
+    LONG: "long",
+    showWithGravity: vi.fn(),
+  },
   Platform: {
     get OS() {
       return state.platform;
@@ -252,6 +257,7 @@ beforeEach(() => {
   state.quickCreate.mockReset().mockResolvedValue(undefined);
   vi.mocked(router.back).mockClear();
   vi.mocked(Alert.alert).mockClear();
+  vi.mocked(ToastAndroid.showWithGravity).mockClear();
 });
 afterEach(() => {
   for (const unsubscribe of cleanup.splice(0)) unsubscribe();
@@ -296,7 +302,12 @@ describe("new issue regression wiring (native drawing mocked)", () => {
       });
       expect(state.createIssue).not.toHaveBeenCalled();
       expect(router.back).toHaveBeenCalledOnce();
-      expect(Alert.alert).toHaveBeenCalledWith("new.agent_sent", "new.agent_inbox");
+      expect(ToastAndroid.showWithGravity).toHaveBeenCalledWith(
+        "new.agent_inbox",
+        "long",
+        "bottom",
+      );
+      expect(Alert.alert).not.toHaveBeenCalled();
     },
   );
 
