@@ -8,12 +8,31 @@
  * Key conventions:
  *   - Real session id (UUID) for any existing session
  *   - DRAFT_NEW_SESSION sentinel for the not-yet-created new-chat input
+ *   - projectChatScope for a private project conversation
  */
 import { create } from "zustand";
+import type { ChatPendingTask } from "@multica/core/types";
+import type { ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
 
 export const DRAFT_NEW_SESSION = "__new__";
 
+export interface ProjectSendIntent {
+  content: string;
+  attachmentIds: string[];
+  explicitQueue: boolean;
+}
+
+interface ProjectSubmission extends ProjectSendIntent {
+  queue: boolean;
+  submissionId: string;
+}
+
 interface ChatDraftsState {
+  attachments: Record<string, ComposerAttachmentItem[]>;
+  setAttachments: (scope: string, items: ComposerAttachmentItem[]) => void;
+  submissions: Record<string, ProjectSubmission>;
+  prepareSubmission: (scope: string, intent: ProjectSendIntent, task?: ChatPendingTask) => ProjectSubmission;
+  acceptSubmission: (scope: string, id: string) => void;
   drafts: Record<string, string>;
   setDraft: (sessionId: string, text: string) => void;
   clearDraft: (sessionId: string) => void;
@@ -24,6 +43,42 @@ interface ChatDraftsState {
 
 export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   drafts: {},
+  attachments: {},
+  setAttachments: (scope, items) => {
+    const attachments = { ...get().attachments };
+    if (items.length) attachments[scope] = items;
+    else delete attachments[scope];
+    set({ attachments });
+  },
+  submissions: {},
+  // The accepted send itself can change can_supplement before a lost
+  // receipt is retried. Match the user's action before deriving wire mode.
+  prepareSubmission: (scope, intent, task) => {
+    const { submissions } = get();
+    const previous = submissions[scope];
+    // After an explicit Queue, Send may be the only remaining button.
+    const queueAvailable = !!task?.task_id && task.can_supplement !== false;
+    if (previous?.content === intent.content &&
+      (previous.explicitQueue === intent.explicitQueue || (previous.explicitQueue && !queueAvailable)) &&
+      previous.attachmentIds.length === intent.attachmentIds.length &&
+      previous.attachmentIds.every((id, index) => id === intent.attachmentIds[index])) {
+      return previous;
+    }
+    const submission = {
+      ...intent,
+      attachmentIds: [...intent.attachmentIds],
+      queue: intent.explicitQueue || (!!task?.task_id && task.can_supplement === false),
+      submissionId: globalThis.expo.uuidv4(),
+    };
+    set({ submissions: { ...submissions, [scope]: submission } });
+    return submission;
+  },
+  acceptSubmission: (scope, id) => {
+    const submissions = { ...get().submissions };
+    if (submissions[scope]?.submissionId !== id) return;
+    delete submissions[scope];
+    set({ submissions });
+  },
   setDraft: (sessionId, text) => {
     const current = get().drafts;
     // Skip the set when the value is identical — Zustand would still emit

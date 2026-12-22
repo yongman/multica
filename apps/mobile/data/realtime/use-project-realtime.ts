@@ -8,7 +8,7 @@
  * strategy").
  *
  * Handles:
- *   - project:updated → replace detail cache (payload is full Project).
+ *   - project:updated → replace detail or refresh it on ID-only activity.
  *   - project:deleted → drop detail + resources, then fire `onDeleted` so
  *                       the screen pops back instead of stranding the user
  *                       on a 404 page.
@@ -25,6 +25,7 @@ import type { Issue } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
 import { projectKeys } from "@/data/queries/projects";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
+import { refreshQuery } from "./query-refresh";
 import {
   clearProjectDetail,
   patchProjectDetail,
@@ -54,6 +55,12 @@ export function useProjectRealtime(
       return [
         // Project-level events
         ws.on("project:updated", (payload) => {
+          if (!("project" in payload)) {
+            if (payload.project_id === projectId) {
+              void refreshQuery(qc, projectKeys.detail(wsId, projectId));
+            }
+            return;
+          }
           if (payload.project.id !== projectId) return;
           patchProjectDetail(qc, wsId, payload.project);
         }),

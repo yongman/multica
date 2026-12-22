@@ -16,6 +16,7 @@ import type {
   AgentTask,
   Attachment,
   ChatMessage,
+  ChatMessagesPage,
   ChatPendingTask,
   ChatSession,
   Comment,
@@ -158,6 +159,10 @@ export const EMPTY_ISSUE_LABELS_RESPONSE: IssueLabelsResponse = {
 };
 
 export const ProjectSchema = z.object({
+  lead_agent_id: z.string().nullish().catch(undefined),
+  chat_session_id: z.string().nullish().catch(undefined),
+  chat_session_owner_id: z.string().nullish(),
+  archived_at: z.string().nullish(),
   id: z.string(),
   workspace_id: z.string(),
   title: z.string(),
@@ -247,6 +252,8 @@ export const EMPTY_LIST_PROJECT_RESOURCES_RESPONSE: ListProjectResourcesResponse
 // fields mobile keys behaviour on — `id` and `chat_session_id` — are required.
 
 export const ChatSessionSchema: z.ZodType<ChatSession> = z.object({
+  project_id: z.string().nullish().catch(undefined),
+  is_project_main: z.boolean().optional().catch(false),
   id: z.string(),
   workspace_id: z.string().default(""),
   agent_id: z.string().default(""),
@@ -268,8 +275,9 @@ export const ChatSessionListSchema = z.array(ChatSessionSchema).default([]);
 
 export const EMPTY_CHAT_SESSION_LIST: ChatSession[] = [];
 
-// `attachments` carried for parity rendering only — v1 doesn't author them on
-// mobile. AttachmentSchema is reused as-is.
+const ChatMessageKindSchema = z.enum([
+  "message", "no_response", "wakeup", "project_kickoff", "project_checkin", "project_notice",
+]);
 export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(),
   chat_session_id: z.string(),
@@ -283,7 +291,7 @@ export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   attachments: z.array(AttachmentSchema).optional(),
   failure_reason: z.string().nullable().optional(),
   elapsed_ms: z.number().nullable().optional(),
-  message_kind: z.enum(["message", "no_response", "wakeup"]).catch("message").optional(),
+  message_kind: ChatMessageKindSchema.catch("message").optional(),
   // One malformed optional suggestion must not erase an otherwise valid
   // conversation. The server validates these too; this is mixed-version and
   // corrupted-cache defense at the mobile boundary.
@@ -298,7 +306,18 @@ export const ChatMessageListSchema = z.array(ChatMessageSchema).default([]);
 
 export const EMPTY_CHAT_MESSAGE_LIST: ChatMessage[] = [];
 
+export const ChatMessagesPageSchema = z.object({
+  messages: z.array(ChatMessageSchema),
+  limit: z.number(),
+  has_more: z.boolean(),
+  next_cursor: z.object({ created_at: z.string().min(1), id: z.string().min(1) }).nullish(),
+}).refine((page) => !page.has_more || !!page.next_cursor);
+
+export type ChatCursor = NonNullable<ChatMessagesPage["next_cursor"]>;
+
 const ChatQueuedTaskSchema = z.object({
+  message_kind: ChatMessageKindSchema.optional(),
+  wakeup_id: z.string().optional(),
   task_id: z.string(),
   status: z.string().default("queued"),
   created_at: z.string().default(""),
@@ -321,6 +340,8 @@ export const ChatPendingTaskSchema: z.ZodType<ChatPendingTask> = z.object({
   status: z.string().optional(),
   created_at: z.string().optional(),
   supports_queue: z.boolean().optional(),
+  wait_reason: z.string().optional().catch(undefined),
+  can_supplement: z.boolean().optional().catch(undefined),
   queued_tasks: ChatQueuedTasksSchema.optional(),
 }).loose();
 
@@ -529,6 +550,7 @@ export const EMPTY_USER: User = {
 };
 
 export const WorkspaceSchema: z.ZodType<Workspace> = z.object({
+  feature_flags: z.record(z.string(), z.boolean()).optional().catch(undefined),
   id: z.string(),
   name: z.string().default(""),
   slug: z.string().default(""),

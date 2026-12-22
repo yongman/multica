@@ -14,7 +14,7 @@ import { getServerConfig } from "@/data/server-config-store";
  * confirmation via `Alert.alert` per iOS HIG (destructive actions need
  * a second tap).
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -29,6 +29,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ProjectChat } from "@/components/project/project-chat";
 import { ProjectHeaderCard } from "@/components/project/project-header-card";
 import { ProjectPropertiesSection } from "@/components/project/project-properties-section";
 import { ProjectRelatedIssues } from "@/components/project/project-related-issues";
@@ -53,7 +55,8 @@ import { useActionSheet } from "@/lib/use-action-sheet";
 
 export default function ProjectDetail() {
   const { showActionSheetWithOptions } = useActionSheet();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, workspace } = useLocalSearchParams<{ id: string; workspace: string }>();
+  const [tab, setTab] = useState("details");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const qc = useQueryClient();
@@ -192,6 +195,18 @@ export default function ProjectDetail() {
             : undefined,
         }}
       />
+      {project && !projectMissing && !detail.error && (
+        <Tabs value={tab} onValueChange={setTab} className="mx-4 my-2">
+          <TabsList className="w-full">
+            <TabsTrigger value="details" className="flex-1">
+              <Text>{t("chat.details")}</Text>
+            </TabsTrigger>
+            <TabsTrigger value="chat" className="flex-1">
+              <Text>{t("chat.title")}</Text>
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
       {detail.isLoading ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
@@ -210,6 +225,13 @@ export default function ProjectDetail() {
             <Text>{t("common:actions.retry")}</Text>
           </Button>
         </View>
+      ) : tab === "chat" && wsId && userId && workspace === wsSlug && project.id === id ? (
+        <ProjectChat
+          key={`${wsId}:${userId}:${id}`}
+          workspaceId={wsId}
+          userId={userId}
+          project={project}
+        />
       ) : (
         <ScrollView
           contentContainerClassName="pb-10"

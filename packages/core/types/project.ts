@@ -120,6 +120,10 @@ export interface ProjectActivityPage {
 }
 
 export interface Project {
+  /** The private workbench binding is independent of the project lead property. */
+  lead_agent_id?: string | null;
+  chat_session_id?: string | null;
+  chat_session_owner_id?: string | null;
   id: string;
   workspace_id: string;
   title: string;

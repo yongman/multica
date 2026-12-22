@@ -46,6 +46,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { Alert, Keyboard, Pressable, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -56,7 +57,8 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { api, MAX_FILE_SIZE } from "@/data/api";
-import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
+import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
+import { mentionsFor, useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { composerActions } from "@/lib/composer-actions";
@@ -94,6 +96,8 @@ interface Props {
   /** Push target for the `@` button. The picker route reads /
    *  writes `useMentionDraftStore` directly. */
   mentionPickerPath: Href;
+  /** Project conversations share this scope with their controlled text draft. */
+  mentionScope?: string;
 
   /** Attachment upload context — forwarded to `api.uploadFile`. Comment
    *  passes `issueId`; chat omits both (uploads are session-scoped via
@@ -148,6 +152,8 @@ interface Props {
   manageKeyboard?: boolean;
 }
 
+const emptyAttachments: ComposerAttachmentItem[] = [];
+
 function makeLocalId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -174,6 +180,7 @@ function serializeMentions(chips: MentionChip[]): string {
 export function MessageComposer({
   onSubmit,
   mentionPickerPath,
+  mentionScope,
   uploadContext,
   placeholder,
   pillLabel,
@@ -201,8 +208,24 @@ export function MessageComposer({
   const mentionPickerOpen = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [internalText, setInternalText] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [localAttachments, setLocalAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  // The project tab can unmount during upload or send. Resolve functional
+  // updates against the latest items, including edits from a reopened tab.
+  const projectAttachments = useChatDraftsStore((s) =>
+    mentionScope ? s.attachments[mentionScope] : undefined,
+  );
+  const attachments = mentionScope ? projectAttachments ?? emptyAttachments : localAttachments;
+  const setAttachments = useCallback((update: SetStateAction<ComposerAttachmentItem[]>) => {
+    if (!mentionScope) {
+      setLocalAttachments(update);
+      return;
+    }
+    const store = useChatDraftsStore.getState();
+    const current = store.attachments[mentionScope] ?? emptyAttachments;
+    store.setAttachments(mentionScope, typeof update === "function" ? update(current) : update);
+  }, [mentionScope]);
 
   // Hybrid controlled / uncontrolled pattern (React-canonical). Chat
   // passes `value`/`onChangeText` for cross-session draft persistence;
@@ -221,17 +244,25 @@ export function MessageComposer({
     [isControlled, controlledOnChange],
   );
 
-  const mentions = useMentionDraftStore((s) => s.mentions);
+  const mentions = useMentionDraftStore((s) => mentionsFor(s, mentionScope));
   const removeMention = useMentionDraftStore((s) => s.remove);
   const clearMentions = useMentionDraftStore((s) => s.clear);
+  const mounted = useRef(true);
 
-  // Drop mention draft on composer unmount so navigating away doesn't
-  // leak chips into the next composer's session.
+  // Show a restored draft without opening the keyboard. Keep the editor
+  // expanded if the user deletes the last character to start over.
+  if (mentionScope && !disabled && !expanded && (text || mentions.length || attachments.length)) {
+    setExpanded(true);
+  }
+
+  // Only unscoped composers share their chips with the next screen.
   useEffect(() => {
+    mounted.current = true;
     return () => {
-      clearMentions();
+      mounted.current = false;
+      if (!mentionScope) clearMentions();
     };
-  }, [clearMentions]);
+  }, [clearMentions, mentionScope]);
 
   useFocusEffect(
     useCallback(() => {
@@ -307,10 +338,22 @@ export function MessageComposer({
     // typing tick doesn't double-include them. Restored on rejection.
     setText("");
     setAttachments([]);
-    clearMentions();
+    clearMentions(mentionScope);
     setSubmitting(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
+    // A second composer can own this same draft before the request settles.
+    // Even typing and then clearing it should supersede the old rollback.
+    let edited = false;
+    const unsubscribe = mentionScope && isControlled ? [
+      useChatDraftsStore.subscribe((next, prev) => {
+        if (next.drafts[mentionScope] !== prev.drafts[mentionScope] ||
+          next.attachments[mentionScope] !== prev.attachments[mentionScope]) edited = true;
+      }),
+      useMentionDraftStore.subscribe((next, prev) => {
+        if (next.scoped[mentionScope] !== prev.scoped[mentionScope]) edited = true;
+      }),
+    ] : [];
     try {
       await onSubmit({
         content,
@@ -318,7 +361,7 @@ export function MessageComposer({
         mentions: mentionsSnap,
         queue,
       });
-      if (sessionEpochChanged(epoch)) return;
+      if (sessionEpochChanged(epoch) || !mounted.current) return;
       // Success → fully exit composing mode. Explicit triple-step
       // because a missing blur leaves the keyboard up; missing
       // Keyboard.dismiss races on iOS when focus is in-flight; missing
@@ -327,22 +370,27 @@ export function MessageComposer({
       Keyboard.dismiss();
       setExpanded(false);
     } catch {
-      if (sessionEpochChanged(epoch)) return;
-      setText(textSnap);
+      if (sessionEpochChanged(epoch) || edited) return;
+      if (mounted.current || isControlled) setText(textSnap);
+      if (!mounted.current && !mentionScope) return;
       setAttachments(attachmentsSnap);
       mentionsSnap.forEach((m) =>
-        useMentionDraftStore.getState().toggle(m),
+        useMentionDraftStore.getState().toggle(m, mentionScope),
       );
     } finally {
-      if (!sessionEpochChanged(epoch)) setSubmitting(false);
+      unsubscribe.forEach((stop) => stop());
+      if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
     }
   }, [
     canSend,
     text,
     mentions,
     attachments,
+    setAttachments,
+    isControlled,
     setText,
     clearMentions,
+    mentionScope,
     onSubmit,
   ]);
 
@@ -426,7 +474,7 @@ export function MessageComposer({
       name: filename,
       type: mimeType,
     });
-  }, [startUpload, t]);
+  }, [startUpload, setAttachments, t]);
 
   const onFilePress = useCallback(async () => {
     const epoch = currentSessionEpoch();
@@ -463,7 +511,7 @@ export function MessageComposer({
       name: picked.name,
       type: mimeType,
     });
-  }, [startUpload, t]);
+  }, [startUpload, setAttachments, t]);
 
   const onRemoveAttachment = useCallback((localId: string) => {
     setAttachments((prev) => prev.filter((it) => it.localId !== localId));
@@ -593,7 +641,7 @@ export function MessageComposer({
             <ComposerAttachmentRow
               mentions={mentions}
               attachments={attachments}
-              onRemoveMention={removeMention}
+              onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
               onRemoveAttachment={onRemoveAttachment}
               onRetryAttachment={onRetryAttachment}
             />

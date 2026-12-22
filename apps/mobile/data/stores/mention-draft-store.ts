@@ -6,15 +6,13 @@
  * that opened it. Same pattern as how label / assignee pickers
  * communicate with their issue-detail screen — except those write straight
  * to a mutation (durable state), while this store holds purely client-side
- * draft state until the composer either sends or unmounts.
+ * draft state.
  *
- * Scope is intentionally narrow: ONE slot (mentions). Attachments stay as
- * local composer state because no route outside the composer needs to
- * touch them.
+ * Project conversations may open above a still-mounted chat or comment.
+ * Give them independent slots shared only with their own picker route.
  *
- * Lifecycle: composer's `useEffect` cleanup calls `clear()` so navigating
- * to another issue starts with an empty mention array. Send success also
- * clears.
+ * Shared chips clear on unmount. Project chips follow their scoped text
+ * through tab switches and clear on submit or logout.
  */
 import { create } from "zustand";
 
@@ -38,28 +36,36 @@ function sameMention(
 
 interface State {
   mentions: MentionChipDraft[];
-  /** Add or remove by (type, id). Picker uses this — selecting an
-   *  already-selected row removes it (label-picker idiom). */
-  toggle: (mention: MentionChipDraft) => void;
-  remove: (type: MentionTargetType, id: string) => void;
-  clear: () => void;
+  scoped: Record<string, MentionChipDraft[]>;
+  toggle: (mention: MentionChipDraft, scope?: string) => void;
+  remove: (type: MentionTargetType, id: string, scope?: string) => void;
+  clear: (scope?: string) => void;
+}
+
+const empty: MentionChipDraft[] = [];
+export function mentionsFor(state: State, scope?: string) {
+  return scope ? state.scoped[scope] ?? empty : state.mentions;
+}
+
+function replaceMentions(state: State, scope: string | undefined, mentions: MentionChipDraft[]) {
+  if (!scope) return { mentions };
+  const scoped = { ...state.scoped };
+  if (mentions.length) scoped[scope] = mentions;
+  else delete scoped[scope];
+  return { scoped };
 }
 
 export const useMentionDraftStore = create<State>((set) => ({
   mentions: [],
-  toggle: (mention) =>
-    set((s) => {
-      const existing = s.mentions.some((m) => sameMention(m, mention));
-      if (existing) {
-        return {
-          mentions: s.mentions.filter((m) => !sameMention(m, mention)),
-        };
-      }
-      return { mentions: [...s.mentions, mention] };
-    }),
-  remove: (type, id) =>
-    set((s) => ({
-      mentions: s.mentions.filter((m) => !sameMention(m, { type, id })),
-    })),
-  clear: () => set({ mentions: [] }),
+  scoped: {},
+  toggle: (mention, scope) => set((state) => {
+    const current = mentionsFor(state, scope);
+    const included = current.some((item) => sameMention(item, mention));
+    const next = included ? current.filter((item) => !sameMention(item, mention)) : [...current, mention];
+    return replaceMentions(state, scope, next);
+  }),
+  remove: (type, id, scope) => set((state) => replaceMentions(
+    state, scope, mentionsFor(state, scope).filter((item) => !sameMention(item, { type, id })),
+  )),
+  clear: (scope) => set((state) => replaceMentions(state, scope, [])),
 }));

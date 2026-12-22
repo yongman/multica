@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "./api";
+import { sendProjectMessage } from "./queries/chat";
+import { useChatDraftsStore } from "./stores/chat-drafts-store";
 import { EMPTY_ISSUE_FALLBACK } from "./schemas";
 
 // api.ts refuses to load without a base URL; set it before the import runs.
@@ -336,5 +338,107 @@ describe("native attachment preview content", () => {
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+});
+
+describe("private project chat API", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const signal = new AbortController().signal;
+  const cursor = { created_at: "2026-12-20T10:00:00.123456789+08:00", id: "boundary" };
+
+  it.each([false, true])("replays a lost acceptance after pending state changes (initially queued=%s)", async (queued) => {
+    vi.stubGlobal("expo", { uuidv4: () => crypto.randomUUID() });
+    useChatDraftsStore.setState({ submissions: {} });
+    const binding = {
+      workspaceId: "workspace", projectId: "project", userId: "owner", role: "member" as const,
+      agentId: "lead", sessionId: "session",
+    };
+    const intent = { content: "next", attachmentIds: [crypto.randomUUID()], explicitQueue: false };
+    const busy = { task_id: "active", status: "queued", can_supplement: false, supports_queue: true };
+    // Model the server receipt lookup before inserting either row. A reused
+    // key with a changed fingerprint must conflict, not silently replay.
+    const receipts = new Map<string, { body: string; message_id: string; task_id: string }>();
+    const messages: string[] = [];
+    const tasks: string[] = [];
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://api.example.test/api/chat/sessions/session/messages");
+      const body = String(init.body);
+      const { submission_id, content, attachment_ids, steer } = JSON.parse(body);
+      const receipt = receipts.get(submission_id);
+      if (receipt) {
+        if (receipt.body !== body) return Response.json({}, { status: 409 });
+        return Response.json(receipt);
+      }
+      expect(content).toBe(intent.content);
+      expect(attachment_ids).toEqual(intent.attachmentIds);
+      expect(steer).toBe(!queued);
+      const accepted = { body, message_id: crypto.randomUUID(), task_id: crypto.randomUUID() };
+      messages.push(accepted.message_id);
+      tasks.push(accepted.task_id);
+      receipts.set(submission_id, accepted);
+      if (messages.length === 1) throw new TypeError("Lost response");
+      return Response.json(accepted);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const initial = queued ? busy : {};
+    await expect(sendProjectMessage(binding, intent, initial)).rejects.toThrow();
+    const retry = await sendProjectMessage(binding, { ...intent, attachmentIds: [...intent.attachmentIds] },
+      queued ? {} : { ...busy, task_id: tasks[0] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(messages).toEqual([retry.message_id]);
+    expect(tasks).toEqual([retry.task_id]);
+    const next = await sendProjectMessage(binding, intent, initial);
+    expect(messages).toEqual([retry.message_id, next.message_id]);
+    expect(tasks).toEqual([retry.task_id, next.task_id]);
+  });
+
+  it("reads the bound session and passes both cursor fields without losing timestamp precision", async () => {
+    workspace.slug = "current";
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "sid", project_id: "pid", is_project_main: true }))
+      .mockResolvedValueOnce(Response.json({ messages: [], limit: 50, has_more: true, next_cursor: cursor }))
+      .mockResolvedValueOnce(Response.json({ messages: [], limit: 50, has_more: false }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.getChatSession("sid", signal)).toMatchObject({ project_id: "pid", is_project_main: true });
+    const page = await api.listProjectChatPage("sid", null, signal);
+    await api.listProjectChatPage("sid", page.next_cursor!, signal);
+    expect(fetch.mock.calls[0][0]).toBe("https://api.example.test/api/chat/sessions/sid");
+    expect(fetch.mock.calls[1][0]).toBe("https://api.example.test/api/chat/sessions/sid/messages/page?limit=50");
+    const params = new URL(String(fetch.mock.calls[2][0])).searchParams;
+    expect(params.get("before_created_at")).toBe(cursor.created_at);
+    expect(params.get("before_id")).toBe(cursor.id);
+    expect(fetch.mock.calls[2][1]?.headers).toMatchObject({ "X-Workspace-Slug": "current" });
+  });
+
+  it("falls back to the full transcript only for a first-page 404", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json([{ id: "one", chat_session_id: "sid" }]))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.listProjectChatPage("sid", null, signal)).toMatchObject({ has_more: false, messages: [{ id: "one" }] });
+    expect(fetch.mock.calls[1][0]).toBe("https://api.example.test/api/chat/sessions/sid/messages");
+    await expect(api.listProjectChatPage("sid", cursor, signal)).rejects.toMatchObject({ status: 404 });
+    await expect(api.listProjectChatPage("sid", null, signal)).rejects.toMatchObject({ status: 403 });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects malformed sessions and incomplete pages", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ project_id: "pid" }))
+      .mockResolvedValueOnce(Response.json({ limit: 50, has_more: true, messages: [] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.getChatSession("sid", signal)).toBeNull();
+    await expect(api.listProjectChatPage("sid", null, signal)).rejects.toThrow("Invalid chat history page");
+  });
+
+  it("sends an idempotency key with attachments and explicit queue intent", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ message_id: "m", task_id: "t" }));
+    vi.stubGlobal("fetch", fetch);
+    await api.sendChatMessage("sid", "next", { submissionId: "retry", attachmentIds: ["file"], queue: true });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      submission_id: "retry", attachment_ids: ["file"], content: "next", steer: false,
+    });
   });
 });

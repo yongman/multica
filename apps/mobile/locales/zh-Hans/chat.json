@@ -51,6 +51,7 @@
   "status": {
     "offline": "离线",
     "reconnecting": "重新连接中",
+    "waiting_directory": "等待工作目录可用",
     "queued": "排队中",
     "starting": "启动中",
     "thinking": "思考中",

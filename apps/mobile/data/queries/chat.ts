@@ -14,14 +14,32 @@
  * overrides freshness to backfill whenever its selected task becomes active.
  * Reconnect invalidates are scoped to each owning realtime hook.
  */
-import { queryOptions } from "@tanstack/react-query";
-import type { TaskMessagePayload } from "@multica/core/types";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import type { ChatPendingTask, TaskMessagePayload } from "@multica/core/types";
+import { useChatDraftsStore, type ProjectSendIntent } from "@/data/stores/chat-drafts-store";
+import type { ChatCursor } from "@/data/schemas";
+import { projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
 import { api } from "@/data/api";
+
+export async function sendProjectMessage(
+  binding: ProjectChatBinding,
+  intent: ProjectSendIntent,
+  task?: ChatPendingTask,
+) {
+  const scope = projectChatScope(binding);
+  const store = useChatDraftsStore.getState();
+  const submission = store.prepareSubmission(scope, intent, task);
+  const response = await api.sendChatMessage(binding.sessionId, submission.content, submission);
+  store.acceptSubmission(scope, submission.submissionId);
+  return response;
+}
 
 export const chatKeys = {
   all: (wsId: string | null) => ["chat", wsId] as const,
   sessions: (wsId: string | null) =>
     [...chatKeys.all(wsId), "sessions"] as const,
+  projectSession: (scope: string) => ["chat", "project-session", scope] as const,
+  projectHistory: (scope: string) => ["chat", "project-history", scope] as const,
   messages: (sessionId: string) => ["chat", "messages", sessionId] as const,
   pendingTask: (sessionId: string) =>
     ["chat", "pending-task", sessionId] as const,
@@ -101,4 +119,25 @@ export const runTranscriptMessagesOptions = (taskId: string | null | undefined) 
     // A cached cancelled run may predate the final flush. Also backfill when
     // the initial issue/task lookup resolves after this observer mounted.
     staleTime: 0,
+  });
+
+export const projectSessionOptions = (binding: ProjectChatBinding) =>
+  queryOptions({
+    queryKey: chatKeys.projectSession(projectChatScope(binding)),
+    queryFn: ({ signal }) => api.getChatSession(binding.sessionId, signal),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+
+// Keep paged project history separate from the Chat tab's flat message cache.
+export const projectHistoryOptions = (binding: ProjectChatBinding) =>
+  infiniteQueryOptions({
+    queryKey: chatKeys.projectHistory(projectChatScope(binding)),
+    initialPageParam: null as ChatCursor | null,
+    queryFn: ({ pageParam, signal }) => api.listProjectChatPage(binding.sessionId, pageParam, signal),
+    getNextPageParam: (page) => page.has_more ? page.next_cursor : undefined,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   });

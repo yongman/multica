@@ -24,7 +24,7 @@ import { useT } from "@/lib/i18n";
 type Mode = "comment" | "chat";
 
 export default function MentionPickerRoute() {
-  const { mode: rawMode } = useLocalSearchParams<{ mode?: string }>();
+  const { mode: rawMode, mentionScope } = useLocalSearchParams<{ mode?: string; mentionScope?: string }>();
   const { t } = useT("issues");
   const mode: Mode = rawMode === "chat" ? "chat" : "comment";
   const placeholder =
@@ -32,5 +32,5 @@ export default function MentionPickerRoute() {
       ? t("picker.reference_issue")
       : t("picker.search_people_issues");
   const query = useNativeSearchBar(placeholder, { autoFocus: true });
-  return <MentionPickerBody mode={mode} query={query} />;
+  return <MentionPickerBody mentionScope={mentionScope} mode={mode} query={query} />;
 }

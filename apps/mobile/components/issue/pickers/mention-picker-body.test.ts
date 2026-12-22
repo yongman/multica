@@ -37,8 +37,9 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
 }));
 vi.mock("@/data/stores/mention-draft-store", async (original) => {
-  const { useMentionDraftStore: store } = await original<typeof import("@/data/stores/mention-draft-store")>();
+  const { useMentionDraftStore: store, mentionsFor } = await original<typeof import("@/data/stores/mention-draft-store")>();
   return {
+    mentionsFor,
     useMentionDraftStore: Object.assign(
       (select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()),
       store,
@@ -89,4 +90,19 @@ it("keeps agents without a bound runtime disabled", () => {
   const row = list.props.renderItem({ item: { kind: "agent", agent: { ...agent, runtime_id: "" } } });
   expect(row.props.disabled).toBe(true);
   expect(router.back).not.toHaveBeenCalled();
+});
+
+it("keeps project issue mentions out of other conversations and the comment composer", () => {
+  vi.mocked(router.back).mockImplementation(() => {});
+  const ordinary = { type: "member" as const, id: member.user_id, name: member.name };
+  useMentionDraftStore.getState().toggle(ordinary);
+  const list = MentionPickerBody({ query: "", mode: "chat", mentionScope: "project-one" });
+  list.props.renderItem({ item: { kind: "issue", issue } }).props.onPress();
+  const state = useMentionDraftStore.getState();
+  expect(state.scoped["project-one"]).toEqual([{ type: "issue", id: issue.id, name: issue.identifier }]);
+  expect(state.scoped["project-two"]).toBeUndefined();
+  expect(state.mentions).toEqual([ordinary]);
+  state.clear("project-one");
+  expect(useMentionDraftStore.getState().scoped).toEqual({});
+  expect(useMentionDraftStore.getState().mentions).toEqual([ordinary]);
 });

@@ -24,7 +24,10 @@ export type ChatMessageKind =
   | "no_response"
   | "onboarding_kickoff"
   | "onboarding_opening"
-  | "wakeup";
+  | "wakeup"
+  | "project_kickoff"
+  | "project_checkin"
+  | "project_notice";
 
 /**
  * A concise follow-up offered by an assistant reply. `label` is rendered in
@@ -89,6 +92,7 @@ export interface ChatChannelSource {
 }
 
 export interface ChatSession {
+  is_project_main?: boolean;
   id: string;
   workspace_id: string;
   agent_id: string;
@@ -288,6 +292,7 @@ export interface ChatDraftRestoresResponse {
  * so the timer survives refresh / reopen without "resetting to 0s".
  */
 export interface ChatQueuedTask {
+  message_kind?: ChatMessageKind;
   task_id: string;
   status: string;
   created_at: string;

@@ -163,7 +163,9 @@ function ActiveStatusPill({ pendingTask, taskMessages = [], availability }: Prop
         ? "running"
         : pendingTask?.status;
   const elapsedSec = Math.max(0, Math.floor((now - anchorMs) / 1000));
-  const stage = pickStage(status, taskMessages, availability, t);
+  const stage = pendingTask?.status === "waiting_local_directory"
+    ? { label: pendingTask.wait_reason || t("chat:status.waiting_directory") }
+    : pickStage(status, taskMessages, availability, t);
 
   return (
     <View

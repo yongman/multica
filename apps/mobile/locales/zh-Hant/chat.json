@@ -51,6 +51,7 @@
   "status": {
     "offline": "離線",
     "reconnecting": "重新連線中",
+    "waiting_directory": "等待工作目錄可用",
     "queued": "排隊中",
     "starting": "啟動中",
     "thinking": "思考中",

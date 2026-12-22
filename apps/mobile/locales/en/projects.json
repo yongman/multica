@@ -1,4 +1,17 @@
 {
+  "chat": {
+    "details": "Details",
+    "title": "Lead Agent chat",
+    "private": "Private chat with {{name}}",
+    "unavailable": "Project chat is unavailable on this server or workspace.",
+    "forbidden": "You don’t have access to this private project chat.",
+    "unconfigured": "Set a Lead Agent on the web or desktop app to start chatting.",
+    "failed": "Couldn’t load the conversation.",
+    "refresh": "Sync failed. Tap to retry.",
+    "older": "Load earlier messages",
+    "empty": "No messages yet",
+    "starter": "Review this project’s goals and suggest next steps"
+  },
   "list": {
     "title": "Projects",
     "empty": "No projects yet",

@@ -20,6 +20,7 @@ import type {
   AgentTask,
   Attachment,
   ChatMessage,
+  ChatMessagesPage,
   ChatPendingTask,
   ChatSession,
   Comment,
@@ -96,6 +97,8 @@ import {
   AttachmentListSchema,
   AttachmentSchema,
   ChatMessageListSchema,
+  ChatMessagesPageSchema,
+  type ChatCursor,
   CommentSchema,
   ChatPendingTaskSchema,
   ChatSessionListSchema,
@@ -1178,8 +1181,37 @@ class ApiClient {
 
   // --- Chat ---
   // Mirrors the surface area of packages/core/api/client.ts chat methods.
-  // v1 omits getChatSession + updateChatSession (rename) — see the v1 cut
-  // list in /Users/qingnaiyuan/.claude/plans/plan-velvety-puddle.md.
+  async getChatSession(id: string, signal: AbortSignal) {
+    return this.fetchValidated<ChatSession | null>(
+      `/api/chat/sessions/${encodeURIComponent(id)}`,
+      ChatSessionSchema, null, { signal },
+    );
+  }
+
+  async listProjectChatPage(
+    sessionId: string,
+    before: ChatCursor | null,
+    signal: AbortSignal,
+  ): Promise<ChatMessagesPage> {
+    const query = new URLSearchParams({ limit: "50" });
+    if (before) {
+      query.set("before_created_at", before.created_at);
+      query.set("before_id", before.id);
+    }
+    try {
+      const page = await this.fetchValidated<ChatMessagesPage | null>(
+        `/api/chat/sessions/${sessionId}/messages/page?${query}`,
+        ChatMessagesPageSchema, null, { signal },
+      );
+      if (!page) throw new ApiError("Invalid chat history page", 0);
+      return page;
+    } catch (error) {
+      // Only the first page of a verified session can use the legacy endpoint.
+      if (before || !(error instanceof ApiError) || error.status !== 404) throw error;
+      const messages = await this.listChatMessages(sessionId, { signal });
+      return { messages, has_more: false, limit: messages.length };
+    }
+  }
 
   async listChatSessions(
     opts?: { signal?: AbortSignal },
@@ -1238,7 +1270,7 @@ class ApiClient {
   async sendChatMessage(
     sessionId: string,
     content: string,
-    opts?: { attachmentIds?: string[]; queue?: boolean },
+    opts?: { attachmentIds?: string[]; queue?: boolean; submissionId?: string },
   ): Promise<SendChatMessageResponse> {
     // Strict parse — we need task_id + created_at to anchor the optimistic
     // StatusPill. Fallback would silently break the elapsed-time timer.
@@ -1253,8 +1285,9 @@ class ApiClient {
     // a capable daemon) and queues otherwise; older servers ignore the field
     // and queue. `queue: true` is the explicit next-turn send. Same contract
     // as web's `packages/core/api/client.ts`.
-    const body: { content: string; steer: boolean; attachment_ids?: string[] } = {
+    const body: { content: string; steer: boolean; attachment_ids?: string[]; submission_id?: string } = {
       content,
+      submission_id: opts?.submissionId,
       steer: opts?.queue !== true,
     };
     if (opts?.attachmentIds && opts.attachmentIds.length > 0) {
