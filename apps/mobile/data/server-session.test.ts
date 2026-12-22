@@ -230,12 +230,17 @@ describe("persistent instance/session isolation", () => {
     const { queryClient } = await import("./query-client");
     const { registerSessionConnection } = await import("./realtime/session-connections");
     const { useChatDraftsStore } = await import("./stores/chat-drafts-store");
+    const { useMentionDraftStore } = await import("./stores/mention-draft-store");
     const { changeServerConfig } = await import("./server-session");
     api.setToken("a-token");
     useAuthStore.setState({ user: { id: "user-a" } as never });
     await useWorkspaceStore.getState().setCurrentWorkspace("workspace-a", "a");
     queryClient.setQueryData(["private"], "old data");
     useChatDraftsStore.getState().setDraft("draft-a", "old draft");
+    useChatDraftsStore.getState().setAttachments("draft-a", [{
+      localId: "local", localUri: "file:///a", filename: "a", mimeType: "text/plain", status: "completed", id: "file",
+    }]);
+    useMentionDraftStore.getState().toggle({ type: "issue", id: "issue", name: "OLD-1" }, "draft-a");
     const stopped = vi.fn();
     registerSessionConnection(stopped);
     const late = deferred<Response>();
@@ -259,6 +264,8 @@ describe("persistent instance/session isolation", () => {
     expect(useAuthStore.getState().user).toBeNull();
     expect(queryClient.getQueryData(["private"])).toBeUndefined();
     expect(useChatDraftsStore.getState().drafts).toEqual({});
+    expect(useChatDraftsStore.getState().attachments).toEqual({});
+    expect(useMentionDraftStore.getState().scoped).toEqual({});
     expect(useWorkspaceStore.getState().currentWorkspaceSlug).toBeNull();
     for (const call of fetch.mock.calls) {
       expect((call[1] as RequestInit).signal?.aborted).toBe(true);

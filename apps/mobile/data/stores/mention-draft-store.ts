@@ -6,14 +6,13 @@
  * that opened it. Same pattern as how label / assignee pickers
  * communicate with their issue-detail screen — except those write straight
  * to a mutation (durable state), while this store holds purely client-side
- * draft state until the composer either sends or unmounts.
+ * draft state.
  *
  * Project conversations may open above a still-mounted chat or comment.
  * Give them independent slots shared only with their own picker route.
  *
- * Lifecycle: composer's `useEffect` cleanup calls `clear()` so navigating
- * to another issue starts with an empty mention array. Send success also
- * clears.
+ * Shared chips clear on unmount. Project chips follow their scoped text
+ * through tab switches and clear on submit or logout.
  */
 import { create } from "zustand";
 

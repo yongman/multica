@@ -3,9 +3,17 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { router } from "expo-router";
 import { MessageComposer } from "./message-composer";
+import { ChatComposer } from "@/components/chat/chat-composer";
+import { ComposerAttachmentRow } from "@/components/issue/composer-attachment-row";
+import { sendProjectMessage } from "@/data/queries/chat";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
+import { projectChatScope } from "@/lib/project-chat";
+
+vi.hoisted(() => {
+  process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
+});
 
 const hooks = vi.hoisted(() => ({
   setters: [] as ReturnType<typeof vi.fn>[],
@@ -28,8 +36,13 @@ vi.mock("react", async (original) => ({
   },
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" }, Networking: { clearCookies: (done: () => void) => done() },
   Alert: {}, Keyboard: { dismiss: vi.fn() }, Pressable: "Pressable", TextInput: "TextInput", View: "View",
 }));
+vi.mock("react-native-reanimated", () => ({}));
+vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => null, useWorkspaceStore: () => "test" }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1" } } }));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: "KeyboardStickyView" }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
@@ -43,8 +56,9 @@ vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
 }));
 vi.mock("expo-image-picker", () => ({}));
-vi.mock("expo-document-picker", () => ({}));
-vi.mock("@/data/api", () => ({ api: {}, MAX_FILE_SIZE: 1000 }));
+vi.mock("expo-document-picker", () => ({
+  getDocumentAsync: async () => ({ canceled: false, assets: [{ uri: "file:///test", name: "test.txt" }] }),
+}));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
 vi.mock("@/components/ui/icon-button", () => ({ IconButton: "IconButton" }));
 vi.mock("@/components/issue/composer-attachment-row", () => ({ ComposerAttachmentRow: "ComposerAttachmentRow" }));
@@ -54,6 +68,10 @@ vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
 vi.mock("@/data/stores/mention-draft-store", async (original) => {
   const { useMentionDraftStore: store, mentionsFor } = await original<typeof import("@/data/stores/mention-draft-store")>();
   return { mentionsFor, useMentionDraftStore: Object.assign((select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store) };
+});
+vi.mock("@/data/stores/chat-drafts-store", async (original) => {
+  const { useChatDraftsStore: store } = await original<typeof import("@/data/stores/chat-drafts-store")>();
+  return { useChatDraftsStore: Object.assign((select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store) };
 });
 
 function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => boolean): ReactElement<P> | undefined {
@@ -67,7 +85,7 @@ function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => 
 }
 
 function findButton(node: ReactNode, label: string) {
-  return findElement<{ accessibilityLabel?: string; onPress: () => void }>(
+  return findElement<{ accessibilityLabel?: string; onPress: () => void | Promise<void> }>(
     node, (element) => element.props.accessibilityLabel === label,
   )!;
 }
@@ -99,8 +117,8 @@ beforeEach(() => {
   hooks.cleanups = [];
   hooks.focusEffects = [];
   vi.clearAllMocks();
-  useMentionDraftStore.getState().clear();
-  useChatDraftsStore.setState({ drafts: {} });
+  useMentionDraftStore.setState(useMentionDraftStore.getInitialState());
+  useChatDraftsStore.setState(useChatDraftsStore.getInitialState());
 });
 
 afterEach(() => {
@@ -219,3 +237,135 @@ it.each([
   await request.catch(() => {});
   expect(useChatDraftsStore.getState().drafts[scope]).toBe(expected);
 });
+
+const binding = {
+  workspaceId: "workspace", userId: "owner", role: "member" as const,
+  projectId: "project", agentId: "lead", sessionId: "session",
+};
+const scope = projectChatScope(binding);
+const issue = { type: "issue" as const, id: "issue", name: "TEST-1" };
+
+function unmount() {
+  hooks.cleanups.splice(0).forEach((cleanup) => cleanup());
+  hooks.setters = [];
+}
+
+function renderProject(
+  onSend: Parameters<typeof ChatComposer>[0]["onSend"],
+  task?: Parameters<typeof sendProjectMessage>[2],
+  draftScope = scope,
+) {
+  hooks.setters = [];
+  const chat = ChatComposer({
+    mentionScope: draftScope,
+    value: useChatDraftsStore.getState().drafts[draftScope] ?? "",
+    onChangeText: (text) => useChatDraftsStore.getState().setDraft(draftScope, text),
+    sending: !!task?.task_id,
+    allowSendWhileSending: task?.supports_queue,
+    canSupplement: task?.can_supplement,
+    onStop: vi.fn(),
+    onSend,
+  });
+  const tree = MessageComposer(chat.props);
+  const row = findElement<Parameters<typeof ComposerAttachmentRow>[0]>(
+    tree, (element) => element.type === ComposerAttachmentRow,
+  );
+  return { tree, chips: row?.props };
+}
+
+it.each(["text", "attachment", "mention", "explicit queue"])(
+  "replays the complete %s POST from the reopened composer after a lost receipt",
+  async (variant) => {
+    vi.stubGlobal("expo", { uuidv4: () => crypto.randomUUID() });
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    const posts: string[] = [];
+    const receipt = { task_id: "accepted", message_id: "message" };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("/upload-file")) {
+        return Response.json({ id: "file", filename: "test.txt", url: "mc://file/file" });
+      }
+      expect(url).toBe("https://api.example.test/api/chat/sessions/session/messages");
+      posts.push(String(init.body));
+      if (posts.length === 1) throw new TypeError("Lost receipt");
+      return Response.json(receipt, { status: 201 });
+    });
+    let task: Parameters<typeof sendProjectMessage>[2] = variant === "explicit queue"
+      ? { task_id: "active", supports_queue: true, can_supplement: true }
+      : {};
+    let request!: ReturnType<typeof sendProjectMessage>;
+    const send: Parameters<typeof ChatComposer>[0]["onSend"] = async (content, attachmentIds, options) => {
+      request = sendProjectMessage(binding, { content, attachmentIds, explicitQueue: !!options?.queue }, task);
+      await request;
+    };
+    useChatDraftsStore.getState().setDraft(scope, " Owner message ");
+    if (variant === "mention") useMentionDraftStore.getState().toggle(issue, scope);
+    if (variant === "attachment") {
+      await findButton(renderProject(send).tree, "composer.upload_file").props.onPress();
+    }
+    const first = renderProject(send, task);
+    findButton(first.tree, variant === "explicit queue" ? "composer.queue" : "composer.send").props.onPress();
+    unmount();
+    expect(useChatDraftsStore.getState().drafts[scope]).toBeUndefined();
+    expect(useChatDraftsStore.getState().attachments[scope]).toBeUndefined();
+    expect(useMentionDraftStore.getState().scoped[scope]).toBeUndefined();
+    await expect(request).rejects.toThrow("Lost receipt");
+    await vi.waitFor(() => expect(useChatDraftsStore.getState().drafts[scope]).toBe(" Owner message "));
+
+    task = { ...receipt, status: "queued", can_supplement: false, supports_queue: true };
+    const reopened = renderProject(send, task);
+    if (variant === "attachment") {
+      expect(reopened.chips?.attachments).toMatchObject([{ id: "file", filename: "test.txt", status: "completed" }]);
+    }
+    if (variant === "mention") expect(reopened.chips?.mentions).toEqual([issue]);
+    expect(JSON.parse(posts[0])).toEqual({
+      content: variant === "mention" ? "[TEST-1](mention://issue/issue) Owner message" : "Owner message",
+      submission_id: expect.any(String),
+      steer: variant !== "explicit queue",
+      ...(variant === "attachment" ? { attachment_ids: ["file"] } : {}),
+    });
+    const retry = findButton(reopened.tree, "composer.send");
+    expect(retry.props).toMatchObject({ disabled: false });
+    retry.props.onPress();
+    await expect(request).resolves.toMatchObject(receipt);
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(useChatDraftsStore.getState().submissions[scope]).toBeUndefined();
+    expect(renderProject(send, task).chips).toBeUndefined();
+  },
+);
+
+it.each(["file", "file cleared", "issue", "issue cleared", "no edit"])(
+  "respects chip edits when an earlier project send fails after reopening (%s)",
+  async (edit) => {
+    const store = useChatDraftsStore.getState();
+    const file = {
+      localId: "old", localUri: "file:///old", filename: "old", mimeType: "text/plain",
+      status: "completed" as const, id: "file",
+    };
+    store.setDraft(scope, "original");
+    store.setAttachments(scope, [file]);
+    useMentionDraftStore.getState().toggle(issue, scope);
+    let reject!: (error: Error) => void;
+    const request = new Promise<void>((_, fail) => { reject = fail; });
+    const send = () => request;
+    findButton(renderProject(send).tree, "composer.send").props.onPress();
+    unmount();
+    const newFile = { ...file, localId: "new", id: "new" };
+    const newIssue = { ...issue, id: "new" };
+    if (edit.startsWith("file")) store.setAttachments(scope, [newFile]);
+    if (edit.startsWith("issue")) useMentionDraftStore.getState().toggle(newIssue, scope);
+    const reopened = renderProject(send);
+    if (edit === "file cleared") reopened.chips!.onRemoveAttachment("new");
+    if (edit === "issue cleared") reopened.chips!.onRemoveMention("issue", "new");
+    reject(new Error("Lost receipt"));
+    await new Promise((done) => setTimeout(done, 0));
+    unmount();
+    const { chips } = renderProject(send);
+    expect(useChatDraftsStore.getState().drafts[scope]).toBe(edit === "no edit" ? "original" : undefined);
+    expect(chips?.attachments ?? []).toEqual(edit === "no edit" ? [file] : edit === "file" ? [newFile] : []);
+    expect(chips?.mentions ?? []).toEqual(edit === "no edit" ? [issue] : edit === "issue" ? [newIssue] : []);
+    for (const field of ["workspaceId", "userId", "projectId", "agentId", "sessionId"]) {
+      const other = projectChatScope({ ...binding, [field]: "other" });
+      expect(renderProject(send, undefined, other).chips).toBeUndefined();
+    }
+  },
+);

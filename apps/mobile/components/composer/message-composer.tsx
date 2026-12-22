@@ -46,6 +46,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { Alert, Keyboard, Pressable, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -151,6 +152,8 @@ interface Props {
   manageKeyboard?: boolean;
 }
 
+const emptyAttachments: ComposerAttachmentItem[] = [];
+
 function makeLocalId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -205,8 +208,24 @@ export function MessageComposer({
   const mentionPickerOpen = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [internalText, setInternalText] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [localAttachments, setLocalAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  // The project tab can unmount during upload or send. Resolve functional
+  // updates against the latest items, including edits from a reopened tab.
+  const projectAttachments = useChatDraftsStore((s) =>
+    mentionScope ? s.attachments[mentionScope] : undefined,
+  );
+  const attachments = mentionScope ? projectAttachments ?? emptyAttachments : localAttachments;
+  const setAttachments = useCallback((update: SetStateAction<ComposerAttachmentItem[]>) => {
+    if (!mentionScope) {
+      setLocalAttachments(update);
+      return;
+    }
+    const store = useChatDraftsStore.getState();
+    const current = store.attachments[mentionScope] ?? emptyAttachments;
+    store.setAttachments(mentionScope, typeof update === "function" ? update(current) : update);
+  }, [mentionScope]);
 
   // Hybrid controlled / uncontrolled pattern (React-canonical). Chat
   // passes `value`/`onChangeText` for cross-session draft persistence;
@@ -230,13 +249,18 @@ export function MessageComposer({
   const clearMentions = useMentionDraftStore((s) => s.clear);
   const mounted = useRef(true);
 
-  // Drop mention draft on composer unmount so navigating away doesn't
-  // leak chips into the next composer's session.
+  // Show a restored draft without opening the keyboard. Keep the editor
+  // expanded if the user deletes the last character to start over.
+  if (mentionScope && !disabled && !expanded && (text || mentions.length || attachments.length)) {
+    setExpanded(true);
+  }
+
+  // Only unscoped composers share their chips with the next screen.
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      clearMentions(mentionScope);
+      if (!mentionScope) clearMentions();
     };
   }, [clearMentions, mentionScope]);
 
@@ -321,11 +345,15 @@ export function MessageComposer({
     // A second composer can own this same draft before the request settles.
     // Even typing and then clearing it should supersede the old rollback.
     let edited = false;
-    const unsubscribe = mentionScope && isControlled
-      ? useChatDraftsStore.subscribe((next, prev) => {
-          if (next.drafts[mentionScope] !== prev.drafts[mentionScope]) edited = true;
-        })
-      : undefined;
+    const unsubscribe = mentionScope && isControlled ? [
+      useChatDraftsStore.subscribe((next, prev) => {
+        if (next.drafts[mentionScope] !== prev.drafts[mentionScope] ||
+          next.attachments[mentionScope] !== prev.attachments[mentionScope]) edited = true;
+      }),
+      useMentionDraftStore.subscribe((next, prev) => {
+        if (next.scoped[mentionScope] !== prev.scoped[mentionScope]) edited = true;
+      }),
+    ] : [];
     try {
       await onSubmit({
         content,
@@ -344,13 +372,13 @@ export function MessageComposer({
     } catch {
       if (sessionEpochChanged(epoch) || edited) return;
       if (mounted.current || isControlled) setText(textSnap);
-      if (!mounted.current) return;
+      if (!mounted.current && !mentionScope) return;
       setAttachments(attachmentsSnap);
       mentionsSnap.forEach((m) =>
         useMentionDraftStore.getState().toggle(m, mentionScope),
       );
     } finally {
-      unsubscribe?.();
+      unsubscribe.forEach((stop) => stop());
       if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
     }
   }, [
@@ -358,6 +386,7 @@ export function MessageComposer({
     text,
     mentions,
     attachments,
+    setAttachments,
     isControlled,
     setText,
     clearMentions,
@@ -445,7 +474,7 @@ export function MessageComposer({
       name: filename,
       type: mimeType,
     });
-  }, [startUpload, t]);
+  }, [startUpload, setAttachments, t]);
 
   const onFilePress = useCallback(async () => {
     const epoch = currentSessionEpoch();
@@ -482,7 +511,7 @@ export function MessageComposer({
       name: picked.name,
       type: mimeType,
     });
-  }, [startUpload, t]);
+  }, [startUpload, setAttachments, t]);
 
   const onRemoveAttachment = useCallback((localId: string) => {
     setAttachments((prev) => prev.filter((it) => it.localId !== localId));

@@ -107,8 +107,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     // below is async, so until it lands a concurrent read still returns the
     // token being removed — the epoch is what makes this instant.
     invalidateSessionEpoch();
-    useMentionDraftStore.setState({ mentions: [], scoped: {} });
-    useChatDraftsStore.setState({ drafts: {}, submissions: {} });
+    useMentionDraftStore.setState(useMentionDraftStore.getInitialState());
+    useChatDraftsStore.setState(useChatDraftsStore.getInitialState());
     resetListPreferences();
     retireTaskPush();
     api.resetSession();

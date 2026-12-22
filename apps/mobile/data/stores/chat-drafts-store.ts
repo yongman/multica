@@ -8,9 +8,11 @@
  * Key conventions:
  *   - Real session id (UUID) for any existing session
  *   - DRAFT_NEW_SESSION sentinel for the not-yet-created new-chat input
+ *   - projectChatScope for a private project conversation
  */
 import { create } from "zustand";
 import type { ChatPendingTask } from "@multica/core/types";
+import type { ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
 
 export const DRAFT_NEW_SESSION = "__new__";
 
@@ -26,6 +28,8 @@ interface ProjectSubmission extends ProjectSendIntent {
 }
 
 interface ChatDraftsState {
+  attachments: Record<string, ComposerAttachmentItem[]>;
+  setAttachments: (scope: string, items: ComposerAttachmentItem[]) => void;
   submissions: Record<string, ProjectSubmission>;
   prepareSubmission: (scope: string, intent: ProjectSendIntent, task?: ChatPendingTask) => ProjectSubmission;
   acceptSubmission: (scope: string, id: string) => void;
@@ -39,14 +43,23 @@ interface ChatDraftsState {
 
 export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   drafts: {},
+  attachments: {},
+  setAttachments: (scope, items) => {
+    const attachments = { ...get().attachments };
+    if (items.length) attachments[scope] = items;
+    else delete attachments[scope];
+    set({ attachments });
+  },
   submissions: {},
   // The accepted send itself can change can_supplement before a lost
   // receipt is retried. Match the user's action before deriving wire mode.
   prepareSubmission: (scope, intent, task) => {
     const { submissions } = get();
     const previous = submissions[scope];
+    // After an explicit Queue, Send may be the only remaining button.
+    const queueAvailable = !!task?.task_id && task.can_supplement !== false;
     if (previous?.content === intent.content &&
-      previous.explicitQueue === intent.explicitQueue &&
+      (previous.explicitQueue === intent.explicitQueue || (previous.explicitQueue && !queueAvailable)) &&
       previous.attachmentIds.length === intent.attachmentIds.length &&
       previous.attachmentIds.every((id, index) => id === intent.attachmentIds[index])) {
       return previous;
