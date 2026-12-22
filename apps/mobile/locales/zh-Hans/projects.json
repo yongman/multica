@@ -1,4 +1,17 @@
 {
+  "chat": {
+    "details": "项目详情",
+    "title": "Lead Agent 对话",
+    "private": "与 {{name}} 私聊",
+    "unavailable": "当前服务端或工作区未启用项目对话。",
+    "forbidden": "你无权查看此项目的私密对话。",
+    "unconfigured": "请在网页版或桌面端为项目设置 Lead Agent 后开始对话。",
+    "failed": "无法加载对话。",
+    "refresh": "同步失败，点按重试",
+    "older": "加载更早的消息",
+    "empty": "暂无消息",
+    "starter": "帮我梳理项目目标和下一步计划"
+  },
   "list": {
     "title": "项目",
     "empty": "还没有项目",

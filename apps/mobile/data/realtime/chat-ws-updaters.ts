@@ -19,7 +19,7 @@
  *   - chatKeys.messages(sessionId)  → ChatMessage[]   (flat, ASC oldest→newest)
  *   - chatKeys.pendingTask(sessionId)→ ChatPendingTask (empty `{}` = no in-flight)
  */
-import type { QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import {
   enqueuePendingChatTask,
   removePendingChatTask,
@@ -27,6 +27,7 @@ import {
 import type {
   ChatDonePayload,
   ChatMessage,
+  ChatMessagesPage,
   ChatPendingTask,
   ChatQuickActionsPayload,
   ChatSession,
@@ -92,6 +93,24 @@ export function flipSessionUnread(
 
 // Messages cache (ChatMessage[] keyed by sessionId)
 
+/** Keep accepted rows visible while the server snapshot catches up. A replay
+ * must not replace an existing row with a payload that omits attachments. */
+export function appendProjectMessage(qc: QueryClient, scope: string, message: ChatMessage) {
+  qc.setQueryData<InfiniteData<ChatMessagesPage>>(chatKeys.projectHistory(scope), (old) => {
+    if (!old?.pages.length || old.pages.some((page) => page.messages.some((row) => row.id === message.id))) {
+      return old;
+    }
+    const [latest, ...earlier] = old.pages;
+    const updated = { ...latest, messages: [...latest.messages, message] };
+    return { ...old, pages: [updated, ...earlier] };
+  });
+}
+
+export function refreshProjectChat(qc: QueryClient, scope: string, sessionId: string) {
+  void refreshQuery(qc, chatKeys.projectHistory(scope));
+  void refreshQuery(qc, chatKeys.pendingTask(sessionId));
+}
+
 /**
  * Apply `chat:done` to the messages cache.
  *
@@ -115,6 +134,7 @@ export function flipSessionUnread(
 export function applyChatDoneToCache(
   qc: QueryClient,
   payload: ChatDonePayload,
+  projectScope?: string,
 ) {
   if (
     payload.message_id &&
@@ -137,7 +157,8 @@ export function applyChatDoneToCache(
         ? { quick_actions: payload.quick_actions }
         : {}),
     };
-    qc.setQueryData<ChatMessage[]>(
+    if (projectScope) appendProjectMessage(qc, projectScope, assistantMsg);
+    else qc.setQueryData<ChatMessage[]>(
       chatKeys.messages(payload.chat_session_id),
       (old) => {
         if (!old) return [assistantMsg];
@@ -147,6 +168,7 @@ export function applyChatDoneToCache(
       },
     );
   }
+  if (projectScope) return refreshProjectChat(qc, projectScope, payload.chat_session_id);
   // Refetch the authoritative message list so any attachments bound to the
   // assistant reply (absent from the event payload) are pulled in.
   qc.invalidateQueries({

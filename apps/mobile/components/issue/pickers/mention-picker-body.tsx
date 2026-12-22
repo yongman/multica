@@ -40,6 +40,7 @@ import { squadListOptions } from "@/data/queries/squads";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
+  mentionsFor,
   useMentionDraftStore,
   type MentionChipDraft,
   type MentionTargetType,
@@ -70,9 +71,10 @@ interface Props {
    *  there generates unintended notifications. Only Issues remain useful
    *  in chat as "reference this ticket for context". */
   mode?: "comment" | "chat";
+  mentionScope?: string;
 }
 
-export function MentionPickerBody({ query, mode = "comment" }: Props) {
+export function MentionPickerBody({ query, mentionScope, mode = "comment" }: Props) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { t } = useT("issues");
   // Rows are icon-only here too — colour is what names a custom status.
@@ -103,7 +105,7 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
   const checkColor =
     colorScheme === "dark" ? THEME.dark.primary : THEME.light.primary;
 
-  const selected = useMentionDraftStore((s) => s.mentions);
+  const selected = useMentionDraftStore((s) => mentionsFor(s, mentionScope));
   const toggle = useMentionDraftStore((s) => s.toggle);
 
   // Server-side issue search (mirrors web's mention-suggestion.tsx). Empty
@@ -220,7 +222,7 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
         name: row.issue.identifier,
       };
     if (chip) {
-      toggle(chip);
+      toggle(chip, mentionScope);
       router.back();
     }
   };

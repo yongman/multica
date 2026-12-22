@@ -10,6 +10,7 @@ export interface WorkspaceRepo {
 }
 
 export interface Workspace {
+  feature_flags?: Record<string, boolean>;
   id: string;
   name: string;
   slug: string;

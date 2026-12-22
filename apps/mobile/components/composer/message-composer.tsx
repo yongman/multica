@@ -56,7 +56,7 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { api, MAX_FILE_SIZE } from "@/data/api";
-import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
+import { mentionsFor, useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { composerActions } from "@/lib/composer-actions";
@@ -94,6 +94,7 @@ interface Props {
   /** Push target for the `@` button. The picker route reads /
    *  writes `useMentionDraftStore` directly. */
   mentionPickerPath: Href;
+  mentionScope?: string;
 
   /** Attachment upload context — forwarded to `api.uploadFile`. Comment
    *  passes `issueId`; chat omits both (uploads are session-scoped via
@@ -174,6 +175,7 @@ function serializeMentions(chips: MentionChip[]): string {
 export function MessageComposer({
   onSubmit,
   mentionPickerPath,
+  mentionScope,
   uploadContext,
   placeholder,
   pillLabel,
@@ -221,17 +223,20 @@ export function MessageComposer({
     [isControlled, controlledOnChange],
   );
 
-  const mentions = useMentionDraftStore((s) => s.mentions);
+  const mentions = useMentionDraftStore((s) => mentionsFor(s, mentionScope));
   const removeMention = useMentionDraftStore((s) => s.remove);
   const clearMentions = useMentionDraftStore((s) => s.clear);
+  const mounted = useRef(true);
 
   // Drop mention draft on composer unmount so navigating away doesn't
   // leak chips into the next composer's session.
   useEffect(() => {
+    mounted.current = true;
     return () => {
-      clearMentions();
+      mounted.current = false;
+      clearMentions(mentionScope);
     };
-  }, [clearMentions]);
+  }, [clearMentions, mentionScope]);
 
   useFocusEffect(
     useCallback(() => {
@@ -307,7 +312,7 @@ export function MessageComposer({
     // typing tick doesn't double-include them. Restored on rejection.
     setText("");
     setAttachments([]);
-    clearMentions();
+    clearMentions(mentionScope);
     setSubmitting(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
@@ -318,7 +323,7 @@ export function MessageComposer({
         mentions: mentionsSnap,
         queue,
       });
-      if (sessionEpochChanged(epoch)) return;
+      if (sessionEpochChanged(epoch) || !mounted.current) return;
       // Success → fully exit composing mode. Explicit triple-step
       // because a missing blur leaves the keyboard up; missing
       // Keyboard.dismiss races on iOS when focus is in-flight; missing
@@ -329,9 +334,10 @@ export function MessageComposer({
     } catch {
       if (sessionEpochChanged(epoch)) return;
       setText(textSnap);
+      if (!mounted.current) return;
       setAttachments(attachmentsSnap);
       mentionsSnap.forEach((m) =>
-        useMentionDraftStore.getState().toggle(m),
+        useMentionDraftStore.getState().toggle(m, mentionScope),
       );
     } finally {
       if (!sessionEpochChanged(epoch)) setSubmitting(false);
@@ -343,6 +349,7 @@ export function MessageComposer({
     attachments,
     setText,
     clearMentions,
+    mentionScope,
     onSubmit,
   ]);
 
@@ -593,7 +600,7 @@ export function MessageComposer({
             <ComposerAttachmentRow
               mentions={mentions}
               attachments={attachments}
-              onRemoveMention={removeMention}
+              onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
               onRemoveAttachment={onRemoveAttachment}
               onRetryAttachment={onRetryAttachment}
             />

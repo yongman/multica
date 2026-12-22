@@ -1,4 +1,17 @@
 {
+  "chat": {
+    "details": "專案詳情",
+    "title": "Lead Agent 對話",
+    "private": "與 {{name}} 私聊",
+    "unavailable": "目前的伺服器或工作區未啟用專案對話。",
+    "forbidden": "你無權查看此專案的私人對話。",
+    "unconfigured": "請在網頁版或桌面版為專案設定 Lead Agent 後開始對話。",
+    "failed": "無法載入對話。",
+    "refresh": "同步失敗，點一下重試",
+    "older": "載入更早的訊息",
+    "empty": "尚無訊息",
+    "starter": "幫我整理專案目標和下一步計畫"
+  },
   "list": {
     "title": "專案",
     "empty": "還沒有專案",

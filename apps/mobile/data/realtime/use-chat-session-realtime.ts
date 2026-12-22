@@ -29,9 +29,10 @@
  *   - reconnect                 → invalidate this session's messages +
  *                                  pendingTask
  */
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { chatKeys, isTaskMessageTaskId } from "@/data/queries/chat";
-import type { ChatMessage, ChatPendingTask } from "@multica/core/types";
+import type { ChatMessage, ChatMessagesPage, ChatPendingTask } from "@multica/core/types";
+import { refreshQuery } from "./query-refresh";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   appendTaskMessage,
@@ -41,11 +42,13 @@ import {
   promotePendingTaskToRunning,
   seedPendingTaskFromQueued,
   refreshTaskMessages,
+  refreshProjectChat,
 } from "./chat-ws-updaters";
 
 export function useChatSessionRealtime(
   sessionId: string | null,
   onSessionDeleted?: () => void,
+  projectScope?: string,
 ) {
   const qc = useQueryClient();
 
@@ -57,13 +60,17 @@ export function useChatSessionRealtime(
         p.chat_session_id === sessionId;
 
       const invalidateMine = () => {
+        if (projectScope) return refreshProjectChat(qc, projectScope, sessionId);
         qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
         qc.invalidateQueries({ queryKey: chatKeys.pendingTask(sessionId) });
       };
       const onReconnect = () => {
         invalidateMine();
+        if (projectScope) void refreshQuery(qc, chatKeys.projectSession(projectScope));
         const pending = qc.getQueryData<ChatPendingTask>(chatKeys.pendingTask(sessionId));
-        const messages = qc.getQueryData<ChatMessage[]>(chatKeys.messages(sessionId)) ?? [];
+        const messages = projectScope
+          ? qc.getQueryData<InfiniteData<ChatMessagesPage>>(chatKeys.projectHistory(projectScope))?.pages[0]?.messages ?? []
+          : qc.getQueryData<ChatMessage[]>(chatKeys.messages(sessionId)) ?? [];
         // Only traces already viewed in this session and its active task
         // need backfill. Inactive cached traces become stale for next open.
         const tasks = new Set([
@@ -82,32 +89,38 @@ export function useChatSessionRealtime(
         // that. Invalidate is cheap — chat:message is rare in practice.
         ws.on("chat:message", (payload) => {
           if (!isMine(payload)) return;
-          qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
-          qc.invalidateQueries({ queryKey: chatKeys.pendingTask(sessionId) });
+          invalidateMine();
         }),
         ws.on("chat:done", (payload) => {
           if (!isMine(payload)) return;
-          applyChatDoneToCache(qc, payload);
+          applyChatDoneToCache(qc, payload, projectScope);
         }),
         // The daemon's background suggestion pass lands here, after chat:done
         // already refetched an actions-less message list. Patch the actions in
         // directly — staleTime is Infinity, so nothing would refetch them.
         ws.on("chat:quick_actions", (payload) => {
           if (!isMine(payload)) return;
-          void applyChatQuickActionsToCache(qc, payload);
+          if (projectScope) void refreshQuery(qc, chatKeys.projectHistory(projectScope));
+          else void applyChatQuickActionsToCache(qc, payload);
         }),
         ws.on("task:queued", (payload) => {
           if (!isMine(payload)) return;
+          if (projectScope) return invalidateMine();
           seedPendingTaskFromQueued(qc, payload);
         }),
         ws.on("task:dispatch", (payload) => {
           if (!isMine(payload)) return;
           promotePendingTaskToRunning(qc, payload);
         }),
+        ws.on("task:running", (payload) => {
+          if (isMine(payload)) void refreshQuery(qc, chatKeys.pendingTask(sessionId));
+        }),
+        ws.on("task:waiting_local_directory", (payload) => {
+          if (isMine(payload)) void refreshQuery(qc, chatKeys.pendingTask(sessionId));
+        }),
         ws.on("task:cancelled", (payload) => {
           if (!isMine(payload)) return;
-          invalidatePendingTask(qc, sessionId);
-          qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+          invalidateMine();
         }),
         // Revocation arms durable chat settlement in its transaction. The
         // outcome may arrive after task:cancelled (including after an offline
@@ -118,14 +131,14 @@ export function useChatSessionRealtime(
         }),
         ws.on("task:completed", (payload) => {
           if (!isMine(payload)) return;
+          if (projectScope) return invalidateMine();
           invalidatePendingTask(qc, sessionId);
         }),
         ws.on("task:failed", (payload) => {
           if (!isMine(payload)) return;
           // FailTask persists a destructive assistant message — surface it
           // and recover any queued successor from the authoritative endpoint.
-          invalidatePendingTask(qc, sessionId);
-          qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+          invalidateMine();
         }),
         ws.on("chat:session_deleted", (payload) => {
           if (!isMine(payload)) return;
@@ -144,6 +157,6 @@ export function useChatSessionRealtime(
         ws.onReconnect(onReconnect),
       ];
     },
-    [sessionId, qc, onSessionDeleted],
+    [sessionId, qc, onSessionDeleted, projectScope],
   );
 }

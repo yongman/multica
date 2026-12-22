@@ -48,8 +48,8 @@ vi.mock("@/lib/use-color-scheme", () => ({ useColorScheme: () => ({ colorScheme:
 vi.mock("@/lib/theme", () => ({ THEME: { light: { mutedForeground: "gray", primaryForeground: "white" } } }));
 vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
 vi.mock("@/data/stores/mention-draft-store", async (original) => {
-  const { useMentionDraftStore: store } = await original<typeof import("@/data/stores/mention-draft-store")>();
-  return { useMentionDraftStore: Object.assign((select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store) };
+  const { useMentionDraftStore: store, mentionsFor } = await original<typeof import("@/data/stores/mention-draft-store")>();
+  return { mentionsFor, useMentionDraftStore: Object.assign((select: (s: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store) };
 });
 
 function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => boolean): ReactElement<P> | undefined {

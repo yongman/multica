@@ -7,7 +7,7 @@
  * inline appear as standalone cards. Long-press actions highlight the target
  * without adding a border that would shift the layout.
  */
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, type ReactElement } from "react";
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
@@ -50,6 +50,8 @@ import { useLocale, useT } from "@/lib/i18n";
 
 interface Props {
   messages: ChatMessage[];
+  historyHeader?: ReactElement;
+  emptyState?: ReactElement;
   loading: boolean;
   /** Has the workspace ever started a chat? Drives empty-state copy. */
   hasSessions: boolean;
@@ -79,6 +81,8 @@ interface Props {
 
 export function ChatMessageList({
   messages: allMessages,
+  historyHeader,
+  emptyState,
   loading,
   hasSessions,
   agent,
@@ -123,7 +127,7 @@ export function ChatMessageList({
     [messages],
   );
 
-  if (messages.length === 0) {
+  if (messages.length === 0 && !pendingTask?.task_id && !queuedMessages.length && !historyHeader) {
     // Rolling back the only pending message hides the modal. Discard its
     // snapshot here so a retry in the same session cannot reopen it.
     if (selection !== null) setSelection(null);
@@ -131,7 +135,7 @@ export function ChatMessageList({
       <View className="flex-1 items-center justify-center">
         <ActivityIndicator />
       </View>
-    ) : (
+    ) : emptyState ?? (
       <ChatEmptyState
         hasSessions={hasSessions}
         agent={agent}
@@ -176,6 +180,7 @@ export function ChatMessageList({
     >
     <FlashList
       data={messages}
+      ListHeaderComponent={historyHeader}
       keyExtractor={(m) => m.id}
       renderItem={({ item }) => (
         <MessageRow
@@ -320,6 +325,10 @@ const MessageRow = memo(function MessageRow({
     (s) => s.selectingId === message.id,
   );
   const longPress = useChatMessageLongPress(message, onSelectText);
+
+  if (message.message_kind === "project_notice") {
+    return <Text className="px-6 text-center text-xs text-muted-foreground">{message.content}</Text>;
+  }
 
   if (isFailure) {
     return (

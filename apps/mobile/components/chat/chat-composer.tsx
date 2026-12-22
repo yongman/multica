@@ -41,6 +41,8 @@ import { THEME } from "@/lib/theme";
 import { useT } from "@/lib/i18n";
 
 interface Props {
+  expandTrigger?: string;
+  mentionScope?: string;
   /** Current draft text (controlled). Empty string = no draft. */
   value: string;
   /** Fired on every keystroke. The caller writes to the drafts store. */
@@ -63,6 +65,7 @@ interface Props {
   /** The server accepts sends while `sending` (queue-capable). Older
    *  servers keep the composer stop-only during a run. */
   allowSendWhileSending?: boolean;
+  canSupplement?: boolean;
   /** Hard-disable typing + send. Used when there's no usable agent in the
    *  workspace or the session is archived (legacy). */
   disabled?: boolean;
@@ -73,6 +76,8 @@ interface Props {
 const IS_IOS = process.env.EXPO_OS === "ios";
 
 export function ChatComposer({
+  expandTrigger,
+  mentionScope,
   value,
   onChangeText,
   onSend,
@@ -80,6 +85,7 @@ export function ChatComposer({
   sending,
   allowStop = true,
   allowSendWhileSending = false,
+  canSupplement = true,
   disabled = false,
   disabledReason,
 }: Props) {
@@ -112,12 +118,14 @@ export function ChatComposer({
 
   return (
     <MessageComposer
+      expandTrigger={expandTrigger}
+      mentionScope={mentionScope}
       value={value}
       onChangeText={onChangeText}
       onSubmit={onSubmit}
       mentionPickerPath={{
         pathname: "/[workspace]/mention-picker",
-        params: { workspace: wsSlug ?? "", mode: "chat" },
+        params: { workspace: wsSlug ?? "", mode: "chat", mentionScope },
       }}
       placeholder={
         sending && !allowSendWhileSending
@@ -137,7 +145,7 @@ export function ChatComposer({
       isSending={sending}
       renderStop={allowStop ? () => <StopButton onPress={handleStop} /> : undefined}
       allowSubmitWhileSending={allowSendWhileSending}
-      queueAction={{ accessibilityLabel: t("composer.queue") }}
+      queueAction={canSupplement ? { accessibilityLabel: t("composer.queue") } : undefined}
       manageKeyboard={false}
     />
   );

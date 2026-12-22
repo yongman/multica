@@ -13,6 +13,8 @@ import { create } from "zustand";
 import type { User } from "@multica/core/types";
 import { api, ApiError } from "./api";
 import { clearToken, getToken, setToken } from "./secure-storage";
+import { useMentionDraftStore } from "./stores/mention-draft-store";
+import { useChatDraftsStore } from "./stores/chat-drafts-store";
 import { currentSessionEpoch, invalidateSessionEpoch, sessionEpochChanged } from "./session-epoch";
 import { useWorkspaceStore } from "./workspace-store";
 import { initializeServerConfig } from "./server-config-store";
@@ -105,6 +107,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     // below is async, so until it lands a concurrent read still returns the
     // token being removed — the epoch is what makes this instant.
     invalidateSessionEpoch();
+    useMentionDraftStore.setState({ mentions: [], scoped: {} });
+    useChatDraftsStore.setState({ drafts: {}, submissions: {} });
     resetListPreferences();
     retireTaskPush();
     api.resetSession();

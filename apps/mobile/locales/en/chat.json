@@ -51,6 +51,7 @@
   "status": {
     "offline": "Offline",
     "reconnecting": "Reconnecting",
+    "waiting_directory": "Waiting for the working directory",
     "queued": "Queued",
     "starting": "Starting up",
     "thinking": "Thinking",

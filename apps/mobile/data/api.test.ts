@@ -338,3 +338,59 @@ describe("native attachment preview content", () => {
     );
   });
 });
+
+describe("private project chat API", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const signal = new AbortController().signal;
+  const cursor = { created_at: "2026-12-20T10:00:00.123456789+08:00", id: "boundary" };
+
+  it("reads the bound session and passes both cursor fields without losing timestamp precision", async () => {
+    workspace.slug = "current";
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "sid", project_id: "pid", is_project_main: true }))
+      .mockResolvedValueOnce(Response.json({ messages: [], limit: 50, has_more: true, next_cursor: cursor }))
+      .mockResolvedValueOnce(Response.json({ messages: [], limit: 50, has_more: false }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.getChatSession("sid", signal)).toMatchObject({ project_id: "pid", is_project_main: true });
+    const page = await api.listProjectChatPage("sid", null, signal);
+    await api.listProjectChatPage("sid", page.next_cursor!, signal);
+    expect(fetch.mock.calls[0][0]).toBe("https://api.example.test/api/chat/sessions/sid");
+    expect(fetch.mock.calls[1][0]).toBe("https://api.example.test/api/chat/sessions/sid/messages/page?limit=50");
+    const params = new URL(String(fetch.mock.calls[2][0])).searchParams;
+    expect(params.get("before_created_at")).toBe(cursor.created_at);
+    expect(params.get("before_id")).toBe(cursor.id);
+    expect(fetch.mock.calls[2][1]?.headers).toMatchObject({ "X-Workspace-Slug": "current" });
+  });
+
+  it("falls back to the full transcript only for a first-page 404", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json([{ id: "one", chat_session_id: "sid" }]))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.listProjectChatPage("sid", null, signal)).toMatchObject({ has_more: false, messages: [{ id: "one" }] });
+    expect(fetch.mock.calls[1][0]).toBe("https://api.example.test/api/chat/sessions/sid/messages");
+    await expect(api.listProjectChatPage("sid", cursor, signal)).rejects.toMatchObject({ status: 404 });
+    await expect(api.listProjectChatPage("sid", null, signal)).rejects.toMatchObject({ status: 403 });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects malformed sessions and incomplete pages", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ project_id: "pid" }))
+      .mockResolvedValueOnce(Response.json({ limit: 50, has_more: true, messages: [] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.getChatSession("sid", signal)).toBeNull();
+    await expect(api.listProjectChatPage("sid", null, signal)).rejects.toThrow("Invalid chat history page");
+  });
+
+  it("sends an idempotency key with attachments and explicit queue intent", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ message_id: "m", task_id: "t" }));
+    vi.stubGlobal("fetch", fetch);
+    await api.sendChatMessage("sid", "next", { submissionId: "retry", attachmentIds: ["file"], queue: true });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      submission_id: "retry", attachment_ids: ["file"], content: "next", steer: false,
+    });
+  });
+});
