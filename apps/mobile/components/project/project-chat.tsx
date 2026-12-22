@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { ApiError } from "@/data/api";
 import { agentListOptions } from "@/data/queries/agents";
-import { chatKeys, projectSessionOptions } from "@/data/queries/chat";
+import { projectSessionOptions } from "@/data/queries/chat";
 import { memberListOptions } from "@/data/queries/members";
 import { projectDetailOptions, projectKeys } from "@/data/queries/projects";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { refreshQuery } from "@/data/realtime/query-refresh";
+import { useProjectLeadRealtime } from "@/data/realtime/use-project-lead-realtime";
 import { useT } from "@/lib/i18n";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import { matchesProjectChat, projectChatAccess, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
@@ -96,8 +97,7 @@ function ProjectSession({ binding, archived, refreshAccess }: {
   refreshAccess: () => void;
 }) {
   const { t } = useT("projects");
-  const qc = useQueryClient();
-  const scope = projectChatScope(binding);
+  useProjectLeadRealtime(binding);
   const session = useQuery(projectSessionOptions(binding));
   const agents = useQuery({ ...agentListOptions(binding.workspaceId, { includeArchived: true }), staleTime: 0 });
   const agent = agents.data?.find((item) => item.id === binding.agentId);
@@ -108,19 +108,6 @@ function ProjectSession({ binding, archived, refreshAccess }: {
   useEffect(() => {
     if (staleBinding || status === 403) refreshAccess();
   }, [staleBinding, status, refreshAccess]);
-
-  useWSSubscriptions((ws) => {
-    const refreshAgent = ({ agent }: { agent: { id: string } }) => {
-      if (agent.id !== binding.agentId) return;
-      void refreshQuery(qc, agentListOptions(binding.workspaceId, { includeArchived: true }).queryKey);
-      void refreshQuery(qc, chatKeys.projectSession(scope));
-    };
-    return [
-      ws.on("agent:status", refreshAgent),
-      ws.on("agent:archived", refreshAgent),
-      ws.on("agent:restored", refreshAgent),
-    ];
-  }, [qc, binding.agentId, binding.workspaceId, scope]);
 
   const retry = async () => {
     refreshAccess();

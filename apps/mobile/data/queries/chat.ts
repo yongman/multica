@@ -15,10 +15,24 @@
  * Reconnect invalidates are scoped to each owning realtime hook.
  */
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
-import type { TaskMessagePayload } from "@multica/core/types";
+import type { ChatPendingTask, TaskMessagePayload } from "@multica/core/types";
+import { useChatDraftsStore, type ProjectSendIntent } from "@/data/stores/chat-drafts-store";
 import type { ChatCursor } from "@/data/schemas";
 import { projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
 import { api } from "@/data/api";
+
+export async function sendProjectMessage(
+  binding: ProjectChatBinding,
+  intent: ProjectSendIntent,
+  task?: ChatPendingTask,
+) {
+  const scope = projectChatScope(binding);
+  const store = useChatDraftsStore.getState();
+  const submission = store.prepareSubmission(scope, intent, task);
+  const response = await api.sendChatMessage(binding.sessionId, submission.content, submission);
+  store.acceptSubmission(scope, submission.submissionId);
+  return response;
+}
 
 export const chatKeys = {
   all: (wsId: string | null) => ["chat", wsId] as const,

@@ -6,7 +6,7 @@
  * Event coverage:
  *   - project:created → upsert into the list cache. The payload carries
  *                       the full Project; no refetch.
- *   - project:updated → patch list + detail (full replace on detail).
+ *   - project:updated → patch list + detail, or refresh both on ID-only activity.
  *   - project:deleted → strip from list and drop detail + resources caches.
  *   - reconnect       → invalidate project list (we may have missed
  *                       create/delete events while disconnected).
@@ -18,6 +18,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { projectKeys } from "@/data/queries/projects";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
+import { refreshQuery } from "./query-refresh";
 import {
   clearProjectDetail,
   patchProjectDetail,
@@ -39,6 +40,11 @@ export function useProjectsRealtime() {
           upsertIntoProjectsList(qc, wsId, payload.project);
         }),
         ws.on("project:updated", (payload) => {
+          if (!("project" in payload)) {
+            void refreshQuery(qc, projectKeys.list(wsId));
+            void refreshQuery(qc, projectKeys.detail(wsId, payload.project_id));
+            return;
+          }
           patchProjectsList(qc, wsId, payload.project);
           patchProjectDetail(qc, wsId, payload.project);
         }),

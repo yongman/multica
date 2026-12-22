@@ -9,12 +9,16 @@ import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 
 const hooks = vi.hoisted(() => ({
   setters: [] as ReturnType<typeof vi.fn>[],
+  cleanups: [] as (() => void)[],
   focusEffects: [] as (() => void | (() => void))[],
 }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useCallback: (fn: unknown) => fn,
-  useEffect: () => {},
+  useEffect: (effect: () => void | (() => void)) => {
+    const cleanup = effect();
+    if (cleanup) hooks.cleanups.push(cleanup);
+  },
   useRef: (initial: unknown) => ({ current: initial }),
   useState: (initial: unknown) => {
     const n = hooks.setters.length;
@@ -92,6 +96,7 @@ function renderComposer(disabled = false) {
 
 beforeEach(() => {
   hooks.setters = [];
+  hooks.cleanups = [];
   hooks.focusEffects = [];
   vi.clearAllMocks();
   useMentionDraftStore.getState().clear();
@@ -182,4 +187,35 @@ it.each([false, true])("restores a failed draft only in its originating session 
   await new Promise((done) => setTimeout(done, 0));
   expect(useChatDraftsStore.getState().drafts).toEqual(switched ? {} : { session: "private draft" });
   expect(useMentionDraftStore.getState().mentions).toEqual(switched ? [] : [mention]);
+});
+
+it.each([
+  { edits: [], expected: "original" },
+  { edits: ["new draft"], expected: "new draft" },
+  { edits: ["new draft", ""], expected: undefined },
+])("respects edits $edits after leaving and reopening a project during send", async ({ edits, expected }) => {
+  const scope = "project:workspace:owner:project:lead:session";
+  const store = useChatDraftsStore.getState();
+  store.setDraft(scope, "original");
+  let reject!: (error: Error) => void;
+  const request = new Promise<void>((_, fail) => { reject = fail; });
+  const render = () => MessageComposer({
+    value: useChatDraftsStore.getState().drafts[scope] ?? "",
+    onChangeText: (text) => store.setDraft(scope, text),
+    onSubmit: () => request,
+    mentionScope: scope,
+    mentionPickerPath: "/select-workspace",
+    manageKeyboard: false,
+  });
+  findButton(render(), "composer.send").props.onPress();
+  expect(useChatDraftsStore.getState().drafts[scope]).toBeUndefined();
+  hooks.cleanups.splice(0).forEach((cleanup) => cleanup());
+  hooks.setters = [];
+  const input = findElement<{ onChangeText: (text: string) => void }>(
+    render(), (element) => element.type === "TextInput",
+  )!;
+  edits.forEach((text) => input.props.onChangeText(text));
+  reject(new Error("Lost response"));
+  await request.catch(() => {});
+  expect(useChatDraftsStore.getState().drafts[scope]).toBe(expected);
 });

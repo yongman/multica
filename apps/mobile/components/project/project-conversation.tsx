@@ -16,11 +16,11 @@ import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
 import { Text } from "@/components/ui/text";
 import { api, ApiError } from "@/data/api";
 import { useChatSelectStore } from "@/data/chat-select-store";
-import { chatKeys, pendingChatTaskOptions, projectHistoryOptions, taskMessagesOptions } from "@/data/queries/chat";
+import { chatKeys, pendingChatTaskOptions, projectHistoryOptions, sendProjectMessage, taskMessagesOptions } from "@/data/queries/chat";
 import { appendProjectMessage, refreshProjectChat, seedAcceptedPendingTask } from "@/data/realtime/chat-ws-updaters";
 import { refreshQuery } from "@/data/realtime/query-refresh";
 import { useChatSessionRealtime } from "@/data/realtime/use-chat-session-realtime";
-import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
+import { useChatDraftsStore, type ProjectSendIntent } from "@/data/stores/chat-drafts-store";
 import { useSessionMutation } from "@/data/use-session-mutation";
 import { queuedChatMessages } from "@/lib/chat-queued-messages";
 import { sendFailureMessage } from "@/lib/dispatch-reason";
@@ -97,11 +97,8 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
     : !runtimeBound ? chat("composer.runtime_required") : undefined;
   const send = useSessionMutation({
     networkMode: "always",
-    mutationFn: ({ content, attachmentIds, queue, submissionId }: {
-      content: string; attachmentIds: string[]; queue: boolean; submissionId: string;
-    }) => api.sendChatMessage(sessionId, content, { attachmentIds, queue, submissionId }),
+    mutationFn: (input: ProjectSendIntent) => sendProjectMessage(binding, input, task),
     onSuccess: (result, input) => {
-      useChatDraftsStore.getState().acceptSubmission(scope, input.submissionId);
       if (!qc.getQueryState(chatKeys.projectHistory(scope))) return;
       appendProjectMessage(qc, scope, {
         id: result.message_id,
@@ -143,10 +140,9 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   const disabled = !!disabledReason || syncFailed || send.isPending;
   const sendMessage = async (content: string, attachmentIds: string[], options?: { queue?: boolean }) => {
     if (disabled || !focused) throw new Error("Project chat unavailable");
-    const queue = options?.queue === true || (!!task?.task_id && task.can_supplement === false);
-    const payload = { content, attachmentIds, queue };
-    const submissionId = useChatDraftsStore.getState().submissionId(scope, JSON.stringify(payload));
-    await send.mutateAsync({ ...payload, submissionId });
+    await send.mutateAsync({
+      content, attachmentIds, explicitQueue: options?.queue === true,
+    });
   };
   const starter = t("chat.starter");
   return (

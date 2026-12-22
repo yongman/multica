@@ -7,10 +7,11 @@ export function projectChatAccess(
   role: MemberRole | null,
   enabled: boolean,
 ) {
+  if (role === "guest") return "forbidden";
   if (!enabled || project.lead_agent_id === undefined || project.chat_session_id === undefined) {
     return "unavailable";
   }
-  if (!userId || !role || role === "guest" || workspaceId !== project.workspace_id ||
+  if (!userId || !role || workspaceId !== project.workspace_id ||
     (project.chat_session_owner_id && project.chat_session_owner_id !== userId)) {
     return "forbidden";
   }

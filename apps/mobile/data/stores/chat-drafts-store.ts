@@ -10,12 +10,24 @@
  *   - DRAFT_NEW_SESSION sentinel for the not-yet-created new-chat input
  */
 import { create } from "zustand";
+import type { ChatPendingTask } from "@multica/core/types";
 
 export const DRAFT_NEW_SESSION = "__new__";
 
+export interface ProjectSendIntent {
+  content: string;
+  attachmentIds: string[];
+  explicitQueue: boolean;
+}
+
+interface ProjectSubmission extends ProjectSendIntent {
+  queue: boolean;
+  submissionId: string;
+}
+
 interface ChatDraftsState {
-  submissions: Record<string, { payload: string; id: string }>;
-  submissionId: (scope: string, payload: string) => string;
+  submissions: Record<string, ProjectSubmission>;
+  prepareSubmission: (scope: string, intent: ProjectSendIntent, task?: ChatPendingTask) => ProjectSubmission;
   acceptSubmission: (scope: string, id: string) => void;
   drafts: Record<string, string>;
   setDraft: (sessionId: string, text: string) => void;
@@ -28,19 +40,29 @@ interface ChatDraftsState {
 export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   drafts: {},
   submissions: {},
-  // An ambiguous failure can outlive the screen. Only a retry of the same
-  // payload may reuse its submission id, even when the draft is reopened.
-  submissionId: (scope, payload) => {
+  // The accepted send itself can change can_supplement before a lost
+  // receipt is retried. Match the user's action before deriving wire mode.
+  prepareSubmission: (scope, intent, task) => {
     const { submissions } = get();
     const previous = submissions[scope];
-    if (previous?.payload === payload) return previous.id;
-    const id = globalThis.expo.uuidv4();
-    set({ submissions: { ...submissions, [scope]: { payload, id } } });
-    return id;
+    if (previous?.content === intent.content &&
+      previous.explicitQueue === intent.explicitQueue &&
+      previous.attachmentIds.length === intent.attachmentIds.length &&
+      previous.attachmentIds.every((id, index) => id === intent.attachmentIds[index])) {
+      return previous;
+    }
+    const submission = {
+      ...intent,
+      attachmentIds: [...intent.attachmentIds],
+      queue: intent.explicitQueue || (!!task?.task_id && task.can_supplement === false),
+      submissionId: globalThis.expo.uuidv4(),
+    };
+    set({ submissions: { ...submissions, [scope]: submission } });
+    return submission;
   },
   acceptSubmission: (scope, id) => {
     const submissions = { ...get().submissions };
-    if (submissions[scope]?.id !== id) return;
+    if (submissions[scope]?.submissionId !== id) return;
     delete submissions[scope];
     set({ submissions });
   },

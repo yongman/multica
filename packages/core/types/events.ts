@@ -218,9 +218,9 @@ export interface IssueViewPreferenceChangedPayload {
   scope_id: string | null;
 }
 
-export interface AgentStatusPayload {
-  agent: Agent;
-}
+export type AgentStatusPayload =
+  | { agent: Agent }
+  | { agent_id: string; skills: Agent["skills"] };
 
 export interface AgentCreatedPayload {
   agent: Agent;
@@ -632,9 +632,9 @@ export interface ProjectCreatedPayload {
   project: Project;
 }
 
-export interface ProjectUpdatedPayload {
-  project: Project;
-}
+export type ProjectUpdatedPayload =
+  | { project: Project }
+  | { project_id: string };
 
 export interface ProjectDeletedPayload {
   project_id: string;

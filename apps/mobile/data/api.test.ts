@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "./api";
+import { sendProjectMessage } from "./queries/chat";
+import { useChatDraftsStore } from "./stores/chat-drafts-store";
 import { EMPTY_ISSUE_FALLBACK } from "./schemas";
 
 // api.ts refuses to load without a base URL; set it before the import runs.
@@ -343,6 +345,52 @@ describe("private project chat API", () => {
   afterEach(() => vi.unstubAllGlobals());
   const signal = new AbortController().signal;
   const cursor = { created_at: "2026-12-20T10:00:00.123456789+08:00", id: "boundary" };
+
+  it.each([false, true])("replays a lost acceptance after pending state changes (initially queued=%s)", async (queued) => {
+    vi.stubGlobal("expo", { uuidv4: () => crypto.randomUUID() });
+    useChatDraftsStore.setState({ submissions: {} });
+    const binding = {
+      workspaceId: "workspace", projectId: "project", userId: "owner", role: "member" as const,
+      agentId: "lead", sessionId: "session",
+    };
+    const intent = { content: "next", attachmentIds: [crypto.randomUUID()], explicitQueue: false };
+    const busy = { task_id: "active", status: "queued", can_supplement: false, supports_queue: true };
+    // Model the server receipt lookup before inserting either row. A reused
+    // key with a changed fingerprint must conflict, not silently replay.
+    const receipts = new Map<string, { body: string; message_id: string; task_id: string }>();
+    const messages: string[] = [];
+    const tasks: string[] = [];
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://api.example.test/api/chat/sessions/session/messages");
+      const body = String(init.body);
+      const { submission_id, content, attachment_ids, steer } = JSON.parse(body);
+      const receipt = receipts.get(submission_id);
+      if (receipt) {
+        if (receipt.body !== body) return Response.json({}, { status: 409 });
+        return Response.json(receipt);
+      }
+      expect(content).toBe(intent.content);
+      expect(attachment_ids).toEqual(intent.attachmentIds);
+      expect(steer).toBe(!queued);
+      const accepted = { body, message_id: crypto.randomUUID(), task_id: crypto.randomUUID() };
+      messages.push(accepted.message_id);
+      tasks.push(accepted.task_id);
+      receipts.set(submission_id, accepted);
+      if (messages.length === 1) throw new TypeError("Lost response");
+      return Response.json(accepted);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const initial = queued ? busy : {};
+    await expect(sendProjectMessage(binding, intent, initial)).rejects.toThrow();
+    const retry = await sendProjectMessage(binding, { ...intent, attachmentIds: [...intent.attachmentIds] },
+      queued ? {} : { ...busy, task_id: tasks[0] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(messages).toEqual([retry.message_id]);
+    expect(tasks).toEqual([retry.task_id]);
+    const next = await sendProjectMessage(binding, intent, initial);
+    expect(messages).toEqual([retry.message_id, next.message_id]);
+    expect(tasks).toEqual([retry.task_id, next.task_id]);
+  });
 
   it("reads the bound session and passes both cursor fields without losing timestamp precision", async () => {
     workspace.slug = "current";

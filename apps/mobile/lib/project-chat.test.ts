@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatMessageSchema, ChatSessionSchema, EMPTY_PROJECT, ProjectSchema, WorkspaceSchema } from "@/data/schemas";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
@@ -23,6 +24,12 @@ const session = ChatSessionSchema.parse({
 });
 
 describe("project chat access", () => {
+  it("shows the access notice for a guest with hidden flags and availability for a legacy member", () => {
+    const legacy = { ...project, lead_agent_id: undefined, chat_session_id: undefined };
+    expect(projectChatAccess(legacy, "workspace", "guest", "guest", false)).toBe("forbidden");
+    expect(projectChatAccess(legacy, "workspace", "owner", "member", false)).toBe("unavailable");
+  });
+
   it("requires the workspace feature and distinguishes an unset lead from a legacy response", () => {
     const workspace = WorkspaceSchema.parse({ id: "workspace", feature_flags: { multica_v1: true } });
     expect(workspace.feature_flags?.multica_v1).toBe(true);
@@ -81,17 +88,21 @@ it("isolates drafts and retains a retry id only for the same unacknowledged payl
   const store = useChatDraftsStore.getState();
   const scope = projectChatScope(binding);
   store.setDraft(scope, "draft");
-  const id = store.submissionId(scope, "first");
-  expect(store.submissionId(scope, "first")).toBe(id);
+  const intent = { content: "first", attachmentIds: ["file"], explicitQueue: false };
+  const first = store.prepareSubmission(scope, intent);
+  expect(store.prepareSubmission(scope, intent)).toBe(first);
   for (const field of ["workspaceId", "projectId", "userId", "sessionId", "agentId"]) {
     const other = projectChatScope({ ...binding, [field]: "other" });
     expect(useChatDraftsStore.getState().drafts[other]).toBeUndefined();
-    expect(store.submissionId(other, "first")).not.toBe(id);
+    expect(store.prepareSubmission(other, intent).submissionId).not.toBe(first.submissionId);
   }
-  const edited = store.submissionId(scope, "edited");
-  expect(edited).not.toBe(id);
-  store.acceptSubmission(scope, id);
-  expect(store.submissionId(scope, "edited")).toBe(edited);
-  store.acceptSubmission(scope, edited);
-  expect(store.submissionId(scope, "edited")).not.toBe(edited);
+  const edited = store.prepareSubmission(scope, { ...intent, content: "edited" });
+  expect(edited.submissionId).not.toBe(first.submissionId);
+  store.acceptSubmission(scope, first.submissionId);
+  expect(useChatDraftsStore.getState().submissions[scope]).toBe(edited);
+  const changedFile = store.prepareSubmission(scope, { ...edited, attachmentIds: ["other"] });
+  expect(changedFile.submissionId).not.toBe(edited.submissionId);
+  const queued = store.prepareSubmission(scope, { ...changedFile, explicitQueue: true });
+  expect(queued.queue).toBe(true);
+  expect(queued.submissionId).not.toBe(changedFile.submissionId);
 });

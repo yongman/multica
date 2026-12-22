@@ -56,6 +56,7 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { api, MAX_FILE_SIZE } from "@/data/api";
+import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { mentionsFor, useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useColorScheme } from "@/lib/use-color-scheme";
@@ -94,6 +95,7 @@ interface Props {
   /** Push target for the `@` button. The picker route reads /
    *  writes `useMentionDraftStore` directly. */
   mentionPickerPath: Href;
+  /** Project conversations share this scope with their controlled text draft. */
   mentionScope?: string;
 
   /** Attachment upload context — forwarded to `api.uploadFile`. Comment
@@ -316,6 +318,14 @@ export function MessageComposer({
     setSubmitting(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
+    // A second composer can own this same draft before the request settles.
+    // Even typing and then clearing it should supersede the old rollback.
+    let edited = false;
+    const unsubscribe = mentionScope && isControlled
+      ? useChatDraftsStore.subscribe((next, prev) => {
+          if (next.drafts[mentionScope] !== prev.drafts[mentionScope]) edited = true;
+        })
+      : undefined;
     try {
       await onSubmit({
         content,
@@ -332,21 +342,23 @@ export function MessageComposer({
       Keyboard.dismiss();
       setExpanded(false);
     } catch {
-      if (sessionEpochChanged(epoch)) return;
-      setText(textSnap);
+      if (sessionEpochChanged(epoch) || edited) return;
+      if (mounted.current || isControlled) setText(textSnap);
       if (!mounted.current) return;
       setAttachments(attachmentsSnap);
       mentionsSnap.forEach((m) =>
         useMentionDraftStore.getState().toggle(m, mentionScope),
       );
     } finally {
-      if (!sessionEpochChanged(epoch)) setSubmitting(false);
+      unsubscribe?.();
+      if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
     }
   }, [
     canSend,
     text,
     mentions,
     attachments,
+    isControlled,
     setText,
     clearMentions,
     mentionScope,
