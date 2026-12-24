@@ -77,7 +77,22 @@ index a6490d127..f5689faab 100644
        val lastIndex = renderedSegments.lastIndex
        var totalHeightPx = 0f
        var maxContentWidthPx = 0f
-@@ -456,8 +460,9 @@ object MeasurementStore {
+@@ -411,8 +415,12 @@ object MeasurementStore {
+
+-            val segmentMaxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+-            maxContentWidthPx = maxOf(maxContentWidthPx, ceil(segmentMaxLineWidth))
++            // Shrinking a wrapped paragraph to its longest visible line can
++            // change line breaks after Yoga has already reserved its height.
++            // Keep the measured viewport for wrapped or indented content.
++            val compact = layout.lineCount == 1 && layout.getParagraphLeft(0) == 0 &&
++              layout.getParagraphRight(0) == widthPx
++            maxContentWidthPx = if (compact) maxOf(maxContentWidthPx, ceil(layout.getLineWidth(0))) else width
+
+             if (includeBottomMargin) {
+               totalHeightPx += segment.lastElementMarginBottom
+             }
+           }
+@@ -456,8 +464,9 @@ object MeasurementStore {
      widthPx: Int,
    ): StaticLayout {
      measurePaint.textSize = fontSize
@@ -516,7 +531,7 @@ new file mode 100644
 index 000000000..5c29040e9
 --- /dev/null
 +++ b/android/src/test/java/com/swmansion/enriched/markdown/MarkdownGfmLayoutTest.java
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,410 @@
 +package com.swmansion.enriched.markdown;
 +
 +import static org.junit.Assert.assertEquals;
@@ -764,7 +779,22 @@ index 000000000..5c29040e9
 +    }
 +  }
 +
++  @Test
++  public void wrappedBubbleKeepsItsMeasuredViewportButShortTextStaysCompact() {
++    String line = "Wide words separated by spaces to wrap across several lines of text";
++    long size = measureGfmSize(line, 187);
++    int width = (int) YogaMeasureOutput.getWidth(size);
++    assertEquals(187, width);
++    EnrichedMarkdownInternalText body = view(render(line));
++    assertTrue(naturalHeight(body, width) <= Math.ceil(YogaMeasureOutput.getHeight(size)));
++    assertTrue(YogaMeasureOutput.getWidth(measureGfmSize("Short", 187)) < 187);
++  }
++
 +  private int measureGfm(String markdown, float width) {
++    return (int) Math.ceil(YogaMeasureOutput.getHeight(measureGfmSize(markdown, width)));
++  }
++
++  private long measureGfmSize(String markdown, float width) {
 +    JavaOnlyMap props = JavaOnlyMap.of("markdown", markdown, "markdownStyle", styles(),
 +        "allowFontScaling", false, "md4cFlags", JavaOnlyMap.of("latexMath", true));
 +    // Exercise the public Fabric measurement entry with GFM splitting enabled.
@@ -774,7 +804,7 @@ index 000000000..5c29040e9
 +    assertTrue("The JNI parser boundary must be reached", ShadowParser.calls > 0);
 +    assertFalse("The test must not silently use the non-GFM fallback",
 +        ShadowLog.getLogsForTag("MeasurementStore").stream().anyMatch(log -> log.msg.contains("Split measurement failed")));
-+    return (int) Math.ceil(YogaMeasureOutput.getHeight(size));
++    return size;
 +  }
 +
 +  private SpannableString render(String markdown) {

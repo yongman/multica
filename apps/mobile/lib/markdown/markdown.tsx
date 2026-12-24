@@ -208,7 +208,7 @@ export const Markdown = memo(function Markdown({
     // adjacent `marginVertical` siblings collapse closer than the sum
     // would suggest — `gap` is layout-level spacing that doesn't depend
     // on margin behaviour.
-    <View className="min-w-0 max-w-full gap-3">
+    <View className="min-w-0 max-w-full self-stretch shrink-0 overflow-hidden gap-3">
       {segments.map((seg, i) => {
         switch (seg.type) {
           case "preview":
