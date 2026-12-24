@@ -175,9 +175,11 @@ export function Followups({ ws }: { ws: string }) {
   return (
     <>
       <Actions>
-        <Button size="sm" onPress={() => setCreating(!creating)}>
-          <Text>{t(creating ? "cancel" : "newFollowup")}</Text>
-        </Button>
+        {!creating && (
+          <Button size="sm" onPress={() => setCreating(true)}>
+            <Text>{t("newFollowup")}</Text>
+          </Button>
+        )}
         <Button size="sm" variant="outline" onPress={() => setFiltering(!filtering)}>
           <Text>
             {t("filter")} · {t(filters.scope)}
@@ -188,7 +190,8 @@ export function Followups({ ws }: { ws: string }) {
         <Card>
           <CreateFollowup
             ws={ws}
-            close={() => {
+            onCancel={() => setCreating(false)}
+            onCreated={() => {
               setCreating(false);
               update({ scope: "active", kind: "all", source: "", agent_id: "" });
               Alert.alert(t("saved"));

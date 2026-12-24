@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, TextInput, View } from
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
 import { Text } from "@/components/ui/text";
 import { canAssignAgentToIssue } from "@multica/core/permissions/rules";
@@ -84,9 +84,9 @@ export function QueryState({
   return (
     <View className="gap-2">
       <Text className="text-destructive">{t(denied ? "denied" : "failedLoad")}</Text>
-      <Button variant="outline" onPress={() => query.refetch()}>
+      <FormButton variant="outline" onPress={() => query.refetch()}>
         <Text>{t("retry")}</Text>
-      </Button>
+      </FormButton>
     </View>
   );
 }
@@ -122,6 +122,11 @@ function useOperation<T>({ ws, action, onSuccess, related }: Operation<T>) {
 // Keep the displayed values identical to the submitted snapshot, including
 // while a mutation is paused offline. A rejected save unlocks the same form.
 const Saving = createContext(false);
+
+export function FormButton({ disabled, ...props }: ButtonProps) {
+  const saving = useContext(Saving);
+  return <Button {...props} disabled={saving || disabled} />;
+}
 
 export function SaveForm<T>({
   children,

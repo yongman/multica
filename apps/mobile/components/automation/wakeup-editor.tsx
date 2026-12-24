@@ -19,6 +19,7 @@ import {
   SaveForm,
   Choices,
   Field,
+  FormButton,
   Options,
   QueryState,
   timezone,
@@ -131,7 +132,15 @@ const events = [
   "attachment.detached",
 ];
 
-export function CreateFollowup({ ws, close }: { ws: string; close: () => void }) {
+export function CreateFollowup({
+  ws,
+  onCancel,
+  onCreated,
+}: {
+  ws: string;
+  onCancel: () => void;
+  onCreated: () => void;
+}) {
   const { t } = useT("automation");
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
@@ -207,13 +216,13 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
   return (
     <SaveForm
       ws={ws}
-      close={close}
+      close={onCancel}
       disabled={!target || !allowed || !instruction.trim() || (kind === "event" && !selected.length)}
       action={save}
-      onSuccess={close}
+      onSuccess={onCreated}
     >
       <Field label={t("searchIssue")} value={input} onChange={setInput} />
-      <Button
+      <FormButton
         size="sm"
         variant="outline"
         disabled={!input.trim()}
@@ -223,7 +232,7 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
         }}
       >
         <Text>{t("search")}</Text>
-      </Button>
+      </FormButton>
       {!!search && <QueryState query={results} />}
       {results.isSuccess && !issues.length && <Text>{t("empty")}</Text>}
       <Choices

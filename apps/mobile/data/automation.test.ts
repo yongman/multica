@@ -1,4 +1,6 @@
 import { Action, SaveForm } from "@/components/automation/controls";
+import { Followups } from "@/components/automation/followups";
+import { CreateFollowup } from "@/components/automation/wakeup-editor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import {
@@ -23,15 +25,28 @@ let pending: Promise<unknown>;
 vi.mock("@/components/ui/button", () => ({ Button: "Button" }));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
 vi.mock("@/components/ui/keyboard-avoiding-view", () => ({}));
-vi.mock("@/data/auth-store", () => ({}));
-vi.mock("expo-router", () => ({}));
+vi.mock("@/data/auth-store", () => ({ useAuthStore: () => "owner" }));
+vi.mock("expo-router", () => ({ useLocalSearchParams: () => ({ workspace: "west" }) }));
 vi.mock("react-native-safe-area-context", () => ({}));
 vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
 const confirmDialog = vi.hoisted(() => vi.fn());
+const hooks = vi.hoisted(() => ({ values: [] as unknown[], cursor: 0 }));
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useState: (initial: unknown) => {
+    const index = hooks.cursor++;
+    if (!(index in hooks.values)) hooks.values[index] = initial;
+    const setValue = (value: unknown) => {
+      hooks.values[index] = value;
+    };
+    return [hooks.values[index], setValue];
+  },
+}));
 vi.mock("@tanstack/react-query", async (original) => {
   const actual = await original<typeof import("@tanstack/react-query")>();
   return {
     ...actual,
+    useQuery: () => ({}),
     useQueryClient: () => client,
     useMutation: (options: ConstructorParameters<typeof MutationObserver>[1]) => {
       observer ??= new MutationObserver(client, options);
@@ -212,6 +227,37 @@ describe("confirmed automation operations", () => {
     client.unmount();
     client.clear();
     observer = undefined;
+  });
+
+  it("offers one cancel action and only resets follow-up filters and reports success after creation", () => {
+    hooks.values = [];
+    confirmDialog.mockClear();
+    const render = () => {
+      hooks.cursor = 0;
+      const [toolbar, card, , filters] = Followups({ ws: "west" }).props.children;
+      const [create, filter] = toolbar.props.children;
+      const scope = filters && filters.props.children[0].props;
+      const editor = card && CreateFollowup(card.props.children.props);
+      return { create, filter, scope, editor };
+    };
+    render().filter.props.onPress();
+    render().scope.onSelect("paused");
+    render().create.props.onPress();
+    const editing = render();
+    expect(editing.create).toBeFalsy();
+    const form = SaveForm(editing.editor.props);
+    const [, cancel] = form.props.children[1].props.children;
+    cancel.props.onPress();
+    expect(observer?.getCurrentResult().isIdle).toBe(true);
+    expect(render().editor).toBeFalsy();
+    expect(render().scope.selected).toBe("paused");
+    expect(confirmDialog).not.toHaveBeenCalled();
+
+    render().create.props.onPress();
+    render().editor.props.onSuccess();
+    expect(render().editor).toBeFalsy();
+    expect(render().scope.selected).toBe("active");
+    expect(confirmDialog).toHaveBeenCalledExactlyOnceWith("saved");
   });
 
   it.each(["west", "east"])("resumes only the confirmed operation when online in %s", async (ws) => {
