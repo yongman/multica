@@ -55,8 +55,8 @@ import { useActionSheet } from "@/lib/use-action-sheet";
 
 export default function ProjectDetail() {
   const { showActionSheetWithOptions } = useActionSheet();
-  const { id, workspace } = useLocalSearchParams<{ id: string; workspace: string }>();
-  const [tab, setTab] = useState("details");
+  const { id, workspace, tab: initialTab } = useLocalSearchParams<{ id: string; workspace: string; tab?: string }>();
+  const [tab, setTab] = useState(initialTab === "chat" ? "chat" : "details");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const qc = useQueryClient();

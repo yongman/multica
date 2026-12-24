@@ -34,6 +34,9 @@
  *     Earlier shape (every workspace inlined here) made the popover long
  *     and offered no friction against accidental taps.
  */
+import { automationAccess } from "@/data/automation";
+import { memberListOptions } from "@/data/queries/members";
+import { memberRoleOf } from "@/lib/member-role";
 import { useMemo } from "react";
 import { Image, Pressable, View } from "react-native";
 import { PlatformIcon, type PlatformIconProps } from "@/components/ui/platform-icon";
@@ -67,7 +70,7 @@ import { cn } from "@/lib/utils";
 const TAB_BAR_HEIGHT = 49;
 
 interface NavItem {
-  labelKey: "more_menu.pinned";
+  labelKey: "more_menu.pinned" | "more_menu.automation";
   /** SF Symbol name, rendered via expo-image `source: "sf:<name>"`. */
   icon: string;
   androidIcon: PlatformIconProps["android"];
@@ -76,6 +79,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { labelKey: "more_menu.automation", icon: "bolt", androidIcon: "flash-outline", path: "/autopilots" },
   { labelKey: "more_menu.pinned", icon: "pin", androidIcon: "pin-outline", path: "/more/pins" },
 ];
 
@@ -92,6 +96,9 @@ export function MoreTabDropdownAnchor({
   const { t } = useT("navigation");
   const theme = THEME[colorScheme];
   const currentWorkspace = useCurrentWorkspace(slug);
+  const ws = useWorkspaceStore(s => s.currentWorkspaceId);
+  const members = useQuery(memberListOptions(ws));
+  const access = automationAccess(memberRoleOf(members.data, user?.id));
 
   const isActive = (path: string) => {
     if (!slug) return false;
@@ -149,7 +156,7 @@ export function MoreTabDropdownAnchor({
 
           <DropdownMenuSeparator />
 
-          {NAV_ITEMS.map((item) => (
+          {NAV_ITEMS.filter(item => item.path !== "/autopilots" || (access.visible && !members.error)).map((item) => (
             <DropdownMenuItem
               key={item.path}
               onPress={() => slug && router.push(`/${slug}${item.path}`)}

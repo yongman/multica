@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { RealtimeProvider } from "@/data/realtime/realtime-provider";
+import { useAutomationRealtime } from "@/data/realtime/use-automation-realtime";
 import { useInboxRealtime } from "@/data/realtime/use-inbox-realtime";
 import { useIssuesRealtime } from "@/data/realtime/use-issues-realtime";
 import { useMyIssuesRealtime } from "@/data/realtime/use-my-issues-realtime";
@@ -78,6 +79,7 @@ export const unstable_settings = { anchor: "(tabs)" } as const;
  * Add new realtime feature hooks here as they land (issue, chat, etc).
  */
 function RealtimeSubscriptions() {
+  useAutomationRealtime();
   useInboxRealtime();
   useIssuesRealtime();
   useMyIssuesRealtime();
