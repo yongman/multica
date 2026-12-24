@@ -135,5 +135,14 @@
   "finish": "End",
   "wakeAgent": "Wake agent",
   "future": "Enter a future date and time",
-  "limit": "Run limit reached. Resets at"
+  "limit": "Run limit reached. Resets at",
+  "runs7d": "Runs in the last 7 days",
+  "withdraw": "Withdraw",
+  "deferred": "Deferred",
+  "waiting_local_directory": "Waiting for a local directory",
+  "reply": "Reply",
+  "replyBy": "Reply from",
+  "anyone": "Anyone",
+  "runEnd": "Run ended",
+  "runBy": "Run by"
 }

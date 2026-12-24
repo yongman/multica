@@ -35,6 +35,12 @@ export function useAutomationAgents(ws: string) {
   });
 }
 
+// Keep the mounted form on transport or server failures. An authoritative
+// denial or missing resource must immediately discard its cached editor.
+export function canShowAutomationData(error: unknown) {
+  return !(error instanceof ApiError && [401, 403, 404, 410].includes(error.status));
+}
+
 export function AutomationScreen({ children }: { children: (ws: string, admin: boolean) => ReactNode }) {
   const { workspace } = useLocalSearchParams<{ workspace: string }>();
   const { t } = useT("automation");
@@ -53,7 +59,8 @@ export function AutomationScreen({ children }: { children: (ws: string, admin: b
           contentContainerStyle={{ padding: 16, gap: 16 }}
         >
           <QueryState query={members} />
-          {members.isSuccess &&
+          {members.data &&
+            canShowAutomationData(members.error) &&
             (ws && workspace === slug && access.visible ? (
               children(ws, access.admin)
             ) : (
@@ -104,18 +111,21 @@ export function Action<T>({
   related?: RelatedData;
 }) {
   const { t } = useT("automation");
-  const mutation = useAutomationMutation(ws, action, related);
+  const mutation = useAutomationMutation<T>();
   const run = () =>
-    mutation.mutate(undefined, {
-      onSuccess: (result) => {
-        if (useWorkspaceStore.getState().currentWorkspaceId === ws) onSuccess?.(result);
+    mutation.mutate(
+      { ws, action, related },
+      {
+        onSuccess: (result) => {
+          if (useWorkspaceStore.getState().currentWorkspaceId === ws) onSuccess?.(result);
+        },
+        onError: (error) =>
+          Alert.alert(
+            t("failed"),
+            error instanceof ApiError && error.status === 403 ? t("denied") : error.message,
+          ),
       },
-      onError: (error) =>
-        Alert.alert(
-          t("failed"),
-          error instanceof ApiError && error.status === 403 ? t("denied") : error.message,
-        ),
-    });
+    );
   return (
     <Button
       size="sm"

@@ -7,7 +7,13 @@ import { CronPreviewResponseSchema } from "@multica/core/api/schemas";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { api } from "@/data/api";
-import { routinePath, validQuietHours, type Routine, type QuietHours } from "@/data/automation";
+import {
+  routineChanges,
+  routinePath,
+  validQuietHours,
+  type Routine,
+  type QuietHours,
+} from "@/data/automation";
 import { assertAutomationContext, createRoutine } from "@/data/queries/automation";
 import { projectListOptions } from "@/data/queries/projects";
 import { squadListOptions } from "@/data/queries/squads";
@@ -111,8 +117,8 @@ export function Editor({
   async function save() {
     const epoch = currentSessionEpoch();
     const body = {
-      title: title.trim(),
-      description: description.trim() || null,
+      title,
+      description,
       execution_mode: mode,
       assignee_type: type,
       assignee_id: assignee,
@@ -121,15 +127,7 @@ export function Editor({
       subscribers: subscribers.map((user_id) => ({ user_id, user_type: "member" })),
     };
     if (routine) {
-      const changes = Object.fromEntries(
-        Object.entries(body).filter(([key, value]) => {
-          if (key === "assignee_type" || key === "assignee_id")
-            return type !== routine?.assignee_type || assignee !== routine?.assignee_id;
-          if (key === "subscribers")
-            return subscribers.join() !== (routine?.subscribers ?? []).map((row) => row.user_id).join();
-          return value !== (routine?.[key] ?? null);
-        }),
-      );
+      const changes = routineChanges(routine, body);
       if (Object.keys(changes).length)
         await api.automationWrite(ws, routinePath(routine.id), "PATCH", changes);
       return;
@@ -137,7 +135,11 @@ export function Editor({
     if (kind === "schedule" && !(await previewCron(ws, cron, zone))?.length)
       throw new Error(t("invalidSchedule"));
     assertAutomationContext(ws, epoch);
-    const created = await createRoutine(ws, body);
+    const created = await createRoutine(ws, {
+      ...body,
+      title: title.trim(),
+      description: description.trim() || null,
+    });
     // Creating the routine and attaching its first trigger are separate writes.
     // Always open the saved record so retrying a trigger never creates a duplicate.
     try {

@@ -135,5 +135,14 @@
   "finish": "结束",
   "wakeAgent": "唤醒智能体",
   "future": "请输入未来的日期和时间",
-  "limit": "执行次数已达上限，重置时间"
+  "limit": "执行次数已达上限，重置时间",
+  "runs7d": "近 7 天运行次数",
+  "withdraw": "撤回",
+  "deferred": "已延后",
+  "waiting_local_directory": "等待本地目录",
+  "reply": "收到回复",
+  "replyBy": "回复来自",
+  "anyone": "任何人",
+  "runEnd": "运行结束",
+  "runBy": "监听哪个智能体的运行"
 }

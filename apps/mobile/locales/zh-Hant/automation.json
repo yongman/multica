@@ -135,5 +135,14 @@
   "finish": "結束",
   "wakeAgent": "喚醒代理程式",
   "future": "請輸入未來的日期和時間",
-  "limit": "執行次數已達上限，重設時間"
+  "limit": "執行次數已達上限，重設時間",
+  "runs7d": "近 7 天執行次數",
+  "withdraw": "撤回",
+  "deferred": "已延後",
+  "waiting_local_directory": "等待本機目錄",
+  "reply": "收到回覆",
+  "replyBy": "回覆來自",
+  "anyone": "任何人",
+  "runEnd": "執行結束",
+  "runBy": "監聽哪個智慧體的執行"
 }

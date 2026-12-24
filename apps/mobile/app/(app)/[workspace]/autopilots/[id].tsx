@@ -7,6 +7,7 @@ import {
   Action,
   Actions,
   AutomationScreen,
+  canShowAutomationData,
   Card,
   Options,
   QueryState,
@@ -40,7 +41,7 @@ function Detail({ ws, id }: { ws: string; id: string }) {
   const agents = useQuery(agentListOptions(ws));
   const squads = useQuery(squadListOptions(ws));
   const projects = useQuery(projectListOptions(ws));
-  if (!detail.isSuccess) return <QueryState query={detail} />;
+  if (!detail.data || !canShowAutomationData(detail.error)) return <QueryState query={detail} />;
   const { autopilot: row, triggers, collaborators } = detail.data;
   if (row.workspace_id !== ws || row.id !== id) return <Text>{t("denied")}</Text>;
   const { write, manage, run } = routineActions(row);
@@ -53,11 +54,17 @@ function Detail({ ws, id }: { ws: string; id: string }) {
   if (triggers.some((item) => item.kind === "webhook")) sections.push("deliveries");
   if (manage) sections.push("access");
   if (write && section === "edit")
-    return <Editor ws={ws} routine={row} close={() => setSection("details")} />;
+    return (
+      <>
+        <QueryState query={detail} />
+        <Editor ws={ws} routine={row} close={() => setSection("details")} />
+      </>
+    );
   const tab = sections.includes(section) ? section : "details";
   return (
     <>
       <Stack.Screen options={{ title: row.title }} />
+      <QueryState query={detail} />
       <Options values={sections} selected={tab} onSelect={setSection} />
       {tab === "details" && (
         <>

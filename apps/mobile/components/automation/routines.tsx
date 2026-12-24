@@ -178,7 +178,9 @@ export function Routines({ ws }: { ws: string }) {
               confirm={action === "delete" ? batch.map((row) => row.title).join("\n") : undefined}
               action={() => batchRoutines(ws, batch, action)}
               onSuccess={(failed) => {
-                setSelected(failed);
+                setSelected((current) =>
+                  current.filter((id) => !batch.some((row) => row.id === id) || failed.includes(id)),
+                );
                 if (failed.length)
                   Alert.alert(
                     t("failed"),

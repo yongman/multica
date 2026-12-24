@@ -14,6 +14,7 @@ import { Text } from "@/components/ui/text";
 import { api } from "@/data/api";
 import {
   chatProjectSchema,
+  followupRun,
   matchesChat,
   quietHoursSchema,
   validQuietHours,
@@ -24,6 +25,7 @@ import { assertAutomationContext, automationOptions, batchUpdate } from "@/data/
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
 import { useT } from "@/lib/i18n";
+import { runTranscriptRoute } from "@/lib/run-transcript";
 import {
   Action,
   Actions,
@@ -244,7 +246,9 @@ export function Followups({ ws }: { ws: string }) {
             )
           }
           onSuccess={(failed) => {
-            setSelected(failed);
+            setSelected((current) =>
+              current.filter((id) => !batch.some((row) => row.id === id) || failed.includes(id)),
+            );
             if (failed.length)
               Alert.alert(
                 t("failed"),
@@ -368,9 +372,8 @@ function IssueFollowup({
   const path = `/api/issues/${encodeURIComponent(row.issue_id)}`;
   const rule = `${path}/wakeups/${encodeURIComponent(row.id)}`;
   const system = row.source === "system";
-  const running = ["running", "queued", "dispatched", "deferred", "waiting_local_directory"].includes(
-    row.task?.status ?? "",
-  );
+  const { status, active: running, withdraw } = followupRun(row);
+  const taskId = row.task?.id || row.last_task_id;
   const rearm =
     !row.enabled &&
     ((row.mode === "once" && (!row.disabled_at || !!row.last_task_id)) ||
@@ -383,7 +386,8 @@ function IssueFollowup({
           {row.issue_identifier} · {row.issue_title}
         </Text>
         <Text>
-          {system ? t("child_done") : row.agent_name} · {t(row.enabled ? "active" : "disabled")}
+          {system ? t("child_done") : row.agent_name} ·{" "}
+          {t(running ? status : row.enabled ? "active" : "disabled")}
         </Text>
         <Text>
           {row.cron_expression ||
@@ -392,6 +396,20 @@ function IssueFollowup({
           {localTime(row.next_fire_at)}
         </Text>
       </Pressable>
+      <Actions>
+        <Text>
+          {t("runs7d")} · {row.runs_7d}
+        </Text>
+        {!!taskId && (
+          <Button
+            size="sm"
+            variant="outline"
+            onPress={() => router.push(runTranscriptRoute(workspace, row.issue_id, taskId))}
+          >
+            <Text>{t("last")}</Text>
+          </Button>
+        )}
+      </Actions>
       {!!row.last_error && <Text className="text-destructive">{row.last_error}</Text>}
       {row.can_manage &&
         !system &&
@@ -411,7 +429,17 @@ function IssueFollowup({
             )}
           </Actions>
         ))}
+      {withdraw && (
+        <Action
+          ws={ws}
+          related="issues"
+          label={t("withdraw")}
+          confirm={row.issue_identifier}
+          action={() => api.automationWrite(ws, `${rule}/disable`, "POST")}
+        />
+      )}
       {row.can_manage &&
+        !withdraw &&
         !row.issue_closed &&
         (system ? (
           <Action
@@ -423,7 +451,7 @@ function IssueFollowup({
           />
         ) : (
           <>
-            {needsDate && (
+            {needsDate && !running && (
               <Field label={t("at")} placeholder={t("dateExample")} value={at} onChange={setAt} />
             )}
             <Actions>

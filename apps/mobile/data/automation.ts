@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { IssueWakeupInput } from "@multica/core/types";
 import { AutopilotRunSchema, ListAutopilotsResponseSchema } from "@multica/core/api/schemas";
 
 export const quietHoursSchema = z.object({
@@ -89,8 +90,88 @@ export function routineActions(row: Pick<Routine, "status" | "can_write" | "can_
   return { write, manage: write && (row.can_manage_access ?? true), run: write && row.status === "active" };
 }
 
+type RoutineDraft = {
+  title: string;
+  description: string;
+  execution_mode: string;
+  assignee_type: string;
+  assignee_id: string;
+  project_id: string | null;
+  quiet_hours: QuietHours | null;
+  subscribers: { user_id: string; user_type: string }[];
+};
+
+// Compare what the user saw before normalizing edited fields. Trimming an
+// untouched Markdown instruction would overwrite concurrent changes.
+export function routineChanges(opened: Routine, draft: RoutineDraft) {
+  const changes: Partial<Omit<RoutineDraft, "description"> & { description: string | null }> = {};
+  if (draft.title !== opened.title) changes.title = draft.title.trim();
+  if (draft.description !== (opened.description ?? ""))
+    changes.description = draft.description.trim() || null;
+  if (draft.execution_mode !== opened.execution_mode) changes.execution_mode = draft.execution_mode;
+  if (draft.project_id !== (opened.project_id ?? null)) changes.project_id = draft.project_id;
+  if (draft.assignee_type !== opened.assignee_type || draft.assignee_id !== opened.assignee_id) {
+    changes.assignee_type = draft.assignee_type;
+    changes.assignee_id = draft.assignee_id;
+  }
+  if (JSON.stringify(draft.quiet_hours) !== JSON.stringify(opened.quiet_hours ?? null)) {
+    changes.quiet_hours = draft.quiet_hours;
+  }
+  const previous = opened.subscribers ?? [];
+  if (
+    draft.subscribers.length !== previous.length ||
+    draft.subscribers.some((row, i) => row.user_id !== previous[i].user_id)
+  ) {
+    changes.subscribers = draft.subscribers;
+  }
+  return changes;
+}
+
 export function canReplay(delivery: { status: string; signature_status: string }) {
   return delivery.signature_status !== "invalid" && !["queued", "rejected"].includes(delivery.status);
+}
+
+export type FollowupActor = { type: "member" | "agent"; id: string };
+
+export function followupEvent(
+  kind: string,
+  events: string[],
+  actor: FollowupActor | null,
+  runAgent: string,
+): Pick<IssueWakeupInput, "event_types" | "filter_actor_type" | "filter_actor_id" | "filter_agent_id"> {
+  if (kind === "reply") {
+    return {
+      event_types: ["comment.created"],
+      ...(actor && { filter_actor_type: actor.type, filter_actor_id: actor.id }),
+    };
+  }
+  if (kind === "runEnd") {
+    return {
+      event_types: ["task.completed", "task.failed", "task.cancelled"],
+      ...(runAgent && { filter_agent_id: runAgent }),
+    };
+  }
+  return { event_types: events };
+}
+
+export function followupRun(row: {
+  enabled: boolean;
+  disabled_at: string | null;
+  task: { status: string; started_at: string | null } | null;
+  last_task_status?: string | null;
+  can_manage: boolean;
+  source: string;
+}) {
+  const status = row.task?.status ?? row.last_task_status ?? "";
+  const active = ["queued", "deferred", "dispatched", "running", "waiting_local_directory"].includes(status);
+  const withdraw =
+    row.can_manage &&
+    row.source !== "system" &&
+    !row.enabled &&
+    !row.disabled_at &&
+    !row.task?.started_at &&
+    (status === "queued" || status === "deferred");
+  return { status, active, withdraw };
 }
 
 export function matchesChat(

@@ -77,15 +77,23 @@ export async function batchUpdate<T extends { id: string }>(
 }
 
 export type RelatedData = "projects" | "issues" | "workspaces";
-export function useAutomationMutation<T>(ws: string, action: () => Promise<T>, related?: RelatedData) {
+// A paused mutation may resume after its observer has rendered a different
+// selection. Capture the operation and its workspace at confirmation time.
+type AutomationOperation<T> = {
+  ws: string;
+  action: () => Promise<T>;
+  related?: RelatedData;
+};
+
+export function useAutomationMutation<T>() {
   const qc = useQueryClient();
-  return useSessionMutation<T, Error, void>({
-    mutationFn: async () => {
+  return useSessionMutation<T, Error, AutomationOperation<T>>({
+    mutationFn: async ({ ws, action }) => {
       if (useWorkspaceStore.getState().currentWorkspaceId !== ws) throw new Error("Workspace changed");
       return action();
     },
     retry: false,
-    onSettled: () => {
+    onSettled: (_result, _error, { ws, related }) => {
       void qc.invalidateQueries({ queryKey: automationKeys(ws) });
       if (related === "projects") void qc.invalidateQueries({ queryKey: projectKeys.all(ws) });
       if (related === "issues") void qc.invalidateQueries({ queryKey: issueKeys.all(ws) });

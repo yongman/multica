@@ -1,9 +1,13 @@
+import { Action } from "@/components/automation/controls";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
+import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import {
   automationAccess,
   canReplay,
+  followupEvent,
+  followupRun,
   matchesChat,
+  routineChanges,
   routineActions,
   routineDetailSchema,
   routinePath,
@@ -11,6 +15,36 @@ import {
   validQuietHours,
 } from "./automation";
 import { automationOptions, batchRoutines, createRoutine, runRoutine } from "./queries/automation";
+
+// Simulate a hook re-render while a real Query mutation waits for connectivity.
+const client = new QueryClient();
+let observer: InstanceType<typeof MutationObserver> | undefined;
+let pending: Promise<unknown>;
+vi.mock("@/components/ui/button", () => ({ Button: "Button" }));
+vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
+vi.mock("@/components/ui/keyboard-avoiding-view", () => ({}));
+vi.mock("@/data/auth-store", () => ({}));
+vi.mock("expo-router", () => ({}));
+vi.mock("react-native-safe-area-context", () => ({}));
+vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
+const confirmDialog = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-query", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-query")>();
+  return {
+    ...actual,
+    useQueryClient: () => client,
+    useMutation: (options: ConstructorParameters<typeof MutationObserver>[1]) => {
+      observer ??= new MutationObserver(client, options);
+      observer.setOptions(options);
+      const current = observer;
+      return {
+        mutate: (variables: unknown) => {
+          pending = current.mutate(variables);
+        },
+      };
+    },
+  };
+});
 
 const workspace = vi.hoisted(() => {
   process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
@@ -22,6 +56,7 @@ vi.mock("@/data/workspace-store", () => ({
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
+  Alert: { alert: confirmDialog },
   Networking: { clearCookies: (done: () => void) => done() },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1" } } }));
@@ -161,5 +196,99 @@ describe("automation routes and capabilities", () => {
     expect(canReplay({ status: "failed", signature_status: "valid" })).toBe(true);
     expect(canReplay({ status: "failed", signature_status: "invalid" })).toBe(false);
     expect(canReplay({ status: "queued", signature_status: "valid" })).toBe(false);
+  });
+});
+
+describe("confirmed automation operations", () => {
+  it.each(["west", "east"])("resumes only the confirmed operation when online in %s", async (ws) => {
+    const request = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", request);
+    client.mount();
+    onlineManager.setOnline(false);
+    try {
+      const render = (selected: (typeof row)[]) =>
+        Action({
+          ws: workspace.currentWorkspaceId,
+          label: "Delete",
+          confirm: selected.map((item) => item.title).join(", "),
+          action: () => batchRoutines("west", selected, "delete"),
+        });
+      render([row]).props.onPress();
+      const [, message, buttons] = confirmDialog.mock.lastCall!;
+      expect(message).toBe(row.title);
+      buttons[1].onPress();
+      await vi.waitFor(() => expect(observer?.getCurrentResult().isPaused).toBe(true));
+      workspace.currentWorkspaceId = ws;
+      render([row, { ...row, id: "extra", title: "Not confirmed" }]);
+      expect(request).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      if (ws === "west") {
+        await expect(pending).resolves.toEqual([]);
+        expect(request).toHaveBeenCalledExactlyOnceWith(
+          "https://api.example.test/api/autopilots/weekly",
+          expect.objectContaining({
+            method: "DELETE",
+            headers: expect.objectContaining({ "X-Workspace-ID": ws }),
+          }),
+        );
+      } else {
+        await expect(pending).rejects.toThrow("Workspace changed");
+        expect(request).not.toHaveBeenCalled();
+      }
+    } finally {
+      onlineManager.setOnline(true);
+      client.unmount();
+      client.clear();
+      observer = undefined;
+    }
+  });
+});
+
+it("sends only edited fields, preserving untouched Markdown and explicit clearing", () => {
+  const opened = { ...row, description: "    code block  ", title: "  Weekly " };
+  const draft = { ...opened, project_id: null, subscribers: [], quiet_hours: null };
+  expect(routineChanges(opened, { ...draft, title: "Updated" })).toEqual({ title: "Updated" });
+  expect(routineChanges(opened, { ...draft, description: "New" })).toEqual({ description: "New" });
+  expect(routineChanges(opened, { ...draft, description: "" })).toEqual({ description: null });
+});
+
+it("distinguishes consumed, unstarted follow-ups from running, revoked and disabled rules", () => {
+  const rule = {
+    enabled: false,
+    disabled_at: null,
+    source: "member",
+    can_manage: true,
+    last_task_status: "deferred",
+    task: null,
+  };
+  expect(followupRun(rule)).toEqual({ status: "deferred", active: true, withdraw: true });
+  const task = { status: "queued", started_at: null };
+  expect(followupRun({ ...rule, task }).withdraw).toBe(true);
+  for (const change of [
+    { task: { ...task, status: "running" } },
+    { task: { ...task, started_at: "2026-12-01" } },
+    { source: "system" },
+    { can_manage: false },
+    { disabled_at: "2026-12-01" },
+    { enabled: true },
+    { last_task_status: "completed" },
+  ]) {
+    expect(followupRun({ ...rule, ...change }).withdraw).toBe(false);
+  }
+});
+
+it("applies only filters for the selected follow-up event", () => {
+  const actor = { type: "member" as const, id: "user" };
+  expect(followupEvent("reply", [], actor, "agent")).toEqual({
+    event_types: ["comment.created"],
+    filter_actor_type: "member",
+    filter_actor_id: "user",
+  });
+  expect(followupEvent("runEnd", [], actor, "agent")).toEqual({
+    event_types: ["task.completed", "task.failed", "task.cancelled"],
+    filter_agent_id: "agent",
+  });
+  expect(followupEvent("event", ["issue.updated"], actor, "agent")).toEqual({
+    event_types: ["issue.updated"],
   });
 });

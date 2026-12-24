@@ -9,6 +9,9 @@ import type { IssueWakeupInput } from "@multica/core/types";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { api } from "@/data/api";
+import { followupEvent, type FollowupActor } from "@/data/automation";
+import { agentListOptions } from "@/data/queries/agents";
+import { memberListOptions } from "@/data/queries/members";
 import { automationOptions } from "@/data/queries/automation";
 import { useT } from "@/lib/i18n";
 import {
@@ -123,6 +126,8 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
   const [kind, setKind] = useState("at");
   const [at, setAt] = useState("");
   const [cadence, setCadence] = useState("daily");
+  const [replyActor, setReplyActor] = useState<FollowupActor | null>(null);
+  const [runAgent, setRunAgent] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [condition, setCondition] = useState('{"type":"children_done"}');
   const [mode, setMode] = useState("once");
@@ -130,6 +135,11 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
   const [maxFires, setMaxFires] = useState("5");
   const [timeout, setTimeoutAction] = useState("end");
   const agents = useAutomationAgents(ws);
+  // Event sources may include agents the current member cannot invoke.
+  const sources = useQuery(agentListOptions(ws));
+  const members = useQuery(memberListOptions(ws));
+  const sourceAgents = (sources.data ?? []).filter((row) => !row.archived_at);
+  const agentOptions = sourceAgents.map((row): [string, string] => [row.id, row.name]);
   const params = new URLSearchParams({ q: search, include_closed: "false", limit: "20" });
   const results = useQuery({
     ...automationOptions(ws, `/api/issues/search?${params}`, SearchIssuesResponseSchema),
@@ -169,11 +179,12 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
       if (body.mode === "continuous") body.max_fires = Number(maxFires);
       body.expires_in_seconds = Number(days) * 86400;
       body.on_timeout = timeout === "wake" ? "wake" : "end";
-      if (kind === "event") body.event_types = selected;
-      else {
+      if (kind === "condition") {
         const parsed = WakeupConditionSchema.safeParse(JSON.parse(condition));
         if (!parsed.success) throw new Error(t("invalidFilter"));
         body.condition = parsed.data;
+      } else {
+        Object.assign(body, followupEvent(kind, selected, replyActor, runAgent));
       }
     }
     await api.automationWrite(ws, `/api/issues/${encodeURIComponent(target.id)}/wakeups`, "POST", body);
@@ -214,7 +225,11 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
             onSelect={setAgent}
           />
           <Field multiline label={t("instruction")} value={instruction} onChange={setInstruction} />
-          <Options values={["at", "recurring", "event", "condition"]} selected={kind} onSelect={setKind} />
+          <Options
+            values={["at", "recurring", "reply", "runEnd", "event", "condition"]}
+            selected={kind}
+            onSelect={setKind}
+          />
           {kind === "recurring" && (
             <Options values={["hourly", "daily", "weekdays"]} selected={cadence} onSelect={setCadence} />
           )}
@@ -227,9 +242,45 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
             />
           ) : (
             <>
-              {kind === "condition" ? (
+              {kind === "condition" && (
                 <Field multiline label={t("condition")} value={condition} onChange={setCondition} />
-              ) : (
+              )}
+              {kind === "reply" && (
+                <>
+                  <Text>{t("replyBy")}</Text>
+                  <Choices
+                    options={[["", t("anyone")]]}
+                    selected={replyActor?.id ?? ""}
+                    onSelect={() => setReplyActor(null)}
+                  />
+                  <Text>{t("member")}</Text>
+                  <QueryState query={members} />
+                  <Choices
+                    options={(members.data ?? []).map((row) => [row.user_id, row.name || row.email])}
+                    selected={replyActor?.type === "member" ? replyActor.id : ""}
+                    onSelect={(id) => setReplyActor({ type: "member", id })}
+                  />
+                  <Text>{t("agent")}</Text>
+                  <QueryState query={sources} />
+                  <Choices
+                    options={agentOptions}
+                    selected={replyActor?.type === "agent" ? replyActor.id : ""}
+                    onSelect={(id) => setReplyActor({ type: "agent", id })}
+                  />
+                </>
+              )}
+              {kind === "runEnd" && (
+                <>
+                  <Text>{t("runBy")}</Text>
+                  <QueryState query={sources} />
+                  <Choices
+                    options={[["", t("allAgents")], ...agentOptions]}
+                    selected={runAgent}
+                    onSelect={setRunAgent}
+                  />
+                </>
+              )}
+              {kind === "event" && (
                 <Choices
                   options={events.map((event) => [event, event])}
                   selected={selected}
