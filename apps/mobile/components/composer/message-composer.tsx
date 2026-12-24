@@ -150,6 +150,8 @@ interface Props {
    *  apply them. Comment's parent does NOT handle keyboard, so the
    *  composer keeps the default `true`. */
   manageKeyboard?: boolean;
+  /** Reduce vertical spacing in short project conversations. */
+  compact?: boolean;
 }
 
 const emptyAttachments: ComposerAttachmentItem[] = [];
@@ -197,6 +199,7 @@ export function MessageComposer({
   disabled = false,
   disabledReason,
   manageKeyboard = true,
+  compact = false,
 }: Props) {
   const { colorScheme } = useColorScheme();
   const theme = THEME[colorScheme];
@@ -591,8 +594,12 @@ export function MessageComposer({
 
   const expandedContent = (
     <View
-      className="bg-background px-3 pt-2 gap-2"
-      style={{ flexShrink: manageKeyboard ? 0 : 1, paddingBottom: (manageKeyboard ? insets.bottom : 0) + 4 }}
+      className="bg-background px-3 gap-2"
+      style={{
+        flexShrink: manageKeyboard ? 0 : 1,
+        paddingTop: compact ? 0 : 8,
+        paddingBottom: (manageKeyboard ? insets.bottom : 0) + (compact ? 2 : 4),
+      }}
     >
       {replyTarget && (
         <View className="px-3 py-1.5 rounded-md bg-secondary/60 gap-0.5">
@@ -637,7 +644,7 @@ export function MessageComposer({
         style={continuousCorners}
       >
         {(mentions.length > 0 || attachments.length > 0) ? (
-          <View className="px-2 pt-2 pb-1">
+          <View className="px-2" style={{ paddingTop: compact ? 0 : 8, paddingBottom: compact ? 0 : 4 }}>
             <ComposerAttachmentRow
               mentions={mentions}
               attachments={attachments}
@@ -657,11 +664,14 @@ export function MessageComposer({
           placeholderTextColor={theme.mutedForeground}
           multiline
           editable={!disabled}
-          className="px-4 pt-3 pb-1 text-base text-foreground"
+          className={compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
           style={{ flexShrink: 1, minHeight: 40, maxHeight: 140, textAlignVertical: "top" }}
         />
 
-        <View className="flex-row items-center px-2 pb-2 pt-1">
+        <View
+          className="flex-row items-center px-2"
+          style={{ paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
+        >
           {/* @ leads the toolbar — highest-signal attachment (only one
            *  that drives notifications) and cross-resource (people +
            *  issues), pride-of-place left. */}

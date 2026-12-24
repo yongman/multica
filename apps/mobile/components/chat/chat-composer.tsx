@@ -41,6 +41,7 @@ import { THEME } from "@/lib/theme";
 import { useT } from "@/lib/i18n";
 
 interface Props {
+  compact?: boolean;
   expandTrigger?: string;
   mentionScope?: string;
   /** Current draft text (controlled). Empty string = no draft. */
@@ -76,6 +77,7 @@ interface Props {
 const IS_IOS = process.env.EXPO_OS === "ios";
 
 export function ChatComposer({
+  compact,
   expandTrigger,
   mentionScope,
   value,
@@ -118,6 +120,7 @@ export function ChatComposer({
 
   return (
     <MessageComposer
+      compact={compact}
       expandTrigger={expandTrigger}
       mentionScope={mentionScope}
       value={value}

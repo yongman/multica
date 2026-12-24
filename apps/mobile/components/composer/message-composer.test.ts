@@ -254,9 +254,11 @@ function renderProject(
   onSend: Parameters<typeof ChatComposer>[0]["onSend"],
   task?: Parameters<typeof sendProjectMessage>[2],
   draftScope = scope,
+  compact = false,
 ) {
   hooks.setters = [];
   const chat = ChatComposer({
+    compact,
     mentionScope: draftScope,
     value: useChatDraftsStore.getState().drafts[draftScope] ?? "",
     onChangeText: (text) => useChatDraftsStore.getState().setDraft(draftScope, text),
@@ -383,4 +385,41 @@ it("reserves the chat toolbar while the multiline editor shrinks above the IME",
   for (const action of ["mention", "upload_file", "send"]) {
     expect(findButton(tree, `composer.${action}`)).toBeDefined();
   }
+});
+
+
+it("fits chips, a line of text and Send above a tall IME without losing the project draft", () => {
+  const store = useChatDraftsStore.getState();
+  store.setDraft(scope, "multiple\nlines");
+  store.setAttachments(scope, [{
+    localId: "id", localUri: "file:///report", filename: "report", mimeType: "text/plain",
+    status: "completed", id: "file",
+  }]);
+  useMentionDraftStore.getState().toggle(issue, scope);
+  const onSend = vi.fn();
+  const { tree, chips } = renderProject(onSend, undefined, scope, true);
+  expect(chips?.attachments[0].id).toBe("file");
+  expect(chips?.mentions).toEqual([issue]);
+  const editor = findElement<{ style: { minHeight: number }; value: string }>(
+    tree, element => element.type === "TextInput",
+  )!;
+  // Sum the rendered vertical insets along the three rows. RN renders a
+  // 28dp chip with 2dp scroll padding per side, two borders and a 32dp button.
+  type Insets = { style: { paddingTop: number; paddingBottom: number } };
+  const padding = ({ style }: Insets) => style.paddingTop + style.paddingBottom;
+  const chipBox = findElement<Insets & { children?: ReactElement }>(
+    tree, element => element.props.children?.type === ComposerAttachmentRow,
+  )!;
+  const toolbar = findElement<Insets & { className?: string }>(
+    tree, element => element.props.className?.includes("flex-row") === true,
+  )!;
+  const minimum = padding(tree.props) + 2 + padding(chipBox.props) + 32
+    + editor.props.style.minHeight + padding(toolbar.props) + 32;
+  expect(minimum + 32 /* message viewport */).toBeLessThanOrEqual(640 - 140 - 354);
+  expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
+  expect(editor.props.value).toBe("multiple\nlines");
+  const restored = renderProject(onSend);
+  expect(restored.chips?.mentions).toEqual([issue]);
+  expect(restored.chips?.attachments[0].id).toBe("file");
+  expect(onSend).not.toHaveBeenCalled();
 });
