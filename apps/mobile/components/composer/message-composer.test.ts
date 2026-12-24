@@ -9,7 +9,7 @@ import { sendProjectMessage } from "@/data/queries/chat";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
-import { projectChatScope } from "@/lib/project-chat";
+import { projectChatLayout, projectChatScope } from "@/lib/project-chat";
 
 vi.hoisted(() => {
   process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
@@ -254,11 +254,11 @@ function renderProject(
   onSend: Parameters<typeof ChatComposer>[0]["onSend"],
   task?: Parameters<typeof sendProjectMessage>[2],
   draftScope = scope,
-  compact = false,
+  layout?: Parameters<typeof ChatComposer>[0]["layout"],
 ) {
   hooks.setters = [];
   const chat = ChatComposer({
-    compact,
+    layout,
     mentionScope: draftScope,
     value: useChatDraftsStore.getState().drafts[draftScope] ?? "",
     onChangeText: (text) => useChatDraftsStore.getState().setDraft(draftScope, text),
@@ -388,7 +388,7 @@ it("reserves the chat toolbar while the multiline editor shrinks above the IME",
 });
 
 
-it("fits chips, a line of text and Send above a tall IME without losing the project draft", () => {
+it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as the IME changes at %i dp", (height) => {
   const store = useChatDraftsStore.getState();
   store.setDraft(scope, "multiple\nlines");
   store.setAttachments(scope, [{
@@ -397,29 +397,42 @@ it("fits chips, a line of text and Send above a tall IME without losing the proj
   }]);
   useMentionDraftStore.getState().toggle(issue, scope);
   const onSend = vi.fn();
-  const { tree, chips } = renderProject(onSend, undefined, scope, true);
-  expect(chips?.attachments[0].id).toBe("file");
-  expect(chips?.mentions).toEqual([issue]);
-  const editor = findElement<{ style: { minHeight: number }; value: string }>(
-    tree, element => element.type === "TextInput",
-  )!;
-  // Sum the rendered vertical insets along the three rows. RN renders a
-  // 28dp chip with 2dp scroll padding per side, two borders and a 32dp button.
-  type Insets = { style: { paddingTop: number; paddingBottom: number } };
-  const padding = ({ style }: Insets) => style.paddingTop + style.paddingBottom;
-  const chipBox = findElement<Insets & { children?: ReactElement }>(
-    tree, element => element.props.children?.type === ComposerAttachmentRow,
-  )!;
-  const toolbar = findElement<Insets & { className?: string }>(
-    tree, element => element.props.className?.includes("flex-row") === true,
-  )!;
-  const minimum = padding(tree.props) + 2 + padding(chipBox.props) + 32
-    + editor.props.style.minHeight + padding(toolbar.props) + 32;
-  expect(minimum + 32 /* message viewport */).toBeLessThanOrEqual(640 - 140 - 354);
-  expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
-  expect(editor.props.value).toBe("multiple\nlines");
-  const restored = renderProject(onSend);
-  expect(restored.chips?.mentions).toEqual([issue]);
-  expect(restored.chips?.attachments[0].id).toBe("file");
+  for (const keyboard of [0, 320, 354, 380, 410, 320, 0]) {
+    // In the original reproduction chat content started at 140, including
+    // the 52dp tab strip. The measured frame now includes that strip.
+    const available = height - 88 - Math.max(24, keyboard);
+    const layout = projectChatLayout(available);
+    const { tree, chips } = renderProject(onSend, undefined, scope, layout.composer);
+    expect(chips?.attachments[0].id).toBe("file");
+    expect(chips?.mentions).toEqual([issue]);
+    const editor = findElement<{ style: { minHeight: number }; value: string }>(
+      tree, element => element.type === "TextInput",
+    )!;
+    expect(editor.props.value).toBe("multiple\nlines");
+    // Use the rendered insets and row arrangement. A chip is 28dp with 2dp
+    // scroll padding on each side. The toolbar buttons are 32dp square.
+    type Insets = { style: { paddingTop: number; paddingBottom: number } };
+    const padding = ({ style }: Insets) => style.paddingTop + style.paddingBottom;
+    const toolbar = findElement<Insets & { className?: string }>(
+      tree, element => element.props.className?.includes("flex-row") === true,
+    )!;
+    const chipBox = findElement<Insets & { children?: ReactElement }>(
+      tree, element => element.props.children?.type === ComposerAttachmentRow,
+    )!;
+    const inline = findElement(toolbar, element => element.type === ComposerAttachmentRow);
+    const card = findElement<{ style: { flexDirection?: string }[]; className?: string }>(
+      tree, element => element.props.className?.includes("rounded-2xl") === true,
+    )!;
+    const horizontal = card.props.style.some(style => style?.flexDirection === "row");
+    const controls = padding(toolbar.props) + 32;
+    const line = editor.props.style.minHeight;
+    const body = horizontal ? Math.max(line, controls) : line + controls;
+    const minimum = padding(tree.props) + 2 + body + (inline ? 0 : padding(chipBox.props) + 32);
+    const fixed = (layout.scrollTabs ? 0 : 52) + (layout.composer === "standard" ? 37 : 0);
+    expect(minimum + layout.historyHeight + fixed).toBeLessThanOrEqual(available);
+    expect(layout.historyHeight).toBeGreaterThanOrEqual(20);
+    expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
+    if (!keyboard) expect(layout.scrollTabs).toBe(false);
+  }
   expect(onSend).not.toHaveBeenCalled();
 });

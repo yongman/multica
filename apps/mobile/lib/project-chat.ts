@@ -1,5 +1,30 @@
 import type { ChatMessage, ChatMessagesPage, ChatQueuedTask, ChatSession, MemberRole, Project } from "@multica/core/types";
 
+// The measured height is below the stack and above IME/safe-area padding.
+// Keep the 52dp tab strip in history when it would squeeze the composer.
+export function projectChatLayout(height: number) {
+  const tabHeight = 36 + 2 * 8;
+  const toolbarAndInput = 36 + 40 + 4; // actions, editable line, borders and bottom padding
+  const chipRow = 32;
+  const history = 32;
+  const stackedHeight = toolbarAndInput + chipRow + history;
+  const scrollTabs = height < tabHeight + stackedHeight;
+  const available = scrollTabs ? height : height - tabHeight;
+  // Below two rows, keep the editor and actions side by side. The input
+  // remains multiline and scrolls internally, as does the chip strip.
+  const singleRow = available < toolbarAndInput + 20;
+  let composer: "standard" | "compact" | "inline" | "singleRow" = "standard";
+  if (singleRow) composer = "singleRow";
+  else if (available < stackedHeight) composer = "inline";
+  else if (available < 320) composer = "compact";
+  const minimum = singleRow ? 44 : toolbarAndInput;
+  return {
+    scrollTabs,
+    composer,
+    historyHeight: composer === "standard" ? 48 : Math.max(0, Math.min(history, available - minimum)),
+  };
+}
+
 export function projectChatAccess(
   project: Pick<Project, "id" | "workspace_id" | "lead_agent_id" | "chat_session_id" | "chat_session_owner_id">,
   workspaceId: string,

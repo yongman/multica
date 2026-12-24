@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,26 +19,30 @@ import { matchesProjectChat, projectChatAccess, projectChatScope, type ProjectCh
 import { ProjectConversation } from "./project-conversation";
 
 interface Props {
+  tabs: ReactNode;
   project: Project;
   workspaceId: string;
   userId: string;
 }
 
-function ChatNotice({ message, retry }: { message?: string; retry?: () => void }) {
+function ChatNotice({ tabs, message, retry }: { tabs: ReactNode; message?: string; retry?: () => void }) {
   const { t } = useT("projects");
   return (
-    <View className="flex-1 items-center justify-center gap-3 px-6">
-      {message ? <Text className="text-center text-sm text-muted-foreground">{message}</Text> : <ActivityIndicator />}
-      {retry && (
-        <Button variant="outline" onPress={retry}>
+    <>
+      {tabs}
+      <View className="flex-1 items-center justify-center gap-3 px-6">
+        {message ? <Text className="text-center text-sm text-muted-foreground">{message}</Text> : <ActivityIndicator />}
+        {retry && (
+          <Button variant="outline" onPress={retry}>
           <Text>{t("common:actions.retry")}</Text>
         </Button>
-      )}
-    </View>
+        )}
+      </View>
+    </>
   );
 }
 
-export function ProjectChat({ project, workspaceId, userId }: Props) {
+export function ProjectChat({ project, workspaceId, userId, tabs }: Props) {
   const { t } = useT("projects");
   const qc = useQueryClient();
   const projectId = project.id;
@@ -68,30 +72,32 @@ export function ProjectChat({ project, workspaceId, userId }: Props) {
     opened.current = true;
   }, [refreshAccess]));
 
-  if (workspaces.error || members.error) return <ChatNotice message={t("chat.failed")} retry={refreshAccess} />;
+  if (workspaces.error || members.error) return <ChatNotice tabs={tabs} message={t("chat.failed")} retry={refreshAccess} />;
   if (detail.isPaused || members.isPaused || workspaces.isPaused) {
-    return <ChatNotice message={t("chat.failed")} retry={refreshAccess} />;
+    return <ChatNotice tabs={tabs} message={t("chat.failed")} retry={refreshAccess} />;
   }
   if (![workspaces, members, detail].every((query) => query.isFetchedAfterMount)) {
-    return <ChatNotice />;
+    return <ChatNotice tabs={tabs} />;
   }
   const workspace = workspaces.data?.find((item) => item.id === workspaceId);
   const role = members.data?.find((member) => member.user_id === userId)?.role ?? null;
   const binding = projectChatAccess(project, workspaceId, userId, role, workspace?.feature_flags?.multica_v1 === true);
   if (typeof binding === "string") {
-    return <ChatNotice message={t(`chat.${binding}`)} retry={refreshAccess} />;
+    return <ChatNotice tabs={tabs} message={t(`chat.${binding}`)} retry={refreshAccess} />;
   }
   return (
     <ProjectSession
       key={projectChatScope(binding)}
       binding={binding}
+      tabs={tabs}
       archived={!!project.archived_at}
       refreshAccess={refreshAccess}
     />
   );
 }
 
-function ProjectSession({ binding, archived, refreshAccess }: {
+function ProjectSession({ binding, archived, refreshAccess, tabs }: {
+  tabs: ReactNode;
   binding: ProjectChatBinding;
   archived: boolean;
   refreshAccess: () => void;
@@ -116,14 +122,15 @@ function ProjectSession({ binding, archived, refreshAccess }: {
   };
   if (session.error || failure !== undefined || mismatch || agents.error) {
     const message = status === 403 ? t("chat.forbidden") : staleBinding ? t("chat.unavailable") : t("chat.failed");
-    return <ChatNotice message={message} retry={retry} />;
+    return <ChatNotice tabs={tabs} message={message} retry={retry} />;
   }
-  if (session.isPaused || agents.isPaused) return <ChatNotice message={t("chat.failed")} retry={retry} />;
-  if (!session.isFetchedAfterMount || !session.data || !agents.isFetchedAfterMount) return <ChatNotice />;
-  if (!agent) return <ChatNotice message={t("chat.forbidden")} retry={retry} />;
+  if (session.isPaused || agents.isPaused) return <ChatNotice tabs={tabs} message={t("chat.failed")} retry={retry} />;
+  if (!session.isFetchedAfterMount || !session.data || !agents.isFetchedAfterMount) return <ChatNotice tabs={tabs} />;
+  if (!agent) return <ChatNotice tabs={tabs} message={t("chat.forbidden")} retry={retry} />;
   return (
     <ProjectConversation
       binding={binding}
+      tabs={tabs}
       agent={agent}
       archived={archived || session.data.status === "archived" || !!agent.archived_at}
       onFailure={setFailure}

@@ -34,14 +34,14 @@ import { useCallback } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
-import { MessageComposer } from "@/components/composer/message-composer";
+import { MessageComposer, type ComposerLayout } from "@/components/composer/message-composer";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { useT } from "@/lib/i18n";
 
 interface Props {
-  compact?: boolean;
+  layout?: ComposerLayout;
   expandTrigger?: string;
   mentionScope?: string;
   /** Current draft text (controlled). Empty string = no draft. */
@@ -77,7 +77,7 @@ interface Props {
 const IS_IOS = process.env.EXPO_OS === "ios";
 
 export function ChatComposer({
-  compact,
+  layout,
   expandTrigger,
   mentionScope,
   value,
@@ -120,7 +120,7 @@ export function ChatComposer({
 
   return (
     <MessageComposer
-      compact={compact}
+      layout={layout}
       expandTrigger={expandTrigger}
       mentionScope={mentionScope}
       value={value}

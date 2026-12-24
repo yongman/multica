@@ -80,6 +80,8 @@ export interface MessageComposerReplyTarget {
   preview: string;
 }
 
+export type ComposerLayout = "standard" | "compact" | "inline" | "singleRow";
+
 interface Props {
   /** Submit callback. Composer awaits this; on rejection it restores text,
    *  attachments, and mentions so the user can retry without losing
@@ -151,7 +153,7 @@ interface Props {
    *  composer keeps the default `true`. */
   manageKeyboard?: boolean;
   /** Reduce vertical spacing in short project conversations. */
-  compact?: boolean;
+  layout?: ComposerLayout;
 }
 
 const emptyAttachments: ComposerAttachmentItem[] = [];
@@ -199,7 +201,7 @@ export function MessageComposer({
   disabled = false,
   disabledReason,
   manageKeyboard = true,
-  compact = false,
+  layout = "standard",
 }: Props) {
   const { colorScheme } = useColorScheme();
   const theme = THEME[colorScheme];
@@ -567,6 +569,9 @@ export function MessageComposer({
     }, 80);
   }, [text, attachments.length, mentions.length, onClearReplyTarget]);
 
+  const compact = layout !== "standard";
+  const singleRow = layout === "singleRow";
+  const inlineAttachments = singleRow || layout === "inline";
   const pillContent = (
     <View
       className="border-t border-border bg-background px-3 pt-2"
@@ -591,6 +596,16 @@ export function MessageComposer({
       </Pressable>
     </View>
   );
+
+  const chips = mentions.length || attachments.length ? (
+    <ComposerAttachmentRow
+      mentions={mentions}
+      attachments={attachments}
+      onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
+      onRemoveAttachment={onRemoveAttachment}
+      onRetryAttachment={onRetryAttachment}
+    />
+  ) : null;
 
   const expandedContent = (
     <View
@@ -641,19 +656,13 @@ export function MessageComposer({
 
       <View
         className="shrink rounded-2xl border border-border bg-secondary"
-        style={continuousCorners}
+        style={[continuousCorners, singleRow && { flexDirection: "row", alignItems: "center" }]}
       >
-        {(mentions.length > 0 || attachments.length > 0) ? (
+        {chips && !inlineAttachments && (
           <View className="px-2" style={{ paddingTop: compact ? 0 : 8, paddingBottom: compact ? 0 : 4 }}>
-            <ComposerAttachmentRow
-              mentions={mentions}
-              attachments={attachments}
-              onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
-              onRemoveAttachment={onRemoveAttachment}
-              onRetryAttachment={onRetryAttachment}
-            />
+            {chips}
           </View>
-        ) : null}
+        )}
 
         <TextInput
           ref={inputRef}
@@ -665,7 +674,10 @@ export function MessageComposer({
           multiline
           editable={!disabled}
           className={compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
-          style={{ flexShrink: 1, minHeight: 40, maxHeight: 140, textAlignVertical: "top" }}
+          style={{
+            flexShrink: 1, minHeight: 40, maxHeight: singleRow ? 40 : 140, textAlignVertical: "top",
+            ...(singleRow && { flex: 1, paddingHorizontal: 6 }),
+          }}
         />
 
         <View
@@ -697,7 +709,9 @@ export function MessageComposer({
             accessibilityLabel={t("composer.upload_file")}
             className="h-8 w-8"
           />
-          <View className="flex-1" />
+          <View style={singleRow ? { width: chips ? 56 : 0 } : { flex: 1, minWidth: 0 }}>
+            {inlineAttachments && chips}
+          </View>
           {showQueue && queueAction ? (
             <IconButton
               name="time-outline"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, Platform, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useIsFocused } from "expo-router";
@@ -26,10 +26,11 @@ import { queuedChatMessages } from "@/lib/chat-queued-messages";
 import { sendFailureMessage } from "@/lib/dispatch-reason";
 import { useT } from "@/lib/i18n";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-import { isUserFollowup, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
+import { isUserFollowup, projectChatLayout, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
 import { useAgentPresence } from "@/lib/use-agent-presence";
 
 interface Props {
+  tabs: ReactNode;
   binding: ProjectChatBinding;
   agent: Agent;
   archived: boolean;
@@ -40,7 +41,7 @@ function accessError(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 409].includes(error.status) ? error.status : undefined;
 }
 
-export function ProjectConversation({ binding, agent, archived, onFailure }: Props) {
+export function ProjectConversation({ binding, agent, archived, onFailure, tabs }: Props) {
   const { sessionId, workspaceId } = binding;
   const scope = projectChatScope(binding);
   const qc = useQueryClient();
@@ -49,11 +50,17 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
-  const [compact, setCompact] = useState(false);
-  // Measure inside the keyboard padding. This frame excludes the stack, tabs
-  // and safe area, and is independent of how tall the composer wants to be.
+  const [layout, setLayout] = useState(() => projectChatLayout(Infinity));
+  const { composer, scrollTabs, historyHeight } = layout;
+  const compact = composer !== "standard";
+  // Measure the whole frame so moving the tabs never changes our input.
   const measureConversation = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
-    setCompact(nativeEvent.layout.height < 320);
+    const next = projectChatLayout(nativeEvent.layout.height);
+    setLayout(previous =>
+      previous.composer === next.composer && previous.scrollTabs === next.scrollTabs &&
+      previous.historyHeight === next.historyHeight
+        ? previous : next,
+    );
   }, []);
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");
   const setDraft = useChatDraftsStore((s) => s.setDraft);
@@ -134,12 +141,15 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   });
 
   if (denied || !loaded || !pending.data) {
-    if (denied || history.isLoading || pending.isLoading) return <ActivityIndicator className="flex-1" />;
+    if (denied || history.isLoading || pending.isLoading) return <>{tabs}<ActivityIndicator className="flex-1" /></>;
     return (
-      <View className="flex-1 items-center justify-center gap-3">
-        <Text>{t("chat.failed")}</Text>
-        <Button variant="outline" onPress={refresh}><Text>{t("common:actions.retry")}</Text></Button>
-      </View>
+      <>
+        {tabs}
+        <View className="flex-1 items-center justify-center gap-3">
+          <Text>{t("chat.failed")}</Text>
+          <Button variant="outline" onPress={refresh}><Text>{t("common:actions.retry")}</Text></Button>
+        </View>
+      </>
     );
   }
   const syncFailed = history.isRefetchError || pending.isError;
@@ -192,6 +202,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   // with history instead of reserving fixed rows above the send button.
   const historyHeader = compact ? (
     <>
+      {scrollTabs && tabs}
       {header}
       {notice}
       {older}
@@ -201,15 +212,16 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   return (
     <KeyboardAvoidingView
       className="flex-1"
-      // The stack header and project tabs sit outside this view. Measure its
+      // The stack header sits outside this view. Measure its
       // window position so padding only covers the overlap above the safe area.
       automaticOffset
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : 0}
     >
       <View className="flex-1" onLayout={Platform.OS === "android" ? measureConversation : undefined}>
+        {!scrollTabs && tabs}
         {!compact && header}
-        <View style={{ flex: 1, minHeight: compact ? 32 : 48, overflow: "hidden" }}>
+        <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>
           <ChatMessageList
             messages={visibleMessages}
             loading={false}
@@ -228,7 +240,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
         </View>
         {!compact && notice}
         <ChatComposer
-          compact={compact}
+          layout={composer}
           expandTrigger={starterPress ? String(starterPress) : undefined}
           mentionScope={scope}
           value={draft}
