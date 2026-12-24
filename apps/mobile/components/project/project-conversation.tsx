@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Platform, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Alert, Platform, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useIsFocused } from "expo-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,10 +26,11 @@ import { queuedChatMessages } from "@/lib/chat-queued-messages";
 import { sendFailureMessage } from "@/lib/dispatch-reason";
 import { useT } from "@/lib/i18n";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-import { isUserFollowup, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
+import { isUserFollowup, projectChatLayout, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
 import { useAgentPresence } from "@/lib/use-agent-presence";
 
 interface Props {
+  tabs: ReactNode;
   binding: ProjectChatBinding;
   agent: Agent;
   archived: boolean;
@@ -40,7 +41,7 @@ function accessError(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 409].includes(error.status) ? error.status : undefined;
 }
 
-export function ProjectConversation({ binding, agent, archived, onFailure }: Props) {
+export function ProjectConversation({ binding, agent, archived, onFailure, tabs }: Props) {
   const { sessionId, workspaceId } = binding;
   const scope = projectChatScope(binding);
   const qc = useQueryClient();
@@ -49,6 +50,18 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
+  const [layout, setLayout] = useState(() => projectChatLayout(Infinity));
+  const { composer, scrollTabs, historyHeight } = layout;
+  const compact = composer !== "standard";
+  // Measure the whole frame so moving the tabs never changes our input.
+  const measureConversation = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    const next = projectChatLayout(nativeEvent.layout.height);
+    setLayout(previous =>
+      previous.composer === next.composer && previous.scrollTabs === next.scrollTabs &&
+      previous.historyHeight === next.historyHeight
+        ? previous : next,
+    );
+  }, []);
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");
   const setDraft = useChatDraftsStore((s) => s.setDraft);
   const presence = useAgentPresence(workspaceId, agent.id);
@@ -128,12 +141,15 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   });
 
   if (denied || !loaded || !pending.data) {
-    if (denied || history.isLoading || pending.isLoading) return <ActivityIndicator className="flex-1" />;
+    if (denied || history.isLoading || pending.isLoading) return <>{tabs}<ActivityIndicator className="flex-1" /></>;
     return (
-      <View className="flex-1 items-center justify-center gap-3">
-        <Text>{t("chat.failed")}</Text>
-        <Button variant="outline" onPress={refresh}><Text>{t("common:actions.retry")}</Text></Button>
-      </View>
+      <>
+        {tabs}
+        <View className="flex-1 items-center justify-center gap-3">
+          <Text>{t("chat.failed")}</Text>
+          <Button variant="outline" onPress={refresh}><Text>{t("common:actions.retry")}</Text></Button>
+        </View>
+      </>
     );
   }
   const syncFailed = history.isRefetchError || pending.isError;
@@ -145,12 +161,10 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
     });
   };
   const starter = t("chat.starter");
-  return (
-    <KeyboardAvoidingView
-      className="flex-1"
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : 0}
-    >
+  const visibleMessages = hideQueuedChatMessages(messages, task);
+  const empty = !visibleMessages.length && !task?.task_id && !queue.length && !history.hasNextPage;
+  const header = (
+    <>
       <View className="flex-row items-center gap-2 border-b border-border px-4 pb-2">
         <ActorAvatar type="agent" id={agent.id} size={28} showPresence />
         <Text numberOfLines={1} className="flex-1 text-sm font-medium">{t("chat.private", { name: agent.name })}</Text>
@@ -159,56 +173,88 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
       {syncFailed && (
         <Button variant="ghost" onPress={refresh}><Text>{t("chat.refresh")}</Text></Button>
       )}
-      <ChatMessageList
-        messages={hideQueuedChatMessages(messages, task)}
-        loading={false}
-        hasSessions
-        agent={agent}
-        onPickPrompt={(text) => setDraft(scope, text)}
-        onQuickAction={(action) => sendMessage(action.prompt, [])}
-        quickActionsDisabled={!!task?.task_id || disabled}
-        pendingTask={task}
-        liveTaskMessages={trace.data}
-        queuedMessages={queue}
-        availability={availability}
-        historyHeader={history.hasNextPage ? (
-          <Button variant="ghost" disabled={history.isFetching} onPress={() => void history.fetchNextPage()}>
-            {history.isFetchingNextPage ? <ActivityIndicator /> : (
-              <Text>{history.isFetchNextPageError ? t("common:actions.retry") : t("chat.older")}</Text>
-            )}
-          </Button>
-        ) : undefined}
-        emptyState={
-          <View className="flex-1 items-center justify-center gap-4 px-6">
-            <Text className="text-sm text-muted-foreground">{t("chat.empty")}</Text>
-            {!disabled && !draft && (
-              <Button variant="outline" className="h-auto py-3" onPress={() => {
-                setDraft(scope, starter);
-                setStarterPress((count) => count + 1);
-              }}>
-                <Text className="text-center">{starter}</Text>
-              </Button>
-            )}
-          </View>
-        }
-      />
-      {!archived && allowed && (runtimeBound ? (
-        <OfflineBanner agentName={agent.name} availability={availability} />
-      ) : <RuntimeRequiredBanner agentName={agent.name} />)}
-      <ChatComposer
-        expandTrigger={starterPress ? String(starterPress) : undefined}
-        mentionScope={scope}
-        value={draft}
-        onChangeText={(text) => setDraft(scope, text)}
-        onSend={sendMessage}
-        onStop={() => { if (task?.task_id) stop.mutate(task.task_id); }}
-        sending={!!task?.task_id}
-        allowStop={!disabled && !stop.isPending && task?.status !== "queued"}
-        allowSendWhileSending={task?.supports_queue === true}
-        canSupplement={task?.can_supplement}
-        disabled={disabled}
-        disabledReason={disabledReason}
-      />
+    </>
+  );
+  const notice = !archived && allowed && (runtimeBound ? (
+    <OfflineBanner agentName={agent.name} availability={availability} />
+  ) : <RuntimeRequiredBanner agentName={agent.name} />);
+  const older = history.hasNextPage ? (
+    <Button variant="ghost" disabled={history.isFetching} onPress={() => void history.fetchNextPage()}>
+      {history.isFetchingNextPage ? <ActivityIndicator /> : (
+        <Text>{history.isFetchNextPageError ? t("common:actions.retry") : t("chat.older")}</Text>
+      )}
+    </Button>
+  ) : undefined;
+  const emptyState = (
+    <View className="items-center justify-center gap-4 px-6" style={{ flexGrow: 1 }}>
+      <Text className="text-sm text-muted-foreground">{t("chat.empty")}</Text>
+      {!disabled && !draft && (
+        <Button variant="outline" className="h-auto py-3" onPress={() => {
+          setDraft(scope, starter);
+          setStarterPress((count) => count + 1);
+        }}>
+          <Text className="text-center">{starter}</Text>
+        </Button>
+      )}
+    </View>
+  );
+  // On short screens keep header, notices and starter actions scrollable
+  // with history instead of reserving fixed rows above the send button.
+  const historyHeader = compact ? (
+    <>
+      {scrollTabs && tabs}
+      {header}
+      {notice}
+      {older}
+      {empty && emptyState}
+    </>
+  ) : older;
+  return (
+    <KeyboardAvoidingView
+      className="flex-1"
+      // The stack header sits outside this view. Measure its
+      // window position so padding only covers the overlap above the safe area.
+      automaticOffset
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : 0}
+    >
+      <View className="flex-1" onLayout={Platform.OS === "android" ? measureConversation : undefined}>
+        {!scrollTabs && tabs}
+        {!compact && header}
+        <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>
+          <ChatMessageList
+            messages={visibleMessages}
+            loading={false}
+            hasSessions
+            agent={agent}
+            onPickPrompt={(text) => setDraft(scope, text)}
+            onQuickAction={(action) => sendMessage(action.prompt, [])}
+            quickActionsDisabled={!!task?.task_id || disabled}
+            pendingTask={task}
+            liveTaskMessages={trace.data}
+            queuedMessages={queue}
+            availability={availability}
+            historyHeader={historyHeader}
+            emptyState={emptyState}
+          />
+        </View>
+        {!compact && notice}
+        <ChatComposer
+          layout={composer}
+          expandTrigger={starterPress ? String(starterPress) : undefined}
+          mentionScope={scope}
+          value={draft}
+          onChangeText={(text) => setDraft(scope, text)}
+          onSend={sendMessage}
+          onStop={() => { if (task?.task_id) stop.mutate(task.task_id); }}
+          sending={!!task?.task_id}
+          allowStop={!disabled && !stop.isPending && task?.status !== "queued"}
+          allowSendWhileSending={task?.supports_queue === true}
+          canSupplement={task?.can_supplement}
+          disabled={disabled}
+          disabledReason={disabledReason}
+        />
+      </View>
     </KeyboardAvoidingView>
   );
 }

@@ -1057,6 +1057,21 @@ class ApiClient {
     );
   }
 
+  async automationData<T>(workspaceId: string, path: string, schema: ZodType<T>,
+    signal?: AbortSignal, init?: RequestInit): Promise<T> {
+    const result = await this.fetchValidatedWith<T | null>(path, schema, null, {
+      ...init, signal, headers: { ...init?.headers, "X-Workspace-ID": workspaceId },
+    });
+    if (result === null) throw new Error("Invalid automation response");
+    return result;
+  }
+
+  async automationWrite(workspaceId: string, path: string, method: "POST" | "PUT" | "PATCH" | "DELETE", body?: object) {
+    await this.fetch<void>(path, {
+      method, headers: { "X-Workspace-ID": workspaceId }, body: JSON.stringify(body),
+    });
+  }
+
   // --- Projects ---
   async listProjects(opts?: {
     signal?: AbortSignal;

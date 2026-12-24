@@ -176,7 +176,7 @@ export function ChatMessageList({
           : undefined
       }
       disabled={!selectingId}
-      style={{ flex: 1 }}
+      style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
     >
     <FlashList
       data={messages}
@@ -275,7 +275,7 @@ function QueuedMessageRow({
   const body = (
     <View className="self-end max-w-[80%] items-end gap-1 opacity-60">
       <View
-        className="gap-1.5 rounded-xl border-2 border-transparent bg-muted px-3.5 py-2"
+        className="min-w-0 max-w-full gap-1.5 rounded-xl border-2 border-transparent bg-muted px-3.5 py-2"
         style={continuousCorners}
       >
         {message.content.trim() ? (
@@ -441,7 +441,7 @@ function AssistantRow({
   const isNoResponse = message.message_kind === "no_response";
   const { t } = useT("chat");
   const body = (
-    <View className="gap-1.5">
+    <View className="min-w-0 w-full gap-1.5">
       {timeline.length > 0 ? (
         <ChatTimeline items={timeline} />
       ) : null}

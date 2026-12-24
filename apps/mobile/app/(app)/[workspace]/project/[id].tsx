@@ -55,8 +55,8 @@ import { useActionSheet } from "@/lib/use-action-sheet";
 
 export default function ProjectDetail() {
   const { showActionSheetWithOptions } = useActionSheet();
-  const { id, workspace } = useLocalSearchParams<{ id: string; workspace: string }>();
-  const [tab, setTab] = useState("details");
+  const { id, workspace, tab: initialTab } = useLocalSearchParams<{ id: string; workspace: string; tab?: string }>();
+  const [tab, setTab] = useState(initialTab === "chat" ? "chat" : "details");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const qc = useQueryClient();
@@ -178,6 +178,19 @@ export default function ProjectDetail() {
     );
   };
 
+  const showChat = tab === "chat" && !!wsId && !!userId && workspace === wsSlug && project?.id === id;
+  const tabs = project && !projectMissing && !detail.error && (
+    <Tabs value={tab} onValueChange={setTab} className="mx-4 my-2">
+      <TabsList className="w-full">
+        <TabsTrigger value="details" className="flex-1">
+          <Text>{t("chat.details")}</Text>
+        </TabsTrigger>
+        <TabsTrigger value="chat" className="flex-1">
+          <Text>{t("chat.title")}</Text>
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
   return (
     <SafeAreaView className="flex-1 bg-background" edges={["bottom"]}>
       <Stack.Screen
@@ -195,18 +208,7 @@ export default function ProjectDetail() {
             : undefined,
         }}
       />
-      {project && !projectMissing && !detail.error && (
-        <Tabs value={tab} onValueChange={setTab} className="mx-4 my-2">
-          <TabsList className="w-full">
-            <TabsTrigger value="details" className="flex-1">
-              <Text>{t("chat.details")}</Text>
-            </TabsTrigger>
-            <TabsTrigger value="chat" className="flex-1">
-              <Text>{t("chat.title")}</Text>
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-      )}
+      {!showChat && tabs}
       {detail.isLoading ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
@@ -225,11 +227,12 @@ export default function ProjectDetail() {
             <Text>{t("common:actions.retry")}</Text>
           </Button>
         </View>
-      ) : tab === "chat" && wsId && userId && workspace === wsSlug && project.id === id ? (
+      ) : showChat ? (
         <ProjectChat
           key={`${wsId}:${userId}:${id}`}
           workspaceId={wsId}
           userId={userId}
+          tabs={tabs}
           project={project}
         />
       ) : (
