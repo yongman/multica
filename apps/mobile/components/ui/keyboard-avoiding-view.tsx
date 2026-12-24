@@ -6,9 +6,12 @@ import { cssInterop } from "nativewind";
 cssInterop(ControlledKeyboardAvoidingView, { className: "style" });
 
 /** Android edge-to-edge windows need the controller's keyboard frame events. */
-export function KeyboardAvoidingView(props: ComponentProps<typeof NativeKeyboardAvoidingView>) {
+export function KeyboardAvoidingView({
+  automaticOffset,
+  ...props
+}: ComponentProps<typeof NativeKeyboardAvoidingView> & { automaticOffset?: boolean }) {
   return Platform.OS === "android" ? (
-    <ControlledKeyboardAvoidingView {...props} behavior={props.behavior ?? "padding"} />
+    <ControlledKeyboardAvoidingView {...props} automaticOffset={automaticOffset} behavior={props.behavior ?? "padding"} />
   ) : (
     <NativeKeyboardAvoidingView {...props} />
   );

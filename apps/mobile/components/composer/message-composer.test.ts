@@ -369,3 +369,18 @@ it.each(["file", "file cleared", "issue", "issue cleared", "no edit"])(
     }
   },
 );
+
+it("reserves the chat toolbar while the multiline editor shrinks above the IME", () => {
+  const { tree } = renderComposer();
+  const editor = findElement<{ multiline: boolean; style: { minHeight: number; maxHeight: number; flexShrink: number } }>(
+    tree, element => element.type === "TextInput",
+  )!;
+  expect(editor.props.multiline).toBe(true);
+  expect(editor.props.style.flexShrink).toBe(1);
+  expect(editor.props.style.minHeight).toBeGreaterThanOrEqual(36);
+  expect(editor.props.style.maxHeight).toBeGreaterThan(editor.props.style.minHeight);
+  expect(findElement(tree, element => element.type === "KeyboardStickyView")).toBeUndefined();
+  for (const action of ["mention", "upload_file", "send"]) {
+    expect(findButton(tree, `composer.${action}`)).toBeDefined();
+  }
+});

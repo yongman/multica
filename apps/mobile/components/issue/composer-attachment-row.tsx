@@ -99,6 +99,7 @@ export function ComposerAttachmentRow({
   return (
     <ScrollView
       horizontal
+      style={{ flexGrow: 0, flexShrink: 0 }}
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={{ gap: 6, paddingHorizontal: 2, paddingVertical: 2 }}
       keyboardShouldPersistTaps="handled"

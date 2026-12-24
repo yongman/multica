@@ -592,7 +592,7 @@ export function MessageComposer({
   const expandedContent = (
     <View
       className="bg-background px-3 pt-2 gap-2"
-      style={{ paddingBottom: (manageKeyboard ? insets.bottom : 0) + 4 }}
+      style={{ flexShrink: manageKeyboard ? 0 : 1, paddingBottom: (manageKeyboard ? insets.bottom : 0) + 4 }}
     >
       {replyTarget && (
         <View className="px-3 py-1.5 rounded-md bg-secondary/60 gap-0.5">
@@ -633,7 +633,7 @@ export function MessageComposer({
       )}
 
       <View
-        className="rounded-2xl border border-border bg-secondary"
+        className="shrink rounded-2xl border border-border bg-secondary"
         style={continuousCorners}
       >
         {(mentions.length > 0 || attachments.length > 0) ? (
@@ -658,7 +658,7 @@ export function MessageComposer({
           multiline
           editable={!disabled}
           className="px-4 pt-3 pb-1 text-base text-foreground"
-          style={{ minHeight: 28, maxHeight: 140, textAlignVertical: "top" }}
+          style={{ flexShrink: 1, minHeight: 40, maxHeight: 140, textAlignVertical: "top" }}
         />
 
         <View className="flex-row items-center px-2 pb-2 pt-1">

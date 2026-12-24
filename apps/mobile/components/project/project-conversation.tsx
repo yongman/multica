@@ -148,6 +148,9 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
   return (
     <KeyboardAvoidingView
       className="flex-1"
+      // The stack header and project tabs sit outside this view. Measure its
+      // window position so padding only covers the overlap above the safe area.
+      automaticOffset
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : 0}
     >
@@ -159,39 +162,41 @@ export function ProjectConversation({ binding, agent, archived, onFailure }: Pro
       {syncFailed && (
         <Button variant="ghost" onPress={refresh}><Text>{t("chat.refresh")}</Text></Button>
       )}
-      <ChatMessageList
-        messages={hideQueuedChatMessages(messages, task)}
-        loading={false}
-        hasSessions
-        agent={agent}
-        onPickPrompt={(text) => setDraft(scope, text)}
-        onQuickAction={(action) => sendMessage(action.prompt, [])}
-        quickActionsDisabled={!!task?.task_id || disabled}
-        pendingTask={task}
-        liveTaskMessages={trace.data}
-        queuedMessages={queue}
-        availability={availability}
-        historyHeader={history.hasNextPage ? (
-          <Button variant="ghost" disabled={history.isFetching} onPress={() => void history.fetchNextPage()}>
-            {history.isFetchingNextPage ? <ActivityIndicator /> : (
-              <Text>{history.isFetchNextPageError ? t("common:actions.retry") : t("chat.older")}</Text>
-            )}
-          </Button>
-        ) : undefined}
-        emptyState={
-          <View className="flex-1 items-center justify-center gap-4 px-6">
-            <Text className="text-sm text-muted-foreground">{t("chat.empty")}</Text>
-            {!disabled && !draft && (
-              <Button variant="outline" className="h-auto py-3" onPress={() => {
-                setDraft(scope, starter);
-                setStarterPress((count) => count + 1);
-              }}>
-                <Text className="text-center">{starter}</Text>
-              </Button>
-            )}
-          </View>
-        }
-      />
+      <View style={{ flex: 1, minHeight: 48, overflow: "hidden" }}>
+        <ChatMessageList
+          messages={hideQueuedChatMessages(messages, task)}
+          loading={false}
+          hasSessions
+          agent={agent}
+          onPickPrompt={(text) => setDraft(scope, text)}
+          onQuickAction={(action) => sendMessage(action.prompt, [])}
+          quickActionsDisabled={!!task?.task_id || disabled}
+          pendingTask={task}
+          liveTaskMessages={trace.data}
+          queuedMessages={queue}
+          availability={availability}
+          historyHeader={history.hasNextPage ? (
+            <Button variant="ghost" disabled={history.isFetching} onPress={() => void history.fetchNextPage()}>
+              {history.isFetchingNextPage ? <ActivityIndicator /> : (
+                <Text>{history.isFetchNextPageError ? t("common:actions.retry") : t("chat.older")}</Text>
+              )}
+            </Button>
+          ) : undefined}
+          emptyState={
+            <View className="flex-1 items-center justify-center gap-4 px-6">
+              <Text className="text-sm text-muted-foreground">{t("chat.empty")}</Text>
+              {!disabled && !draft && (
+                <Button variant="outline" className="h-auto py-3" onPress={() => {
+                  setDraft(scope, starter);
+                  setStarterPress((count) => count + 1);
+                }}>
+                  <Text className="text-center">{starter}</Text>
+                </Button>
+              )}
+            </View>
+          }
+        />
+      </View>
       {!archived && allowed && (runtimeBound ? (
         <OfflineBanner agentName={agent.name} availability={availability} />
       ) : <RuntimeRequiredBanner agentName={agent.name} />)}
