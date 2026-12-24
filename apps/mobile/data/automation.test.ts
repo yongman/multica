@@ -1,5 +1,5 @@
-import { Action } from "@/components/automation/controls";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Action, SaveForm } from "@/components/automation/controls";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import {
   automationAccess,
@@ -38,6 +38,7 @@ vi.mock("@tanstack/react-query", async (original) => {
       observer.setOptions(options);
       const current = observer;
       return {
+        isPending: current.getCurrentResult().isPending,
         mutate: (variables: unknown) => {
           pending = current.mutate(variables);
         },
@@ -57,6 +58,7 @@ vi.mock("@/data/workspace-store", () => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   Alert: { alert: confirmDialog },
+  ActivityIndicator: "ActivityIndicator",
   Networking: { clearCookies: (done: () => void) => done() },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1" } } }));
@@ -200,47 +202,72 @@ describe("automation routes and capabilities", () => {
 });
 
 describe("confirmed automation operations", () => {
+  beforeEach(() => {
+    client.mount();
+    onlineManager.setOnline(false);
+  });
+
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    client.unmount();
+    client.clear();
+    observer = undefined;
+  });
+
   it.each(["west", "east"])("resumes only the confirmed operation when online in %s", async (ws) => {
     const request = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", request);
-    client.mount();
-    onlineManager.setOnline(false);
-    try {
-      const render = (selected: (typeof row)[]) =>
-        Action({
-          ws: workspace.currentWorkspaceId,
-          label: "Delete",
-          confirm: selected.map((item) => item.title).join(", "),
-          action: () => batchRoutines("west", selected, "delete"),
-        });
-      render([row]).props.onPress();
-      const [, message, buttons] = confirmDialog.mock.lastCall!;
-      expect(message).toBe(row.title);
-      buttons[1].onPress();
-      await vi.waitFor(() => expect(observer?.getCurrentResult().isPaused).toBe(true));
-      workspace.currentWorkspaceId = ws;
-      render([row, { ...row, id: "extra", title: "Not confirmed" }]);
+    const render = (selected: (typeof row)[]) =>
+      Action({
+        ws: workspace.currentWorkspaceId,
+        label: "Delete",
+        confirm: selected.map((item) => item.title).join(", "),
+        action: () => batchRoutines("west", selected, "delete"),
+      });
+    render([row]).props.onPress();
+    const [, message, buttons] = confirmDialog.mock.lastCall!;
+    expect(message).toBe(row.title);
+    buttons[1].onPress();
+    await vi.waitFor(() => expect(observer?.getCurrentResult().isPaused).toBe(true));
+    workspace.currentWorkspaceId = ws;
+    render([row, { ...row, id: "extra", title: "Not confirmed" }]);
+    expect(request).not.toHaveBeenCalled();
+    onlineManager.setOnline(true);
+    if (ws === "west") {
+      await expect(pending).resolves.toEqual([]);
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.test/api/autopilots/weekly",
+        expect.objectContaining({
+          method: "DELETE",
+          headers: expect.objectContaining({ "X-Workspace-ID": ws }),
+        }),
+      );
+    } else {
+      await expect(pending).rejects.toThrow("Workspace changed");
       expect(request).not.toHaveBeenCalled();
-      onlineManager.setOnline(true);
-      if (ws === "west") {
-        await expect(pending).resolves.toEqual([]);
-        expect(request).toHaveBeenCalledExactlyOnceWith(
-          "https://api.example.test/api/autopilots/weekly",
-          expect.objectContaining({
-            method: "DELETE",
-            headers: expect.objectContaining({ "X-Workspace-ID": ws }),
-          }),
-        );
-      } else {
-        await expect(pending).rejects.toThrow("Workspace changed");
-        expect(request).not.toHaveBeenCalled();
-      }
-    } finally {
-      onlineManager.setOnline(true);
-      client.unmount();
-      client.clear();
-      observer = undefined;
     }
+  });
+
+  it("locks a paused form through reconnect and unlocks the same draft for retry after failure", async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce(undefined);
+    const render = () => {
+      const form = SaveForm({ ws: "west", children: "Draft", action: save, close: vi.fn() });
+      const [submit, cancel] = form.props.children[1].props.children;
+      return { locked: form.props.value, submit: submit.props, cancel: cancel.props };
+    };
+    render().submit.onPress();
+    await vi.waitFor(() => expect(observer?.getCurrentResult().isPaused).toBe(true));
+    expect(render()).toMatchObject({ locked: true, submit: { disabled: true }, cancel: { disabled: true } });
+    expect(save).not.toHaveBeenCalled();
+    onlineManager.setOnline(true);
+    await expect(pending).rejects.toThrow("Unavailable");
+    const retry = render();
+    expect(retry.locked).toBe(false);
+    expect(retry.submit.disabled).toBe(false);
+    retry.submit.onPress();
+    await pending;
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(render().locked).toBe(false);
   });
 });
 

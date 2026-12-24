@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -91,25 +91,15 @@ export function QueryState({
   );
 }
 
-export function Action<T>({
-  ws,
-  label,
-  action,
-  onSuccess,
-  disabled,
-  confirm,
-  primary,
-  related,
-}: {
+type Operation<T> = {
   ws: string;
-  label: string;
   action: () => Promise<T>;
   onSuccess?: (data: T) => void;
   disabled?: boolean;
-  confirm?: string;
-  primary?: boolean;
   related?: RelatedData;
-}) {
+};
+
+function useOperation<T>({ ws, action, onSuccess, related }: Operation<T>) {
   const { t } = useT("automation");
   const mutation = useAutomationMutation<T>();
   const run = () =>
@@ -126,11 +116,55 @@ export function Action<T>({
           ),
       },
     );
+  return { run, isPending: mutation.isPending };
+}
+
+// Keep the displayed values identical to the submitted snapshot, including
+// while a mutation is paused offline. A rejected save unlocks the same form.
+const Saving = createContext(false);
+
+export function SaveForm<T>({
+  children,
+  close,
+  ...operation
+}: Operation<T> & {
+  children: ReactNode;
+  close: () => void;
+}) {
+  const { t } = useT("automation");
+  const { run, isPending } = useOperation(operation);
+  return (
+    <Saving.Provider value={isPending}>
+      {children}
+      <Actions>
+        <Button size="sm" disabled={operation.disabled || isPending} onPress={run}>
+          {isPending ? <ActivityIndicator /> : <Text>{t("save")}</Text>}
+        </Button>
+        <Button size="sm" variant="outline" disabled={isPending} onPress={close}>
+          <Text>{t("cancel")}</Text>
+        </Button>
+      </Actions>
+    </Saving.Provider>
+  );
+}
+
+export function Action<T>({
+  label,
+  confirm,
+  primary,
+  ...operation
+}: Operation<T> & {
+  label: string;
+  confirm?: string;
+  primary?: boolean;
+}) {
+  const { t } = useT("automation");
+  const { run, isPending } = useOperation(operation);
   return (
     <Button
       size="sm"
       variant={primary ? "default" : "outline"}
-      disabled={disabled || mutation.isPending}
+      disabled={operation.disabled || isPending}
       onPress={() =>
         confirm
           ? Alert.alert(label, confirm, [
@@ -140,7 +174,7 @@ export function Action<T>({
           : run()
       }
     >
-      {mutation.isPending ? <ActivityIndicator /> : <Text>{label}</Text>}
+      {isPending ? <ActivityIndicator /> : <Text>{label}</Text>}
     </Button>
   );
 }
@@ -164,13 +198,15 @@ export function Field({
   multiline?: boolean;
   placeholder?: string;
 }) {
+  const saving = useContext(Saving);
   return (
     <View className="gap-1.5">
       <Text className="text-sm font-medium">{label}</Text>
       <TextInput
         accessibilityLabel={label}
         value={value}
-        onChangeText={onChange}
+        editable={!saving}
+        onChangeText={saving ? undefined : onChange}
         multiline={multiline}
         placeholder={placeholder}
         autoCapitalize="none"
@@ -193,6 +229,7 @@ export function Choices({
   selected: string | string[];
   onSelect: (id: string) => void;
 }) {
+  const saving = useContext(Saving);
   return (
     <Actions>
       {options.map(([id, label]) => {
@@ -201,7 +238,8 @@ export function Choices({
           <Pressable
             key={id}
             accessibilityRole="button"
-            accessibilityState={{ selected: active }}
+            disabled={saving}
+            accessibilityState={{ selected: active, disabled: saving }}
             onPress={() => onSelect(id)}
             className={cn(
               "max-w-full rounded-lg border px-3 py-2",

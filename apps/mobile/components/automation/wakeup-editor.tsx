@@ -15,9 +15,8 @@ import { memberListOptions } from "@/data/queries/members";
 import { automationOptions } from "@/data/queries/automation";
 import { useT } from "@/lib/i18n";
 import {
-  Action,
-  Actions,
-  Card,
+  canShowAutomationData,
+  SaveForm,
   Choices,
   Field,
   Options,
@@ -43,48 +42,64 @@ export function EditInstruction({
   // The workspace feed omits instructions. Capture the revision together with
   // the original text so a concurrent edit is rejected by the server.
   const rules = useQuery({ ...automationOptions(ws, `${path}/wakeups`, wakeups), refetchInterval: false });
-  const current = rules.data?.find((rule) => rule.id === id);
+  const current = canShowAutomationData(rules.error) && rules.data?.find((rule) => rule.id === id);
+  return (
+    <>
+      <QueryState query={rules} />
+      {rules.isSuccess && !current && <Text>{t("empty")}</Text>}
+      {current ? (
+        <InstructionForm
+          ws={ws}
+          path={`${path}/wakeups/${encodeURIComponent(id)}/instruction`}
+          instruction={current.instruction}
+          revision={current.revision ?? 0}
+          close={close}
+        />
+      ) : (
+        <Button size="sm" variant="outline" onPress={close}>
+          <Text>{t("cancel")}</Text>
+        </Button>
+      )}
+    </>
+  );
+}
+
+function InstructionForm({
+  ws,
+  path,
+  instruction,
+  revision,
+  close,
+}: {
+  ws: string;
+  path: string;
+  instruction: string;
+  revision: number;
+  close: () => void;
+}) {
+  const { t } = useT("automation");
   const [draft, setDraft] = useState<{
     instruction: string;
     expected_instruction: string;
     revision: number;
   }>();
   return (
-    <>
-      <QueryState query={rules} />
-      {rules.isSuccess && !current && <Text>{t("empty")}</Text>}
-      {current && (
-        <Field
-          multiline
-          label={t("instruction")}
-          value={draft?.instruction ?? current.instruction}
-          onChange={(instruction) =>
-            setDraft({
-              expected_instruction: current.instruction,
-              revision: current.revision ?? 0,
-              ...draft,
-              instruction,
-            })
-          }
-        />
-      )}
-      <Actions>
-        <Action
-          ws={ws}
-          label={t("save")}
-          disabled={
-            !current || !draft?.instruction.trim() || draft.instruction === draft.expected_instruction
-          }
-          action={() =>
-            api.automationWrite(ws, `${path}/wakeups/${encodeURIComponent(id)}/instruction`, "PATCH", draft)
-          }
-          onSuccess={close}
-        />
-        <Button size="sm" variant="outline" onPress={close}>
-          <Text>{t("cancel")}</Text>
-        </Button>
-      </Actions>
-    </>
+    <SaveForm
+      ws={ws}
+      close={close}
+      disabled={!draft?.instruction.trim() || draft.instruction === draft.expected_instruction}
+      action={() => api.automationWrite(ws, path, "PATCH", draft)}
+      onSuccess={close}
+    >
+      <Field
+        multiline
+        label={t("instruction")}
+        value={draft?.instruction ?? instruction}
+        onChange={(value) =>
+          setDraft({ expected_instruction: instruction, revision, ...draft, instruction: value })
+        }
+      />
+    </SaveForm>
   );
 }
 
@@ -190,7 +205,13 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
     await api.automationWrite(ws, `/api/issues/${encodeURIComponent(target.id)}/wakeups`, "POST", body);
   }
   return (
-    <Card>
+    <SaveForm
+      ws={ws}
+      close={close}
+      disabled={!target || !allowed || !instruction.trim() || (kind === "event" && !selected.length)}
+      action={save}
+      onSuccess={close}
+    >
       <Field label={t("searchIssue")} value={input} onChange={setInput} />
       <Button
         size="sm"
@@ -315,18 +336,6 @@ export function CreateFollowup({ ws, close }: { ws: string; close: () => void })
           )}
         </>
       )}
-      <Actions>
-        <Action
-          ws={ws}
-          label={t("save")}
-          disabled={!target || !allowed || !instruction.trim() || (kind === "event" && !selected.length)}
-          action={save}
-          onSuccess={close}
-        />
-        <Button size="sm" variant="outline" onPress={close}>
-          <Text>{t("cancel")}</Text>
-        </Button>
-      </Actions>
-    </Card>
+    </SaveForm>
   );
 }

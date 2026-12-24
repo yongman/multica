@@ -29,6 +29,7 @@ import { runTranscriptRoute } from "@/lib/run-transcript";
 import {
   Action,
   Actions,
+  canShowAutomationData,
   Card,
   Choices,
   Field,
@@ -161,11 +162,14 @@ export function Followups({ ws }: { ws: string }) {
     chats.data
       ?.filter((row) => matchesChat(row, filters))
       .sort((a, b) => Date.parse(b.ended_at ?? b.updated_at) - Date.parse(a.ended_at ?? a.updated_at)) ?? [];
-  const selectable = (issues.data?.items ?? []).filter(
+  // A failed background refresh retains cached rules. Keep their keyed
+  // editors mounted until a successful removal or an access denial.
+  const feed = canShowAutomationData(issues.error) ? issues.data : undefined;
+  const selectable = (feed?.items ?? []).filter(
     (row) => row.can_manage && row.enabled && row.source !== "system",
   );
   const batch = selectable.filter((row) => selected.includes(row.id));
-  const agents = new Map(issues.data?.agents.map((agent) => [agent.id, agent.name]));
+  const agents = new Map(feed?.agents.map((agent) => [agent.id, agent.name]));
   for (const row of chats.data ?? [])
     if (row.agent_id && !agents.has(row.agent_id)) agents.set(row.agent_id, row.agent_id);
   return (
@@ -181,14 +185,16 @@ export function Followups({ ws }: { ws: string }) {
         </Button>
       </Actions>
       {creating && (
-        <CreateFollowup
-          ws={ws}
-          close={() => {
-            setCreating(false);
-            update({ scope: "active", kind: "all", source: "", agent_id: "" });
-            Alert.alert(t("saved"));
-          }}
-        />
+        <Card>
+          <CreateFollowup
+            ws={ws}
+            close={() => {
+              setCreating(false);
+              update({ scope: "active", kind: "all", source: "", agent_id: "" });
+              Alert.alert(t("saved"));
+            }}
+          />
+        </Card>
       )}
       {undo && (
         <Card>
@@ -322,29 +328,28 @@ export function Followups({ ws }: { ws: string }) {
             </Card>
           );
         })}
-      {issues.isSuccess &&
-        issues.data.items.map((row) => (
-          <IssueFollowup
-            key={`${row.issue_id}:${row.id}`}
-            ws={ws}
-            row={row}
-            now={issues.dataUpdatedAt}
-            setUndo={setUndo}
-            selected={selected.includes(row.id)}
-            toggle={() =>
-              setSelected(
-                selected.includes(row.id) ? selected.filter((id) => id !== row.id) : [...selected, row.id],
-              )
-            }
-          />
-        ))}
+      {feed?.items.map((row) => (
+        <IssueFollowup
+          key={`${row.issue_id}:${row.id}:${row.can_manage}:${row.source}`}
+          ws={ws}
+          row={row}
+          now={issues.dataUpdatedAt}
+          setUndo={setUndo}
+          selected={selected.includes(row.id)}
+          toggle={() =>
+            setSelected(
+              selected.includes(row.id) ? selected.filter((id) => id !== row.id) : [...selected, row.id],
+            )
+          }
+        />
+      ))}
       <Pager
         page={page}
         setPage={(value) => {
           setSelected([]);
           setPage(value);
         }}
-        total={issues.data?.total ?? 0}
+        total={feed?.total ?? 0}
       />
     </>
   );

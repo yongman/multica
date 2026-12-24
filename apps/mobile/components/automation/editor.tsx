@@ -5,7 +5,6 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { CronPreviewResponseSchema } from "@multica/core/api/schemas";
 import { Text } from "@/components/ui/text";
-import { Button } from "@/components/ui/button";
 import { api } from "@/data/api";
 import {
   routineChanges,
@@ -21,7 +20,7 @@ import { memberListOptions } from "@/data/queries/members";
 import { useT } from "@/lib/i18n";
 import {
   Action,
-  Actions,
+  SaveForm,
   Card,
   Choices,
   Field,
@@ -157,7 +156,17 @@ export function Editor({
   }
 
   return (
-    <>
+    <SaveForm
+      ws={ws}
+      close={close}
+      disabled={!title.trim() || !allowed || !validQuietHours(hours)}
+      action={save}
+      onSuccess={(result) => {
+        if (!result) return close();
+        router.replace(`/${workspace}/autopilots/${result.id}`);
+        if (result.partial) Alert.alert(t("partial"));
+      }}
+    >
       <Stack.Screen options={{ title: t(routine ? "edit" : "new") }} />
       {!routine && !title && !description && (
         <Choices
@@ -231,23 +240,6 @@ export function Editor({
         </Card>
       )}
       {(routine || kind === "schedule") && <QuietEditor value={hours} onChange={setHours} />}
-      <Actions>
-        <Action
-          ws={ws}
-          primary
-          label={t("save")}
-          disabled={!title.trim() || !allowed || !validQuietHours(hours)}
-          action={save}
-          onSuccess={(result) => {
-            if (!result) return close();
-            router.replace(`/${workspace}/autopilots/${result.id}`);
-            if (result.partial) Alert.alert(t("partial"));
-          }}
-        />
-        <Button size="sm" variant="outline" onPress={close}>
-          <Text>{t("cancel")}</Text>
-        </Button>
-      </Actions>
-    </>
+    </SaveForm>
   );
 }
