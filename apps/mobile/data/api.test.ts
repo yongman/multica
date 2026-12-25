@@ -204,6 +204,36 @@ describe("api.deleteComment", () => {
     vi.restoreAllMocks();
   });
 
+  it("passes a rejected delete to the session's unauthorized handler", async () => {
+    const onUnauthorized = vi.fn();
+    api.setOptions({ onUnauthorized });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+    try {
+      await expect(api.deleteComment("reply", { keepReplies: true, workspaceId: "ws" }))
+        .rejects.toMatchObject({ status: 401 });
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      api.setOptions({ onUnauthorized: undefined });
+    }
+  });
+
+  it("binds the workspace even if the active slug has changed", async () => {
+    workspace.slug = "another-workspace";
+    await api.deleteComment("reply", { keepReplies: true, workspaceId: "original" });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.test/api/comments/reply/keep-replies",
+      expect.objectContaining({
+        method: "DELETE",
+        headers: expect.objectContaining({ "X-Workspace-ID": "original" }),
+      }),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      headers: expect.objectContaining({ "X-Workspace-Slug": expect.anything() }),
+    }));
+  });
+
   // #8296: servers that keep a deleted comment's replies also route
   // /keep-replies; older servers do not, so a keep-replies delete that reaches
   // one fails instead of deleting the replies too.

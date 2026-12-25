@@ -897,12 +897,15 @@ class ApiClient {
   // `comment_delete_keep_replies_supported`. Mirrors packages/core/api/client.ts.
   async deleteComment(
     commentId: string,
-    opts: { keepReplies?: boolean } = {},
+    opts: { keepReplies?: boolean; workspaceId?: string } = {},
   ): Promise<void> {
     const path = opts.keepReplies === true
       ? `/api/comments/${commentId}/keep-replies`
       : `/api/comments/${commentId}`;
-    await this.fetch<void>(path, { method: "DELETE" });
+    await this.fetch<void>(path, {
+      method: "DELETE",
+      headers: opts.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+    });
   }
 
   // POST /api/comments/:id/resolve — marks the thread root resolved; only

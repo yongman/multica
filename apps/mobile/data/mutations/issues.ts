@@ -14,7 +14,7 @@
  *     synthetic one (real id, real created_at).
  */
 import { useSessionMutation } from "@/data/use-session-mutation";
-import { useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import type {
   CreateIssueRequest,
   Issue,
@@ -32,9 +32,9 @@ import {
 } from "@multica/core/issues/comment-deletion";
 import { api, type QuickCreateIssueRequest } from "@/data/api";
 import { isBuiltInIssueStatus, isOpenIssueCategory, issueStatusCategory, statusCategoryOfKey } from "@/lib/issue-status";
-import { appConfigOptions } from "@/data/queries/billing";
+import { refreshQuery } from "@/data/realtime/query-refresh";
 import { issueKeys } from "@/data/queries/issues";
-import { createIssueInGroups, deleteIssueFromGroups, updateIssueGroups } from "@/data/realtime/issue-group-refresh";
+import { createIssueInGroups, deleteIssueFromGroups, refreshIssueGroups, updateIssueGroups } from "@/data/realtime/issue-group-refresh";
 import { issueStatusListOptions } from "@/data/queries/issue-statuses";
 import { inboxKeys } from "@/data/queries/inbox";
 import { useAuthStore } from "@/data/auth-store";
@@ -332,7 +332,7 @@ export function useEditComment(issueId: string) {
  * Whether the server keeps a deleted comment's replies (#8296). Older servers
  * omit `comment_delete_keep_replies_supported` and delete the replies too, so
  * anything but an explicit `true` — including a config that has not loaded —
- * fails closed. Shared by the confirm copy and `useDeleteComment`.
+ * selects the legacy warning. The menu waits for config before offering delete.
  */
 export function commentDeleteKeepsReplies(
   config: AppConfigResponse | undefined,
@@ -340,46 +340,64 @@ export function commentDeleteKeepsReplies(
   return config?.comment_delete_keep_replies_supported === true;
 }
 
-/**
- * Delete a comment. On a server that declares
- * `comment_delete_keep_replies_supported`, only that comment goes (#8296): one
- * with replies stays as a tombstone so they keep their parent. Older servers
- * delete the replies too. Not optimistic — which outcome applies depends on
- * replies only the server sees for certain. Once it confirms, mirror its
- * outcome with the same pure helpers web uses (`useDeleteComment` in
- * packages/core/issues/mutations.ts); realtime events and the settle refetch
- * reconcile the rest.
- */
-export function useDeleteComment(issueId: string) {
+type DeleteCommentTarget = {
+  wsId: string;
+  issueId: string;
+  commentId: string;
+  keepReplies: boolean;
+};
+
+export function useDeleteComment(issueId: string, commentId: string) {
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const mutationKey = ["deleteComment", wsId, issueId, commentId];
 
-  return useSessionMutation({
-    // The capability is read when the delete runs, from the same config cache
-    // the confirm copy reads, so the route matches what the user was told.
-    mutationFn: async (commentId: string) => {
-      const keepReplies = commentDeleteKeepsReplies(
-        qc.getQueryData(appConfigOptions().queryKey),
-      );
-      await api.deleteComment(commentId, { keepReplies });
-      return keepReplies;
-    },
-    onSuccess: (keptReplies, commentId) => {
-      qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(wsId, issueId), (old) => {
-        if (!old) return old;
-        return keptReplies
-          ? applyCommentDeletion(old, commentId, new Date().toISOString())
-          : removeCommentSubtree(old, commentId);
+  const mutation = useSessionMutation({
+    mutationKey,
+    // A destructive confirmation must never resume later on reconnect.
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (target: DeleteCommentTarget) => {
+      if (useWorkspaceStore.getState().currentWorkspaceId !== target.wsId || !onlineManager.isOnline()) {
+        throw new Error("Comment deletion context is unavailable");
+      }
+      await api.deleteComment(target.commentId, {
+        workspaceId: target.wsId,
+        keepReplies: target.keepReplies,
       });
-      // The endpoint remains 204 for compatibility, so the local caller has
-      // no body carrying issue_revision. The realtime event narrows this
-      // with its revision when connected; this is the no-WS safety net.
-      if (wsId) invalidateIssueOwnerProjections(qc, wsId, issueId);
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
+    // A recycled row can change the observer's options while the request is
+    // pending. Only the invocation variables identify the confirmed timeline.
+    onSuccess: (_, target) => {
+      const key = issueKeys.timeline(target.wsId, target.issueId);
+      qc.setQueryData<TimelineEntry[]>(key, (old) => {
+        if (!old) return old;
+        return target.keepReplies
+          ? applyCommentDeletion(old, target.commentId, new Date().toISOString())
+          : removeCommentSubtree(old, target.commentId);
+      });
+    },
+    onSettled: (_, _error, target) => {
+      const { wsId, issueId } = target;
+      if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
+        // Refetch on return, when the active workspace header matches again.
+        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId), refetchType: "none" });
+        return;
+      }
+      // A 204 carries no issue revision. A timeout or 404 can also mean that
+      // the server already removed the comment. Reconcile from the server.
+      invalidateIssueOwnerProjections(qc, wsId, issueId);
+      void refreshIssueGroups(qc, wsId);
+      void refreshQuery(qc, issueKeys.timeline(wsId, issueId));
+      void refreshQuery(qc, issueKeys.attachments(wsId, issueId));
     },
   });
+
+  return {
+    ...mutation,
+    // Synchronous across rapid taps and multiple mounted copies of the row.
+    isDeleting: () => qc.isMutating({ mutationKey }) > 0,
+  };
 }
 
 /**

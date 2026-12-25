@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import { EMPTY_APP_CONFIG } from "@multica/core/api/schemas";
-import type { AppConfigResponse } from "@multica/core/api/schemas";
 import type { AgentTask, Issue, TimelineEntry } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -133,41 +132,93 @@ function seedThread() {
 }
 
 describe("useDeleteComment", () => {
+  const target = { wsId, issueId, commentId: "comment-1", keepReplies: true };
   beforeEach(() => {
+    state.wsId = wsId;
+    state.reuseObserver = false;
     state.qc = new QueryClient();
     vi.mocked(api.deleteComment).mockClear();
   });
-
-  it("uses the keep-replies route and tombstones a comment with replies when the server declares it", async () => {
-    state.qc.setQueryData(appConfigOptions().queryKey, {
-      ...EMPTY_APP_CONFIG,
-      comment_delete_keep_replies_supported: true,
-    });
-    seedThread();
-
-    await useDeleteComment(issueId).mutateAsync("comment-1");
-
-    expect(api.deleteComment).toHaveBeenCalledWith("comment-1", { keepReplies: true });
-    const timeline = state.qc.getQueryData<TimelineEntry[]>(timelineKey);
-    expect(timeline?.map((e) => e.id)).toEqual(["comment-1", "reply-1", "reply-2", "comment-2"]);
-    expect(timeline?.[0]).toMatchObject({ content: "" });
-    expect(timeline?.[0]?.deleted_at).toEqual(expect.any(String));
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    state.reuseObserver = false;
+    state.wsId = wsId;
+    state.qc.clear();
   });
 
-  it.each<[string, AppConfigResponse | undefined]>([
-    ["has not loaded", undefined],
-    ["omits the capability", { cdn_domain: "", allow_signup: true }],
-    ["declares it false", { ...EMPTY_APP_CONFIG, comment_delete_keep_replies_supported: false }],
-  ])("uses the legacy route and drops every cached reply when the config %s", async (_label, config) => {
-    if (config) state.qc.setQueryData(appConfigOptions().queryKey, config);
+  it("keeps the confirmed route and original cache after the row changes and unmounts", async () => {
     seedThread();
+    const attachmentKey = issueKeys.attachments(wsId, issueId);
+    state.qc.setQueryData(attachmentKey, [{ id: "shared" }]);
+    const request = deferred();
+    vi.mocked(api.deleteComment).mockReturnValueOnce(request.promise);
+    const deletion = useDeleteComment(issueId, target.commentId);
+    const unsubscribe = state.observer.subscribe(() => {});
+    const pending = deletion.mutateAsync(target);
+    expect(deletion.isDeleting()).toBe(true);
+    expect(useDeleteComment(issueId, target.commentId).isDeleting()).toBe(true);
+    state.qc.setQueryData(appConfigOptions().queryKey, EMPTY_APP_CONFIG);
+    await vi.waitFor(() => expect(api.deleteComment).toHaveBeenCalledExactlyOnceWith(
+      "comment-1", { keepReplies: true, workspaceId: wsId },
+    ));
+    expect(state.qc.getQueryData<TimelineEntry[]>(timelineKey)?.[0]?.content).toBe("content of comment-1");
+    unsubscribe();
+    state.wsId = "workspace-2";
+    const otherKey = issueKeys.timeline(state.wsId, "other");
+    const other = [comment("comment-1")];
+    state.qc.setQueryData(otherKey, other);
+    useDeleteComment("other", "comment-2");
+    request.resolve();
+    await pending;
+    expect(deletion.isDeleting()).toBe(false);
+    const timeline = state.qc.getQueryData<TimelineEntry[]>(timelineKey);
+    expect(timeline?.map((e) => e.id)).toEqual(["comment-1", "reply-1", "reply-2", "comment-2"]);
+    expect(timeline?.[0]).toMatchObject({ content: "", deleted_at: expect.any(String), attachments: [] });
+    expect(state.qc.getQueryData(otherKey)).toEqual(other);
+    expect(state.qc.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(state.qc.getQueryState(attachmentKey)?.isInvalidated).toBe(true);
+    expect(state.qc.getQueryData(attachmentKey)).toEqual([{ id: "shared" }]);
+  });
 
-    await useDeleteComment(issueId).mutateAsync("comment-1");
+  it("keeps a nested reply under its deleted parent and prunes the tombstone on last reply deletion", async () => {
+    seedThread();
+    const remove = (commentId: string) => useDeleteComment(issueId, commentId).mutateAsync({ ...target, commentId });
+    await remove("reply-1");
+    const timeline = state.qc.getQueryData<TimelineEntry[]>(timelineKey);
+    expect(timeline?.[1]?.deleted_at).toEqual(expect.any(String));
+    expect(timeline?.[2]).toEqual(comment("reply-2", "reply-1"));
+    await remove("reply-2");
+    expect(state.qc.getQueryData(timelineKey)).toEqual([comment("comment-1"), comment("comment-2")]);
+  });
 
-    expect(api.deleteComment).toHaveBeenCalledWith("comment-1", { keepReplies: false });
-    expect(state.qc.getQueryData<TimelineEntry[]>(timelineKey)?.map((e) => e.id)).toEqual([
-      "comment-2",
-    ]);
+  it("reconciles a confirmed legacy delete with a single request", async () => {
+    seedThread();
+    await useDeleteComment(issueId, target.commentId).mutateAsync({ ...target, keepReplies: false });
+    expect(api.deleteComment).toHaveBeenCalledExactlyOnceWith("comment-1", { keepReplies: false, workspaceId: wsId });
+    expect(state.qc.getQueryData(timelineKey)).toEqual([comment("comment-2")]);
+  });
+
+  it.each(["offline", "workspace changed"])("does not queue or send a delete when %s", async (reason) => {
+    const deletion = useDeleteComment(issueId, target.commentId);
+    if (reason === "offline") onlineManager.setOnline(false);
+    else state.wsId = "workspace-2";
+    await expect(deletion.mutateAsync(target)).rejects.toThrow();
+    onlineManager.setOnline(true);
+    await state.qc.resumePausedMutations();
+    expect(api.deleteComment).not.toHaveBeenCalled();
+  });
+
+  it("retains the timeline on failure and allows a new confirmation", async () => {
+    seedThread();
+    const original = state.qc.getQueryData(timelineKey);
+    vi.mocked(api.deleteComment).mockRejectedValueOnce(new Error("offline"));
+    const deletion = useDeleteComment(issueId, target.commentId);
+    await expect(deletion.mutateAsync(target)).rejects.toThrow("offline");
+    expect(deletion.isDeleting()).toBe(false);
+    expect(state.qc.getQueryData(timelineKey)).toEqual(original);
+    expect(state.qc.getQueryState(timelineKey)?.isInvalidated).toBe(true);
+    await deletion.mutateAsync(target);
+    expect(api.deleteComment).toHaveBeenCalledTimes(2);
   });
 
   it("refetches the owner issue projections because the 204 carries no issue_revision", async () => {
@@ -177,9 +228,11 @@ describe("useDeleteComment", () => {
     state.qc.setQueryData<Issue[]>(myKey, [issue]);
     state.qc.setQueryData<Issue[]>(issueKeys.list(wsId), [issue]);
 
-    await useDeleteComment(issueId).mutateAsync("comment-1");
+    const projectKey = issueKeys.projectList(wsId, "project");
+    state.qc.setQueryData(projectKey, [issue]);
+    await useDeleteComment(issueId, target.commentId).mutateAsync(target);
 
-    for (const key of [issueKeys.detail(wsId, issueId), myKey, issueKeys.list(wsId)]) {
+    for (const key of [issueKeys.detail(wsId, issueId), myKey, issueKeys.list(wsId), projectKey]) {
       expect(state.qc.getQueryState(key)?.isInvalidated).toBe(true);
     }
   });
