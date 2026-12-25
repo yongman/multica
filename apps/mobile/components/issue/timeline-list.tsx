@@ -1,14 +1,14 @@
 /**
  * Chronological issue timeline backed by FlashList.
- * Normal opens show the header; deep links start at the bottom and highlight a
- * target when its row is rendered. MVCP keeps the viewport stable as asynchronous
+ * Normal opens show the header. Android deep links start at the target thread
+ * when available. MVCP keeps the viewport stable as asynchronous
  * Markdown, images, and WebSocket patches change row heights.
  *
  * Avoid repeated scrollToEnd calls during content resizing: they can override
  * user scrolling. New replies use the explicit jump-to-new chip instead of
  * automatically following appends. Item separators provide spacing between rows.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { IssueChildren } from "./issue-children";
 import {
   ActivityIndicator,
@@ -25,6 +25,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import type { Issue, TimelineEntry } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
+import { Button } from "@/components/ui/button";
 import { IssueHeaderCard } from "./issue-header-card";
 import { IssueDescription } from "./issue-description";
 import { IssueReactionRow } from "./issue-reaction-row";
@@ -45,7 +46,13 @@ import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 import { resolveTimelineHighlight } from "@/lib/inbox-display";
 
+export interface TimelineHandle {
+  jumpToTop: () => void;
+  jumpToBottom: () => void;
+}
+
 interface Props {
+  ref?: Ref<TimelineHandle>;
   issue: Issue;
   entries: TimelineEntry[] | undefined;
   timelineLoading: boolean;
@@ -73,12 +80,13 @@ const HIGHLIGHT_HOLD_MS = 5000;
  *  the user is already about to see. */
 const AT_BOTTOM_SLACK_PX = 80;
 
-/** Sentinel id for the "New since last view" divider row injected into the
- *  FlatList data. Picked because it can never collide with a real comment
- *  / activity uuid. */
-const DIVIDER_ID = "__divider__";
+type TimelineItem = TimelineRow | { kind: "divider" } | { kind: "expand"; count: number };
+
+const FIRST_THREADS = 2;
+const RECENT_THREADS = 3;
 
 export function TimelineList({
+  ref,
   issue,
   entries,
   timelineLoading,
@@ -93,12 +101,7 @@ export function TimelineList({
   // passes through to comment cards / chip rows / reactions normally.
   const selectingId = useCommentSelectStore((s) => s.selectingId);
 
-  // Server already returns ASC oldest-first. Pipeline:
-  //   1. coalesceTimeline → merge consecutive identical activities
-  //   2. buildTimelineRows → reorder so replies sit adjacent to their parent
-  //      and tag each reply with `replyTo` for the card to render the
-  //      "↪ Replying to" header + thread-line border. This is the mobile
-  //      flat-list interpretation of web's recursive reply tree.
+  // Group replies before counting threads so a fold never splits a conversation.
   const data = useMemo<TimelineRow[]>(() => {
     if (!entries) return [];
     return buildTimelineRows(coalesceTimeline(entries));
@@ -131,7 +134,7 @@ export function TimelineList({
     return blocks;
   }, [issue.description, issueAttachments, data]);
 
-  const listRef = useRef<FlashListRef<TimelineRow>>(null);
+  const listRef = useRef<FlashListRef<TimelineItem>>(null);
   // Gates single-shot per (commentId, nonce) tuple. Re-tap from inbox
   // bumps the nonce → ref no longer matches → effect re-fires.
   const lastStampRef = useRef<string | null>(null);
@@ -146,14 +149,10 @@ export function TimelineList({
   const [lastViewedSnapshot] = useState(
     () => useLastViewedStore.getState().getLastViewed(issue.id) ?? null,
   );
-  const dividerAnchorId = useMemo(() => {
-    const snapshot = lastViewedSnapshot;
-    if (!snapshot) return null;
-    // First entry strictly newer than the snapshot anchors the divider;
-    // divider draws ABOVE this row. If everything is older, no divider.
-    const found = data.find((r) => r.entry.created_at > snapshot);
-    return found ? found.entry.id : null;
-  }, [data, lastViewedSnapshot]);
+  const dividerAnchor = useMemo(
+    () => lastViewedSnapshot && data.find((row) => row.entry.created_at > lastViewedSnapshot),
+    [data, lastViewedSnapshot],
+  );
   const dividerScrolledPastRef = useRef(false);
 
   // A cached timeline can open without the target and gain it on refresh,
@@ -166,6 +165,31 @@ export function TimelineList({
         : null,
     [entries, highlightCommentId],
   );
+
+  const targetRow = useMemo(
+    () => Platform.OS === "android" && highlightTarget
+      ? data.find(({ entry, replies }) =>
+          entry.id === highlightTarget || replies.some((reply) => reply.id === highlightTarget))
+      : undefined,
+    [data, highlightTarget],
+  );
+  // Only fold threads from the opening snapshot. Appending a new root must
+  // not remove a recent thread from under the reader.
+  const [foldedIds, setFoldedIds] = useState<ReadonlySet<string> | null>(null);
+  const hiddenThreads = useMemo(() => {
+    if (Platform.OS !== "android" || foldedIds?.size === 0) return new Set<TimelineRow>();
+    const threads = data.filter((row) => row.entry.type === "comment");
+    const middle = new Set(
+      threads.slice(FIRST_THREADS, -RECENT_THREADS)
+        .filter((row) => !foldedIds || foldedIds.has(row.entry.id)),
+    );
+    if (targetRow && middle.has(targetRow)) middle.clear();
+    return middle;
+  }, [data, foldedIds, targetRow]);
+
+  if (Platform.OS === "android" && entries && !foldedIds) {
+    setFoldedIds(new Set(Array.from(hiddenThreads, (row) => row.entry.id)));
+  }
 
   useEffect(() => {
     if (!highlightCommentId || !highlightTarget) return;
@@ -182,11 +206,10 @@ export function TimelineList({
   }, [highlight]);
 
   // ── New-comment-while-reading chip ────────────────────────────────────
-  // After landing, if WS appends new entries while the user is NOT at the
-  // bottom, surface a floating "↓ N new" chip instead of silently shifting
-  // content below the viewport. Tapping the chip scrolls to bottom and
-  // clears the counter; reaching the bottom by hand also clears it.
+  // Replies in folded threads arrive above the viewport, even at the end.
+  // Keep their chip until tapped and land on the newly revealed thread.
   const [newCount, setNewCount] = useState(0);
+  const unreadReplyIds = useRef(new Set<string>());
   const isAtBottomRef = useRef(true);
   // Rows group replies and retain deleted roots. Track live comment IDs so
   // removing an older comment cannot decrement the count of new replies.
@@ -203,10 +226,22 @@ export function TimelineList({
     }
     const { target, clear } = useReplyTargetStore.getState();
     if (target && liveIds.current.has(target.commentId) && !live.has(target.commentId)) clear();
+    for (const id of unreadReplyIds.current) {
+      if (!live.has(id)) unreadReplyIds.current.delete(id);
+    }
+    if (liveIds.current.size && hiddenThreads.size) {
+      for (const row of hiddenThreads) {
+        for (const reply of row.replies) {
+          if (live.has(reply.id) && !liveIds.current.has(reply.id)) unreadReplyIds.current.add(reply.id);
+        }
+      }
+      if (unreadReplyIds.current.size) setFoldedIds(new Set());
+    }
     liveIds.current = live;
-    if (isAtBottomRef.current) seenIds.current = live;
-    setNewCount(isAtBottomRef.current ? 0 : unread);
-  }, [entries]);
+    const caughtUp = isAtBottomRef.current && !unreadReplyIds.current.size;
+    if (caughtUp) seenIds.current = live;
+    setNewCount(caughtUp ? 0 : unread);
+  }, [entries, hiddenThreads]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -217,7 +252,7 @@ export function TimelineList({
       isAtBottomRef.current = distFromBottom < AT_BOTTOM_SLACK_PX;
       // Reaching the bottom clears the unread-new chip — same iMessage /
       // chat-app semantic: "I've caught up".
-      if (!wasAtBottom && isAtBottomRef.current && newCount > 0) {
+      if (!wasAtBottom && isAtBottomRef.current && newCount > 0 && !unreadReplyIds.current.size) {
         seenIds.current = liveIds.current;
         setNewCount(0);
       }
@@ -225,34 +260,61 @@ export function TimelineList({
     [newCount],
   );
 
-  const onJumpToNew = useCallback(() => {
+  const jumpToBottom = useCallback(() => {
+    useCommentSelectStore.getState().clear();
     listRef.current?.scrollToEnd({ animated: true });
+    if (unreadReplyIds.current.size) return;
     seenIds.current = liveIds.current;
     setNewCount(0);
   }, []);
 
-  // ── Inject divider as a sentinel row before its anchor entry ──────────
-  // FlatList wants a flat data[] and a stable key per row. Rather than
-  // teach the renderer about "items + dividers" via a union type, fake a
-  // TimelineRow with a sentinel id; renderItem checks the id first.
-  const dataWithDivider = useMemo<TimelineRow[]>(() => {
-    if (!dividerAnchorId) return data;
-    const anchorIdx = data.findIndex((r) => r.entry.id === dividerAnchorId);
-    if (anchorIdx <= 0) return data;
-    const divider: TimelineRow = {
-      // Cast: this entry is a synthetic marker, not a real TimelineEntry —
-      // renderItem keys off `id === DIVIDER_ID` and never reads other fields.
-      entry: {
-        id: DIVIDER_ID,
-        type: "activity",
-        created_at: "",
-        actor_type: "",
-        actor_id: "",
-      } as unknown as TimelineEntry,
-      replies: [],
-    };
-    return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
-  }, [data, dividerAnchorId]);
+  useImperativeHandle(ref, () => ({
+    jumpToTop() {
+      useCommentSelectStore.getState().clear();
+      listRef.current?.scrollToTop({ animated: true });
+    },
+    jumpToBottom,
+  }), [jumpToBottom]);
+
+  const items = useMemo<TimelineItem[]>(() => {
+    if (!dividerAnchor && !hiddenThreads.size) return data;
+    const result: TimelineItem[] = [];
+    const firstHidden = hiddenThreads.values().next().value;
+    // The expand button is the first place to access a folded unread thread.
+    const dividerBefore = dividerAnchor && hiddenThreads.has(dividerAnchor) ? firstHidden : dividerAnchor;
+    for (const row of data) {
+      if (result.length && row === dividerBefore) {
+        result.push({ kind: "divider" });
+      }
+      if (!hiddenThreads.has(row)) {
+        result.push(row);
+      } else if (row === firstHidden) {
+        result.push({ kind: "expand", count: hiddenThreads.size });
+      }
+    }
+    return result;
+  }, [data, dividerAnchor, hiddenThreads]);
+
+  const onJumpToNew = useCallback(() => {
+    if (!unreadReplyIds.current.size) return jumpToBottom();
+    const index = items.findIndex((item) =>
+      "entry" in item && item.replies.some((reply) => unreadReplyIds.current.has(reply.id)));
+    const thread = items[index];
+    if (!thread || !("entry" in thread)) return;
+    useCommentSelectStore.getState().clear();
+    isAtBottomRef.current = false;
+    listRef.current?.scrollToIndex({ index, animated: true });
+    // Visiting this thread leaves other incoming threads and appends unread.
+    let read = 0;
+    for (const reply of thread.replies) {
+      unreadReplyIds.current.delete(reply.id);
+      if (liveIds.current.has(reply.id) && !seenIds.current.has(reply.id)) {
+        seenIds.current.add(reply.id);
+        read++;
+      }
+    }
+    setNewCount((count) => count - read);
+  }, [items, jumpToBottom]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
@@ -262,10 +324,10 @@ export function TimelineList({
   );
   const handleViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
-      if (!dividerAnchorId) return;
+      if (!dividerAnchor || !viewableItems.length) return;
       if (dividerScrolledPastRef.current) return;
-      const dividerIdx = dataWithDivider.findIndex(
-        (r) => r.entry.id === DIVIDER_ID,
+      const dividerIdx = items.findIndex(
+        (item) => "kind" in item && item.kind === "divider",
       );
       if (dividerIdx < 0) return;
       const minVisibleIdx = viewableItems.reduce(
@@ -276,13 +338,12 @@ export function TimelineList({
         dividerScrolledPastRef.current = true;
       }
     },
-    [dividerAnchorId, dataWithDivider],
+    [dividerAnchor, items],
   );
   // FlashList v2 captures `viewabilityConfigCallbackPairs` at mount —
   // "Changing viewabilityConfig on the fly is not supported." So we wrap
   // the handler in a stable ref-backed forwarder and pass a frozen pairs
-  // array. The inner closure still updates with deps (dividerAnchorId,
-  // dataWithDivider), but the prop identity FlashList sees is stable.
+  // array. The inner closure tracks the latest items and divider.
   const handlerRef = useRef(handleViewableItemsChanged);
   useEffect(() => {
     handlerRef.current = handleViewableItemsChanged;
@@ -307,12 +368,12 @@ export function TimelineList({
   useEffect(() => {
     const issueId = issue.id;
     return () => {
-      if (!dividerAnchorId || dividerScrolledPastRef.current) {
+      if (!dividerAnchor || dividerScrolledPastRef.current) {
         markViewed(issueId);
       }
     };
     // We intentionally bind the cleanup to the issueId-snapshot only —
-    // re-running on `dividerAnchorId` changes would lose the original
+    // re-running on `dividerAnchor` changes would lose the original
     // anchor's "scrolled past" state if WS extended the timeline mid-read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue.id]);
@@ -320,9 +381,10 @@ export function TimelineList({
   const ListHeader = (
     <View>
       <IssueHeaderCard issue={issue} />
+      {Platform.OS === "android" && <IssueChildren issueId={issue.id} />}
       <IssueDescription issueId={issue.id} description={issue.description} />
       <IssueReactionRow issue={issue} />
-      <IssueChildren issueId={issue.id} />
+      {Platform.OS !== "android" && <IssueChildren issueId={issue.id} />}
       <View
         className={`pt-4 pb-2 border-t border-border ${Platform.OS === "android" ? "mx-4" : "px-4"}`}
       >
@@ -338,18 +400,11 @@ export function TimelineList({
     </View>
   );
 
-  // When a fresh inbox deep-link arrives AND timeline data has loaded, force
-  // a FlashList remount so `getInitialScrollIndex()` re-runs with
-  // `startRenderingFromBottom: true` and lands on the last data item. If we
-  // mounted before data arrived, FlashList's one-shot initial-scroll
-  // (useRecyclerViewController.applyInitialScrollIndex, gated on
-  // `initialScrollCompletedRef`) would have already declared completion at
-  // length 0 and never re-fire. Switching the key when data goes empty →
-  // non-empty under a live highlight is the cheapest way to re-arm it.
-  const hasData = dataWithDivider.length > 0;
+  // FlashList applies its initial position once. Re-arm it if a refresh
+  // resolves an inbox target that was missing from the cached timeline.
   const flashListKey =
-    highlightCommentId && hasData
-      ? `hl-${highlightNonce ?? "0"}`
+    highlightCommentId && items.length
+      ? `hl-${highlightNonce ?? "0"}-${targetRow?.entry.id ?? "end"}`
       : "list";
 
   return (
@@ -376,8 +431,8 @@ export function TimelineList({
       <FlashList
         key={flashListKey}
         ref={listRef}
-        data={dataWithDivider}
-        keyExtractor={(row) => row.entry.id}
+        data={items}
+        keyExtractor={(item) => "kind" in item ? item.kind : item.entry.id}
         ListHeaderComponent={ListHeader}
         // Drag-to-dismiss keyboard — when the user scrolls the timeline
         // while the composer keyboard is up, the keyboard slides down
@@ -388,15 +443,9 @@ export function TimelineList({
         // Tap-on-row inside the list (long-press a comment, tap a
         // reaction) should still register even when the keyboard is up.
         keyboardShouldPersistTaps="handled"
-        // FlashList v2 MVCP. `startRenderingFromBottom` only applies when a
-        // deep-link is active — a normal issue-open lands at the top so the
-        // user sees the header (title, description, status) first. After
-        // initial paint the (always-on) MVCP keeps visible content stable
-        // when upper rows resize via async markdown / WS events; we do NOT
-        // set `autoscrollToBottomThreshold` because timeline uses an
-        // explicit "↓ N new" chip instead of silently following appends.
+        initialScrollIndex={targetRow ? items.indexOf(targetRow) : undefined}
         maintainVisibleContentPosition={{
-          startRenderingFromBottom: !!highlightCommentId,
+          startRenderingFromBottom: !!highlightCommentId && !targetRow,
         }}
         // "Activity" is a section heading, not a sibling row — it should
         // hug the first entry the way iOS Settings / Linear sections do.
@@ -405,8 +454,17 @@ export function TimelineList({
         ListHeaderComponentStyle={{ marginBottom: 4 }}
         ItemSeparatorComponent={RowSeparator}
         renderItem={({ item }) => {
-          if (item.entry.id === DIVIDER_ID) {
-            return <UnreadDivider />;
+          if ("kind" in item) {
+            if (item.kind === "divider") return <UnreadDivider />;
+            return (
+              <Button
+                variant="outline"
+                className="mx-4 min-h-11 h-auto rounded-xl"
+                onPress={() => setFoldedIds(new Set())}
+              >
+                <Text>{t("detail.expand_threads", { count: item.count })}</Text>
+              </Button>
+            );
           }
           return item.entry.type === "comment" ? (
             <CommentCard
@@ -478,8 +536,7 @@ function UnreadDivider() {
 /**
  * Floating "↓ N new" chip pinned above the composer area. Surfaces WS
  * arrivals the user can't currently see because they're scrolled up.
- * Tap → smooth scrollToEnd + reset counter. Reaching the bottom by hand
- * also clears it (see handleScroll above).
+ * Tapping visits a newly revealed thread or the end of the list.
  *
  * Positioned absolute bottom-center inside the parent <View flex-1> wrap;
  * doesn't overlap content because the timeline's `contentContainer`

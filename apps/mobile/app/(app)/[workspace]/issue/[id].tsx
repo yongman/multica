@@ -16,6 +16,7 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
+  Platform,
   View,
 } from "react-native";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -25,7 +26,7 @@ import type { Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
-import { TimelineList } from "@/components/issue/timeline-list";
+import { TimelineList, type TimelineHandle } from "@/components/issue/timeline-list";
 import { AgentHeaderBadge } from "@/components/issue/agent-header-badge";
 import { InlineCommentComposer } from "@/components/issue/inline-comment-composer";
 import {
@@ -66,6 +67,7 @@ export default function IssueDetail() {
 
   const detail = useQuery(issueDetailOptions(wsId, id));
   const timeline = useQuery(issueTimelineOptions(wsId, id));
+  const timelineRef = useRef<TimelineHandle>(null);
   const openedID = detail.data?.id;
   const readOpening = useRef<string | null>(null);
   useFocusEffect(useCallback(() => {
@@ -212,6 +214,22 @@ export default function IssueDetail() {
                    *  active tasks, so it doesn't crowd the header in the
                    *  common case. See agent-header-badge.tsx. */}
                   {!guest && <AgentHeaderBadge issueId={id} />}
+                  {Platform.OS === "android" && (
+                    <View className="flex-row">
+                      <IconButton
+                        name="arrow-up"
+                        className="size-11"
+                        accessibilityLabel={t("detail.jump_top")}
+                        onPress={() => timelineRef.current?.jumpToTop()}
+                      />
+                      <IconButton
+                        name="arrow-down"
+                        className="size-11"
+                        accessibilityLabel={t("detail.jump_bottom")}
+                        onPress={() => timelineRef.current?.jumpToBottom()}
+                      />
+                    </View>
+                  )}
                   <IconButton
                     name="ellipsis-horizontal"
                     onPress={onPressMore}
@@ -243,6 +261,8 @@ export default function IssueDetail() {
       ) : (
         <View className="flex-1">
           <TimelineList
+            key={issue.id}
+            ref={timelineRef}
             issue={issue}
             entries={timeline.data}
             timelineLoading={timeline.isLoading}

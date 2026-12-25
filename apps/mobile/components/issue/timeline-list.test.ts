@@ -1,11 +1,13 @@
 // @vitest-environment node
-import type { ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 import type { Issue, TimelineEntry } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
-import { TimelineList } from "./timeline-list";
+import { TimelineList, type TimelineHandle } from "./timeline-list";
 
 const clearSelection = vi.hoisted(() => vi.fn());
+const lastViewed = vi.hoisted(() => vi.fn<() => string | undefined>());
+const platform = vi.hoisted(() => ({ OS: "android" }));
 // Mobile has no React renderer, so a minimal hook runner drives the real
 // component: state, refs, memos and effects with dependency checks, and
 // re-renders until state settles.
@@ -36,6 +38,9 @@ const runner = vi.hoisted(() => {
       const slot = next();
       if (!("value" in slot)) slot.value = { current: initial };
       return slot.value as { current: T };
+    },
+    useImperativeHandle<T>(ref: { current: T } | undefined, create: () => T) {
+      if (ref) ref.current = create();
     },
     useMemo<T>(create: () => T, deps: readonly unknown[]) {
       const slot = next();
@@ -88,12 +93,13 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator", Pressable: "Pressable", RefreshControl: "RefreshControl", View: "View",
-  Platform: { OS: "android" },
+  Platform: platform,
 }));
 vi.mock("@shopify/flash-list", () => ({ FlashList: "FlashList" }));
 vi.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: [] }) }));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
+vi.mock("@/components/ui/button", () => ({ Button: "Button" }));
 vi.mock("./issue-header-card", () => ({ IssueHeaderCard: "IssueHeaderCard" }));
 vi.mock("./issue-description", () => ({ IssueDescription: "IssueDescription" }));
 vi.mock("./issue-reaction-row", () => ({ IssueReactionRow: "IssueReactionRow" }));
@@ -103,7 +109,7 @@ vi.mock("./comment-card", () => ({ CommentCard: "CommentCard" }));
 vi.mock("@/data/stores/last-viewed-store", () => ({
   useLastViewedStore: Object.assign(
     (select: (state: unknown) => unknown) => select({ markViewed: vi.fn() }),
-    { getState: () => ({ getLastViewed: () => undefined }) },
+    { getState: () => ({ getLastViewed: lastViewed }) },
   ),
 }));
 vi.mock("@/lib/markdown/image-sequence", () => ({ ImageSequenceProvider: "ImageSequenceProvider" }));
@@ -147,27 +153,165 @@ function findList(node: unknown): Element | undefined {
 }
 
 function open(entries: TimelineEntry[], nonce = "tap-1") {
-  const tree = runner.render(TimelineList, {
-    issue: { id: "issue-1", identifier: "MUL-1", description: "" } as Issue,
-    entries,
-    timelineLoading: false,
-    refreshing: false,
-    onRefresh: () => {},
-    highlightCommentId: "task-1",
-    highlightNonce: nonce,
-  });
-  const list = findList(tree)!;
+  const list = timeline(entries, { highlightCommentId: "task-1", highlightNonce: nonce });
   return {
-    rows: list.props.data!.length,
-    highlight: list.props.renderItem!({ item: list.props.data![0] }).props.highlightedCommentId,
+    rows: list.data.length,
+    highlight: list.renderRow("root").props.highlightedCommentId,
   };
 }
 
-describe("TimelineList deep-link highlight", () => {
+const threads = Array.from({ length: 7 }, (_, i) => ({
+  ...root, id: `thread-${i}`, created_at: `2026-11-15T17:0${i}:00Z`,
+}));
+const reply = { ...notice, parent_id: threads[2]!.id };
+
+type Item = { entry: TimelineEntry; replies: TimelineEntry[] } | { kind: string; count?: number };
+
+function timeline(entries: TimelineEntry[], options: Partial<ComponentProps<typeof TimelineList>> = {}) {
+  const tree = runner.render(TimelineList, {
+    issue: { id: "issue-1", identifier: "MUL-1", description: "Details" } as Issue,
+    entries, timelineLoading: false, refreshing: false, onRefresh: () => {},
+    ...options,
+  }) as ReactElement<{ children: ReactElement<{ children: ReactElement<{ count: number; onPress: () => void }>[] }> }>;
+  const list = findList(tree)! as ReactElement<{
+    ListHeaderComponent: ReactElement<{ children: Element[] }>;
+    ref: { current: { scrollToTop: () => void; scrollToEnd: () => void; scrollToIndex: () => void } };
+    data: Item[];
+    onScroll: (event: unknown) => void;
+    initialScrollIndex?: number;
+    renderItem: (info: { item: Item }) => ReactElement<{
+      onPress: () => void;
+      highlightedCommentId?: string;
+      replies?: TimelineEntry[];
+    }>;
+  }>;
+  const ids = list.props.data.map((item) => "entry" in item ? item.entry.id : item.kind);
+  const renderRow = (id: string) => list.props.renderItem({ item: list.props.data[ids.indexOf(id)]! });
+  const header = list.props.ListHeaderComponent.props.children.filter(Boolean).map((child) => child.type);
+  const chip = tree.props.children.props.children.find((child) => child?.props?.count)?.props;
+  return { ...list.props, ids, header, renderRow, chip };
+}
+
+describe("TimelineList", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => {
     runner.reset();
+    lastViewed.mockReset();
+    platform.OS = "android";
     vi.useRealTimers();
+  });
+
+  it("puts children before the Android description and jumps across a header-only issue", () => {
+    const ref = { current: null as TimelineHandle | null };
+    const list = timeline([], { ref });
+    expect(list.header.slice(0, 4)).toEqual([
+      "IssueHeaderCard", "IssueChildren", "IssueDescription", "IssueReactionRow",
+    ]);
+    const native = { scrollToTop: vi.fn(), scrollToEnd: vi.fn(), scrollToIndex: vi.fn() };
+    list.ref.current = native;
+    clearSelection.mockClear();
+    ref.current!.jumpToTop();
+    expect(native.scrollToTop).toHaveBeenCalledWith({ animated: true });
+    ref.current!.jumpToBottom();
+    expect(native.scrollToEnd).toHaveBeenCalledWith({ animated: true });
+    expect(clearSelection).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts only comment threads, keeps activity and restores complete threads on tap", () => {
+    const activity: TimelineEntry = { ...root, type: "activity", id: "activity" };
+    const nested = { ...reply, id: "nested", parent_id: reply.id };
+    const five = [...threads.slice(0, 3), activity, ...threads.slice(3, 5), reply, nested];
+    expect(timeline(five).ids).toEqual([
+      "thread-0", "thread-1", "thread-2", "activity", "thread-3", "thread-4",
+    ]);
+    const six = [...five, threads[5]!];
+    expect(timeline(six).ids).toContain("thread-2");
+    runner.reset();
+    expect(timeline(six).data[2]).toEqual({ kind: "expand", count: 1 });
+    const seven = [...six, threads[6]!];
+    expect(timeline(seven).ids).toContain("thread-3");
+    runner.reset();
+    const folded = timeline(seven);
+    expect(folded.ids).toEqual(["thread-0", "thread-1", "expand", "activity", "thread-4", "thread-5", "thread-6"]);
+    expect(folded.data[2]).toEqual({ kind: "expand", count: 2 });
+    const button = folded.renderRow("expand");
+    expect(button.type).toBe("Button");
+    button.props.onPress();
+    const expanded = timeline([...seven, { ...root, id: "new" }]);
+    expect(expanded.ids).toEqual([
+      "thread-0", "thread-1", "thread-2", "activity", "thread-3", "thread-4", "thread-5", "thread-6", "new",
+    ]);
+    expect(expanded.renderRow("thread-2").props.replies).toEqual([reply, nested]);
+  });
+
+  it("marks a partially unread fold and restores the exact boundary after expansion", () => {
+    lastViewed.mockReturnValue(threads[2]!.created_at);
+    const folded = timeline(threads);
+    expect(folded.ids.slice(2, 4)).toEqual(["divider", "expand"]);
+    folded.renderRow("expand").props.onPress();
+    expect(timeline(threads).ids.slice(2, 5)).toEqual(["thread-2", "divider", "thread-3"]);
+  });
+
+  it("reveals a linked reply in the middle and positions the list after the unread marker", () => {
+    lastViewed.mockReturnValue(threads[1]!.created_at);
+    const options = { highlightCommentId: "task-1" };
+    const cached = timeline(threads, options);
+    expect(cached.ids.slice(2, 4)).toEqual(["divider", "expand"]);
+    const entries = [...threads, reply];
+    const loaded = timeline(entries, options);
+    expect(loaded.initialScrollIndex).toBe(3);
+    expect(loaded.ids[3]).toBe("thread-2");
+    expect(loaded.renderRow("thread-2").props.highlightedCommentId).toBe(reply.id);
+    vi.advanceTimersByTime(5000);
+    expect(timeline(entries, options).ids).toEqual(loaded.ids);
+  });
+
+  it.each([0, 500])("jumps to replies arriving in a folded thread at scroll offset %i", (y) => {
+    const options = { highlightCommentId: "thread-6" };
+    const folded = timeline(threads, options);
+    expect(folded.ids).toContain("expand");
+    expect(folded.initialScrollIndex).toBe(5);
+    folded.onScroll({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 400 },
+    } });
+    const updated = timeline([...threads, reply], options);
+    expect(updated.renderRow("thread-2").props.replies).toEqual([reply]);
+    expect(updated.chip?.count).toBe(1);
+    const native = { scrollToTop: vi.fn(), scrollToEnd: vi.fn(), scrollToIndex: vi.fn() };
+    updated.ref.current = native;
+    updated.chip!.onPress();
+    expect(native.scrollToIndex).toHaveBeenCalledWith({ index: 2, animated: true });
+    expect(timeline([...threads, reply], options).chip).toBeUndefined();
+  });
+
+  it("keeps other unread threads and a new root reachable after jumping to a reply", () => {
+    timeline(threads);
+    const secondReply = { ...reply, id: "second-reply", parent_id: threads[3]!.id };
+    const entries = [...threads, reply, secondReply, { ...root, id: "new-root" }];
+    const list = timeline(entries);
+    const native = { scrollToTop: vi.fn(), scrollToEnd: vi.fn(), scrollToIndex: vi.fn() };
+    list.ref.current = native;
+    expect(list.chip?.count).toBe(3);
+    list.chip!.onPress();
+    expect(native.scrollToIndex).toHaveBeenCalledWith({ index: 2, animated: true });
+    const second = timeline([...entries]);
+    expect(second.chip?.count).toBe(2);
+    second.chip!.onPress();
+    expect(native.scrollToIndex).toHaveBeenCalledWith({ index: 3, animated: true });
+    const last = timeline([...entries]);
+    expect(last.chip?.count).toBe(1);
+    last.chip!.onPress();
+    expect(native.scrollToEnd).toHaveBeenCalledOnce();
+    expect(timeline(entries).chip).toBeUndefined();
+  });
+
+  it("keeps the iOS header order and full thread list", () => {
+    platform.OS = "ios";
+    const list = timeline(threads);
+    expect(list.header.slice(0, 4)).toEqual([
+      "IssueHeaderCard", "IssueDescription", "IssueReactionRow", "IssueChildren",
+    ]);
+    expect(list.ids).toEqual(threads.map((thread) => thread.id));
   });
 
   it("highlights a failure notice that arrives in a thread after a cached timeline opens", () => {
@@ -184,17 +328,11 @@ describe("TimelineList deep-link highlight", () => {
   });
 
   it("counts live new replies and clears a deleted reply target without losing descendants", () => {
-    const render = (entries: TimelineEntry[]) => runner.render(TimelineList, {
-      issue: { id: "issue-1", description: "" } as Issue,
-      entries, timelineLoading: false, refreshing: false, onRefresh: () => {},
-    }) as ReactElement<{ children: ReactElement<{ children: ReactElement<{ count?: number }>[] }> }>;
-    const list = findList(render([root]))! as ReactElement<{ onScroll: (event: unknown) => void }>;
-    list.props.onScroll({ nativeEvent: {
+    timeline([root]).onScroll({ nativeEvent: {
       contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 400 },
     } });
     const child = { ...notice, id: "child", parent_id: notice.id };
-    const count = (entries: TimelineEntry[]) => render(entries).props.children.props.children
-      .find((child) => child?.props?.count)?.props.count ?? 0;
+    const count = (entries: TimelineEntry[]) => timeline(entries).chip?.count ?? 0;
     expect(count([root, notice, child])).toBe(2);
     useReplyTargetStore.getState().setTarget({ commentId: notice.id, actorName: "Author", preview: "Message" });
     const deleted_at = "2026-11-16T00:00:00Z";
