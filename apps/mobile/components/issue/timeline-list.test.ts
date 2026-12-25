@@ -2,6 +2,7 @@
 import type { ReactElement } from "react";
 import type { Issue, TimelineEntry } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { TimelineList } from "./timeline-list";
 
 const clearSelection = vi.hoisted(() => vi.fn());
@@ -180,6 +181,28 @@ describe("TimelineList deep-link highlight", () => {
     expect(open([root, notice]).highlight).toBeNull();
     expect(open([root, { ...notice }]).highlight).toBeNull();
     expect(open([root, notice], "tap-2").highlight).toBe("failure-notice");
+  });
+
+  it("counts live new replies and clears a deleted reply target without losing descendants", () => {
+    const render = (entries: TimelineEntry[]) => runner.render(TimelineList, {
+      issue: { id: "issue-1", description: "" } as Issue,
+      entries, timelineLoading: false, refreshing: false, onRefresh: () => {},
+    }) as ReactElement<{ children: ReactElement<{ children: ReactElement<{ count?: number }>[] }> }>;
+    const list = findList(render([root]))! as ReactElement<{ onScroll: (event: unknown) => void }>;
+    list.props.onScroll({ nativeEvent: {
+      contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 400 },
+    } });
+    const child = { ...notice, id: "child", parent_id: notice.id };
+    const count = (entries: TimelineEntry[]) => render(entries).props.children.props.children
+      .find((child) => child?.props?.count)?.props.count ?? 0;
+    expect(count([root, notice, child])).toBe(2);
+    useReplyTargetStore.getState().setTarget({ commentId: notice.id, actorName: "Author", preview: "Message" });
+    const deleted_at = "2026-11-16T00:00:00Z";
+    expect(count([{ ...root, deleted_at }, notice, child])).toBe(2);
+    expect(useReplyTargetStore.getState().target?.commentId).toBe(notice.id);
+    expect(count([{ ...root, deleted_at }, { ...notice, deleted_at }, child])).toBe(1);
+    expect(useReplyTargetStore.getState().target).toBeNull();
+    expect(count([])).toBe(0);
   });
 
   it("keeps link/copy taps available while the keyboard is open and clears selection on page scroll", () => {

@@ -144,18 +144,12 @@ function invalidateIssueOwnerProjectionsWhere(
   if (shouldInvalidate(qc.getQueryData<Issue>(detailKey))) {
     qc.invalidateQueries({ queryKey: detailKey, exact: true });
   }
-  for (const [key, data] of qc.getQueriesData<Issue[]>({
-    queryKey: issueKeys.myAll(wsId),
-  })) {
-    if (data?.some((issue) => issue.id === issueId && shouldInvalidate(issue))) {
-      qc.invalidateQueries({ queryKey: key, exact: true });
+  for (const queryKey of [issueKeys.myAll(wsId), issueKeys.list(wsId)]) {
+    for (const [key, data] of qc.getQueriesData<Issue[]>({ queryKey })) {
+      if (data?.some((issue) => issue.id === issueId && shouldInvalidate(issue))) {
+        qc.invalidateQueries({ queryKey: key, exact: true });
+      }
     }
-  }
-  const listKey = issueKeys.list(wsId);
-  if (qc.getQueryData<Issue[]>(listKey)?.some(
-    (issue) => issue.id === issueId && shouldInvalidate(issue),
-  )) {
-    qc.invalidateQueries({ queryKey: listKey, exact: true });
   }
 }
 
@@ -647,6 +641,11 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
     resolved_by_type: comment.resolved_by_type,
     resolved_by_id: comment.resolved_by_id,
     source_task_id: comment.source_task_id,
+    supplements: comment.supplements,
+    supplement_task_id: comment.supplement_task_id,
+    supplement_status: comment.supplement_status,
+    supplement_failure_reason: comment.supplement_failure_reason,
+    supplement_delivered_at: comment.supplement_delivered_at,
     revision: comment.revision,
     // A delete tombstones a comment that has replies and announces it as
     // comment:updated; dropping this would render it as an empty comment.

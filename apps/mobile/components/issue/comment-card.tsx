@@ -9,8 +9,7 @@
  * different layout — web shows recursive tree, mobile shows one bubble per
  * thread. Counts agree (no comment is dropped or duplicated).
  *
- * Interaction: long-press inside a bubble fires a native iOS
- * `ActionSheetIOS` with the comment's actions (Reply, React…, Copy,
+ * Long-press or tap the Android overflow button for actions (Reply, React…, Copy,
  * Select Text, Copy Link, Resolve, Delete). While the sheet is on screen
  * the targeted bubble's border highlights. See `useCommentLongPress` in
  * `./comment-context-menu.tsx`.
@@ -23,7 +22,7 @@
  * user keeps the "this thread is resolved" signal even while reading.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -513,6 +512,7 @@ function CommentBody({
   // translucent primary-tint background as the mode cue (no Done pill).
   // Exit: scroll the timeline, leave the issue, or long-press another body.
   const longPress = useCommentLongPress(entry, issueId, issueIdentifier);
+  const { colorScheme } = useColorScheme();
 
   useEffect(() => {
     if (isSelecting) return;
@@ -543,10 +543,21 @@ function CommentBody({
           showPresence
         />
         <Text className="min-w-0 shrink text-sm font-medium text-foreground" numberOfLines={1}>{name}</Text>
-        <Text className="shrink text-xs text-muted-foreground">
+        <Text className="shrink text-xs text-muted-foreground" numberOfLines={1}>
           · {timeAgo(entry.created_at)}
           {edited ? " · (edited)" : ""}
         </Text>
+        {Platform.OS === "android" && !isSelecting && !failed && !entry.id.startsWith("optimistic-") ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("comments.actions", { name })}
+            className="ml-auto size-8 items-center justify-center rounded-full active:bg-surface-2"
+            hitSlop={8}
+            onPress={longPress.onLongPress}
+          >
+            <Ionicons name="ellipsis-horizontal" size={20} color={THEME[colorScheme].mutedForeground} />
+          </Pressable>
+        ) : null}
       </View>
       {entry.content ? (
         <Markdown

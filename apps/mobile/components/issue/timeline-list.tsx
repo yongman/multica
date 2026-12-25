@@ -40,6 +40,8 @@ import type { ImageSequenceBlock } from "@multica/core/attachments/image-sequenc
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { useT } from "@/lib/i18n";
+import { isDeletedComment } from "@multica/core/issues/comment-deletion";
+import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 import { resolveTimelineHighlight } from "@/lib/inbox-display";
 
@@ -186,18 +188,25 @@ export function TimelineList({
   // clears the counter; reaching the bottom by hand also clears it.
   const [newCount, setNewCount] = useState(0);
   const isAtBottomRef = useRef(true);
-  const lastDataLenRef = useRef(0);
+  // Rows group replies and retain deleted roots. Track live comment IDs so
+  // removing an older comment cannot decrement the count of new replies.
+  const seenIds = useRef(new Set<string>());
+  const liveIds = useRef(new Set<string>());
   useEffect(() => {
-    const grew = data.length > lastDataLenRef.current;
-    const diff = data.length - lastDataLenRef.current;
-    lastDataLenRef.current = data.length;
-    if (!grew) return;
-    // `isAtBottomRef` defaults to `true` so the initial 0→N load is treated
-    // as "user is already at the bottom" and the chip stays silent until a
-    // later WS append arrives while the user is scrolled up.
-    if (isAtBottomRef.current) return;
-    setNewCount((prev) => prev + diff);
-  }, [data.length]);
+    if (!entries) return;
+    const live = new Set<string>();
+    let unread = 0;
+    for (const entry of entries) {
+      if (entry.type !== "comment" || isDeletedComment(entry)) continue;
+      live.add(entry.id);
+      if (!seenIds.current.has(entry.id)) unread++;
+    }
+    const { target, clear } = useReplyTargetStore.getState();
+    if (target && liveIds.current.has(target.commentId) && !live.has(target.commentId)) clear();
+    liveIds.current = live;
+    if (isAtBottomRef.current) seenIds.current = live;
+    setNewCount(isAtBottomRef.current ? 0 : unread);
+  }, [entries]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -209,6 +218,7 @@ export function TimelineList({
       // Reaching the bottom clears the unread-new chip — same iMessage /
       // chat-app semantic: "I've caught up".
       if (!wasAtBottom && isAtBottomRef.current && newCount > 0) {
+        seenIds.current = liveIds.current;
         setNewCount(0);
       }
     },
@@ -217,6 +227,7 @@ export function TimelineList({
 
   const onJumpToNew = useCallback(() => {
     listRef.current?.scrollToEnd({ animated: true });
+    seenIds.current = liveIds.current;
     setNewCount(0);
   }, []);
 
