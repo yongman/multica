@@ -2,9 +2,11 @@
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { router } from "expo-router";
+import { Alert } from "react-native";
+import { api } from "@/data/api";
 import { MessageComposer } from "./message-composer";
 import { ChatComposer } from "@/components/chat/chat-composer";
-import { ComposerAttachmentRow } from "@/components/issue/composer-attachment-row";
+import { ComposerAttachmentRow, type ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
 import { sendProjectMessage } from "@/data/queries/chat";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
@@ -16,6 +18,7 @@ vi.hoisted(() => {
 });
 
 const hooks = vi.hoisted(() => ({
+  localAttachments: [] as ComposerAttachmentItem[],
   setters: [] as ReturnType<typeof vi.fn>[],
   cleanups: [] as (() => void)[],
   focusEffects: [] as (() => void | (() => void))[],
@@ -32,15 +35,20 @@ vi.mock("react", async (original) => ({
     const n = hooks.setters.length;
     const set = vi.fn();
     hooks.setters.push(set);
+    if (Array.isArray(initial)) {
+      return [hooks.localAttachments, (update: React.SetStateAction<ComposerAttachmentItem[]>) => {
+        hooks.localAttachments = typeof update === "function" ? update(hooks.localAttachments) : update;
+      }];
+    }
     return [n === 0 ? true : initial, set];
   },
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" }, Networking: { clearCookies: (done: () => void) => done() },
-  Alert: {}, Keyboard: { dismiss: vi.fn() }, Pressable: "Pressable", TextInput: "TextInput", View: "View",
+  Alert: { alert: vi.fn() }, Keyboard: { dismiss: vi.fn() }, Pressable: "Pressable", TextInput: "TextInput", View: "View",
 }));
 vi.mock("react-native-reanimated", () => ({}));
-vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => null, useWorkspaceStore: () => "test" }));
+vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => "test", useWorkspaceStore: () => "test" }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.1" } } }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: "KeyboardStickyView" }));
@@ -55,7 +63,12 @@ vi.mock("expo-haptics", () => ({
   selectionAsync: async () => {},
   ImpactFeedbackStyle: { Light: "light" },
 }));
-vi.mock("expo-image-picker", () => ({}));
+vi.mock("expo-image-picker", () => ({
+  MediaTypeOptions: { Images: "Images" },
+  launchImageLibraryAsync: async () => ({
+    canceled: false, assets: [{ uri: "file:///photo", fileName: "photo[1].png", mimeType: "image/png" }],
+  }),
+}));
 vi.mock("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ canceled: false, assets: [{ uri: "file:///test", name: "test.txt" }] }),
 }));
@@ -113,6 +126,7 @@ function renderComposer(disabled = false) {
 }
 
 beforeEach(() => {
+  hooks.localAttachments = [];
   hooks.setters = [];
   hooks.cleanups = [];
   hooks.focusEffects = [];
@@ -122,6 +136,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  api.setToken(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -250,18 +265,18 @@ function unmount() {
   hooks.setters = [];
 }
 
-function renderProject(
+function renderChat(
   onSend: Parameters<typeof ChatComposer>[0]["onSend"],
   task?: Parameters<typeof sendProjectMessage>[2],
-  draftScope = scope,
+  draftScope: string | null = scope,
   layout?: Parameters<typeof ChatComposer>[0]["layout"],
 ) {
   hooks.setters = [];
   const chat = ChatComposer({
     layout,
-    mentionScope: draftScope,
-    value: useChatDraftsStore.getState().drafts[draftScope] ?? "",
-    onChangeText: (text) => useChatDraftsStore.getState().setDraft(draftScope, text),
+    mentionScope: draftScope ?? undefined,
+    value: useChatDraftsStore.getState().drafts[draftScope ?? "direct"] ?? "",
+    onChangeText: (text) => useChatDraftsStore.getState().setDraft(draftScope ?? "direct", text),
     sending: !!task?.task_id,
     allowSendWhileSending: task?.supports_queue,
     canSupplement: task?.can_supplement,
@@ -302,9 +317,9 @@ it.each(["text", "attachment", "mention", "explicit queue"])(
     useChatDraftsStore.getState().setDraft(scope, " Owner message ");
     if (variant === "mention") useMentionDraftStore.getState().toggle(issue, scope);
     if (variant === "attachment") {
-      await findButton(renderProject(send).tree, "composer.upload_file").props.onPress();
+      await findButton(renderChat(send).tree, "composer.upload_file").props.onPress();
     }
-    const first = renderProject(send, task);
+    const first = renderChat(send, task);
     findButton(first.tree, variant === "explicit queue" ? "composer.queue" : "composer.send").props.onPress();
     unmount();
     expect(useChatDraftsStore.getState().drafts[scope]).toBeUndefined();
@@ -314,13 +329,16 @@ it.each(["text", "attachment", "mention", "explicit queue"])(
     await vi.waitFor(() => expect(useChatDraftsStore.getState().drafts[scope]).toBe(" Owner message "));
 
     task = { ...receipt, status: "queued", can_supplement: false, supports_queue: true };
-    const reopened = renderProject(send, task);
+    const reopened = renderChat(send, task);
     if (variant === "attachment") {
       expect(reopened.chips?.attachments).toMatchObject([{ id: "file", filename: "test.txt", status: "completed" }]);
     }
     if (variant === "mention") expect(reopened.chips?.mentions).toEqual([issue]);
     expect(JSON.parse(posts[0])).toEqual({
-      content: variant === "mention" ? "[TEST-1](mention://issue/issue) Owner message" : "Owner message",
+      content: {
+        mention: "[TEST-1](mention://issue/issue) Owner message",
+        attachment: "Owner message\n\n!file[test.txt](/api/attachments/file/download)",
+      }[variant] ?? "Owner message",
       submission_id: expect.any(String),
       steer: variant !== "explicit queue",
       ...(variant === "attachment" ? { attachment_ids: ["file"] } : {}),
@@ -331,9 +349,106 @@ it.each(["text", "attachment", "mention", "explicit queue"])(
     await expect(request).resolves.toMatchObject(receipt);
     expect(posts).toEqual([posts[0], posts[0]]);
     expect(useChatDraftsStore.getState().submissions[scope]).toBeUndefined();
-    expect(renderProject(send, task).chips).toBeUndefined();
+    expect(renderChat(send, task).chips).toBeUndefined();
   },
 );
+
+it.each(["direct", "project"])("keeps %s uploads readable from the agent's text-only history", async (entry) => {
+  vi.stubGlobal("expo", { uuidv4: () => crypto.randomUUID() });
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  api.setToken("synthetic-member");
+  const draftScope = entry === "project" ? scope : null;
+  const files = new Map<string, Uint8Array>();
+  const text = new TextEncoder().encode("synthetic report 719");
+  const image = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+  const assets = new Map([["file:///test", text], ["file:///photo", image]]);
+  // React Native's FormData holds file descriptors until fetch reads them.
+  vi.stubGlobal("FormData", NativeFormData);
+  let posted!: { content: string; attachment_ids: string[] };
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    expect(headers.get("X-Workspace-Slug")).toBe("test");
+    expect(headers.get("Authorization")).toBe("Bearer synthetic-member");
+    if (url.endsWith("/upload-file")) {
+      if (!(init.body instanceof NativeFormData) || !init.body.file) throw new Error("Expected a native file upload");
+      const asset = init.body.file;
+      const id = crypto.randomUUID();
+      files.set(id, assets.get(asset.uri)!);
+      return Response.json({ id, filename: asset.name, url: "private-storage", download_url: "expired" });
+    }
+    expect(url).toBe(`https://api.example.test/api/chat/sessions/${entry === "project" ? "session" : "direct"}/messages`);
+    posted = JSON.parse(String(init.body));
+    return Response.json({ task_id: "task", message_id: "message", attachment_ids: posted.attachment_ids });
+  });
+  const send: Parameters<typeof ChatComposer>[0]["onSend"] = async (content, attachmentIds) => {
+    if (entry === "project") return sendProjectMessage(binding, { content, attachmentIds, explicitQueue: false });
+    return api.sendChatMessage("direct", content, { attachmentIds });
+  };
+  const render = () => renderChat(send, undefined, draftScope);
+  await findButton(render().tree, "composer.upload_file").props.onPress();
+  await findButton(render().tree, "composer.upload_image").props.onPress();
+  const button = findButton(render().tree, "composer.send");
+  expect(button.props).toMatchObject({ disabled: false });
+  button.props.onPress();
+  await vi.waitFor(() => expect(posted).toBeDefined());
+  const [reportId, photoId] = files.keys();
+  expect(posted.attachment_ids).toEqual([reportId, photoId]);
+  expect(posted.content).toBe(
+    `!file[test.txt](/api/attachments/${reportId}/download)\n\n![photo\\[1\\].png](/api/attachments/${photoId}/download)`,
+  );
+  // The transcript exposes only content. Recover IDs without consulting the receipt.
+  const ids = [...posted.content.matchAll(/\/api\/attachments\/([\da-f-]+)\/download/g)].map(match => match[1]);
+  expect(ids.map(id => files.get(id))).toEqual([text, image]);
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+type NativeFile = { name: string; uri: string };
+class NativeFormData {
+  file?: NativeFile;
+  append(name: string, value: NativeFile) {
+    if (name === "file") this.file = value;
+  }
+}
+
+it("requires retry or removal of failed chat uploads and warns on incomplete binding without replay", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const upload = vi.fn()
+    .mockRejectedValueOnce(new Error("Upload failed"))
+    .mockResolvedValueOnce(Response.json({ id: "retry", filename: "test.txt", url: "storage" }));
+  vi.stubGlobal("fetch", upload);
+  useChatDraftsStore.getState().setDraft(scope, "check report");
+  const send = vi.fn(async () => ({ message_id: "message", task_id: "task", created_at: "", attachment_ids: [] }));
+  await findButton(renderChat(send).tree, "composer.upload_file").props.onPress();
+  const failed = renderChat(send);
+  expect(failed.chips?.attachments[0].status).toBe("failed");
+  const button = findButton(failed.tree, "composer.send");
+  expect(button.props).toMatchObject({ disabled: true });
+  button.props.onPress();
+  expect(send).not.toHaveBeenCalled();
+  failed.chips!.onRetryAttachment!(failed.chips!.attachments[0].localId);
+  expect(findButton(renderChat(send).tree, "composer.send").props).toMatchObject({ disabled: true });
+  await vi.waitFor(() => expect(renderChat(send).chips?.attachments[0].status).toBe("completed"));
+  findButton(renderChat(send).tree, "composer.send").props.onPress();
+  await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledWith("alerts.attachments_missing"));
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    "check report\n\n!file[test.txt](/api/attachments/retry/download)", ["retry"], undefined,
+  );
+  expect(renderChat(send).chips).toBeUndefined();
+});
+
+it("keeps issue comments on the existing attachment ID contract", () => {
+  hooks.localAttachments = [{
+    localId: "one", localUri: "file:///one", filename: "one.txt", mimeType: "text/plain",
+    id: "one", status: "completed",
+  }];
+  const onSubmit = vi.fn();
+  const tree = MessageComposer({
+    value: "comment", onChangeText: vi.fn(), onSubmit, uploadContext: { issueId: "issue" },
+    mentionPickerPath: "/select-workspace", manageKeyboard: false,
+  });
+  findButton(tree, "composer.send").props.onPress();
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ content: "comment", attachmentIds: ["one"] }));
+});
 
 it.each(["file", "file cleared", "issue", "issue cleared", "no edit"])(
   "respects chip edits when an earlier project send fails after reopening (%s)",
@@ -349,25 +464,25 @@ it.each(["file", "file cleared", "issue", "issue cleared", "no edit"])(
     let reject!: (error: Error) => void;
     const request = new Promise<void>((_, fail) => { reject = fail; });
     const send = () => request;
-    findButton(renderProject(send).tree, "composer.send").props.onPress();
+    findButton(renderChat(send).tree, "composer.send").props.onPress();
     unmount();
     const newFile = { ...file, localId: "new", id: "new" };
     const newIssue = { ...issue, id: "new" };
     if (edit.startsWith("file")) store.setAttachments(scope, [newFile]);
     if (edit.startsWith("issue")) useMentionDraftStore.getState().toggle(newIssue, scope);
-    const reopened = renderProject(send);
+    const reopened = renderChat(send);
     if (edit === "file cleared") reopened.chips!.onRemoveAttachment("new");
     if (edit === "issue cleared") reopened.chips!.onRemoveMention("issue", "new");
     reject(new Error("Lost receipt"));
     await new Promise((done) => setTimeout(done, 0));
     unmount();
-    const { chips } = renderProject(send);
+    const { chips } = renderChat(send);
     expect(useChatDraftsStore.getState().drafts[scope]).toBe(edit === "no edit" ? "original" : undefined);
     expect(chips?.attachments ?? []).toEqual(edit === "no edit" ? [file] : edit === "file" ? [newFile] : []);
     expect(chips?.mentions ?? []).toEqual(edit === "no edit" ? [issue] : edit === "issue" ? [newIssue] : []);
     for (const field of ["workspaceId", "userId", "projectId", "agentId", "sessionId"]) {
       const other = projectChatScope({ ...binding, [field]: "other" });
-      expect(renderProject(send, undefined, other).chips).toBeUndefined();
+      expect(renderChat(send, undefined, other).chips).toBeUndefined();
     }
   },
 );
@@ -402,7 +517,7 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     // the 52dp tab strip. The measured frame now includes that strip.
     const available = height - 88 - Math.max(24, keyboard);
     const layout = projectChatLayout(available);
-    const { tree, chips } = renderProject(onSend, undefined, scope, layout.composer);
+    const { tree, chips } = renderChat(onSend, undefined, scope, layout.composer);
     expect(chips?.attachments[0].id).toBe("file");
     expect(chips?.mentions).toEqual([issue]);
     const editor = findElement<{ style: { minHeight: number }; value: string }>(

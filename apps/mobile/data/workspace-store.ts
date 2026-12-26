@@ -16,6 +16,7 @@
  */
 import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
+import { useChatDraftsStore } from "./stores/chat-drafts-store";
 
 const SLUG_KEY = "multica_current_workspace_slug";
 
@@ -31,11 +32,12 @@ interface WorkspaceState {
   clear: () => Promise<void>;
 }
 
-export const useWorkspaceStore = create<WorkspaceState>((set) => ({
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   currentWorkspaceId: null,
   currentWorkspaceSlug: null,
 
   setCurrentWorkspace: async (id, slug) => {
+    if (get().currentWorkspaceId !== id) useChatDraftsStore.getState().discardDirectDrafts();
     set({ currentWorkspaceId: id, currentWorkspaceSlug: slug });
     await SecureStore.setItemAsync(SLUG_KEY, slug);
   },
@@ -47,6 +49,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   },
 
   clear: async () => {
+    useChatDraftsStore.getState().discardDirectDrafts();
     set({ currentWorkspaceId: null, currentWorkspaceSlug: null });
     await SecureStore.deleteItemAsync(SLUG_KEY);
   },

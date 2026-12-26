@@ -35,7 +35,7 @@
  * turn. The server decides whether steering applies; an accepted steer keeps
  * the running head instead of seeding a new turn.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -75,10 +75,7 @@ import {
   useDeleteChatSession,
   useMarkChatSessionRead,
 } from "@/data/mutations/chat";
-import {
-  DRAFT_NEW_SESSION,
-  useChatDraftsStore,
-} from "@/data/stores/chat-drafts-store";
+import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
 import { useChatSessionRealtime } from "@/data/realtime/use-chat-session-realtime";
 import {
@@ -140,7 +137,8 @@ export default function ChatTab() {
   const [hydratedWs, setHydratedWs] = useState<string | null>(null);
   if (wsId && hydratedWs !== wsId) {
     setHydratedWs(wsId);
-    if (sessions.length > 0) setActiveSessionId(sessions[0].id);
+    setActiveSessionId(sessions[0]?.id ?? null);
+    setSelectedAgentId(null);
   }
   const { data: messages = [], isLoading: messagesLoading } = useQuery(
     chatMessagesOptions(activeSessionId),
@@ -222,11 +220,19 @@ export default function ChatTab() {
   const sending = !!pendingTask?.task_id;
 
   // ── Drafts ─────────────────────────────────────────────────────────────
-  const draftKey = activeSessionId ?? DRAFT_NEW_SESSION;
+  const draftOwner = activeSessionId ?? `new:${wsId}:${currentAgent?.id}`;
+  const draftKey = useChatDraftsStore((s) =>
+    s.directScopes[draftOwner] ?? activeSessionId ?? s.nextNewScope,
+  );
+  const visibleDraft = useRef(draftKey);
+  useLayoutEffect(() => {
+    visibleDraft.current = draftKey;
+    if (activeSessionId || currentAgent?.id) {
+      useChatDraftsStore.getState().openDirectDraft(draftOwner, draftKey);
+    }
+  }, [activeSessionId, currentAgent?.id, draftOwner, draftKey]);
   const draft = useChatDraftsStore((s) => s.drafts[draftKey] ?? "");
   const setDraft = useChatDraftsStore((s) => s.setDraft);
-  const clearDraft = useChatDraftsStore((s) => s.clearDraft);
-  const promoteNewDraft = useChatDraftsStore((s) => s.promoteNewDraft);
 
   // ── Realtime ───────────────────────────────────────────────────────────
   useChatSessionRealtime(activeSessionId, () => {
@@ -256,13 +262,14 @@ export default function ChatTab() {
   const deleteSession = useDeleteChatSession();
 
   // ── Send burst ─────────────────────────────────────────────────────────
-  const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
+  const creatingSessions = useRef(new Map<string, Promise<string>>());
 
   const ensureSession = useCallback(
     async (): Promise<string | null> => {
       if (activeSessionId) return activeSessionId;
       if (!currentAgent) return null;
-      if (sessionPromiseRef.current) return sessionPromiseRef.current;
+      const pending = creatingSessions.current.get(draftKey);
+      if (pending) return pending;
 
       const promise = (async () => {
         try {
@@ -273,20 +280,20 @@ export default function ChatTab() {
           });
           return session.id;
         } finally {
-          sessionPromiseRef.current = null;
+          creatingSessions.current.delete(draftKey);
         }
       })();
-      sessionPromiseRef.current = promise;
+      creatingSessions.current.set(draftKey, promise);
       return promise;
     },
-    [activeSessionId, currentAgent, createSession],
+    [activeSessionId, currentAgent, createSession, draftKey],
   );
 
   const handleSend = useCallback(
     async (
       content: string,
       attachmentIds: string[] = [],
-      options: { clearDraft?: boolean; queue?: boolean } = {},
+      options: { queue?: boolean } = {},
     ) => {
       if (!currentAgent) return;
       const epoch = currentSessionEpoch();
@@ -321,7 +328,10 @@ export default function ChatTab() {
         Alert.alert(t("alerts.not_sent"), sendFailureMessage(err, t));
         throw err;
       }
+      const store = useChatDraftsStore.getState();
       if (!sessionId) return;
+      // A concurrent first send may already have promoted this draft.
+      if (store.directScopes[draftOwner] !== draftKey && store.directScopes[sessionId] !== draftKey) return;
 
       const sentAt = new Date().toISOString();
       const optimistic: ChatMessage = {
@@ -351,9 +361,9 @@ export default function ChatTab() {
             Boolean(old?.task_id),
           ),
       );
-      if (isNewSession) {
-        promoteNewDraft(sessionId);
-        setActiveSessionId(sessionId);
+      if (isNewSession && store.directScopes[draftOwner] === draftKey) {
+        store.promoteNewDraft(draftOwner, sessionId);
+        if (visibleDraft.current === draftKey) setActiveSessionId(sessionId);
       }
 
       try {
@@ -378,9 +388,7 @@ export default function ChatTab() {
         if (isNewSession) {
           void refetchChatSessionsAfterCommit(qc, chatKeys.sessions(wsId));
         }
-        if (options.clearDraft !== false) {
-          clearDraft(sessionId);
-        }
+        return result;
       } catch (err) {
         if (sessionEpochChanged(epoch)) throw err;
         qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
@@ -406,13 +414,13 @@ export default function ChatTab() {
       ensureSession,
       qc,
       t,
-      promoteNewDraft,
-      clearDraft,
+      draftOwner,
+      draftKey,
     ],
   );
 
   const handleQuickAction = useCallback(
-    (action: ChatQuickAction) => handleSend(action.prompt, [], { clearDraft: false }),
+    (action: ChatQuickAction) => handleSend(action.prompt),
     [handleSend],
   );
 
@@ -554,6 +562,9 @@ export default function ChatTab() {
           <RuntimeRequiredBanner agentName={currentAgent.name} />
         ) : null}
         <ChatComposer
+          key={`composer:${draftKey}`}
+          mentionScope={draftKey}
+          directChat
           value={draft}
           onChangeText={(next) => setDraft(draftKey, next)}
           onSend={handleSend}

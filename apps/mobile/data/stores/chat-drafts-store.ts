@@ -5,16 +5,16 @@
  * feedback shows people lose work to backgrounding kills, persist via the
  * usual debounced flush pattern in v2).
  *
- * Key conventions:
- *   - Real session id (UUID) for any existing session
- *   - DRAFT_NEW_SESSION sentinel for the not-yet-created new-chat input
- *   - projectChatScope for a private project conversation
+ * Direct conversations keep a stable scope across session creation. Project
+ * conversations use projectChatScope.
  */
 import { create } from "zustand";
 import type { ChatPendingTask } from "@multica/core/types";
 import type { ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
+import { useMentionDraftStore } from "./mention-draft-store";
 
 export const DRAFT_NEW_SESSION = "__new__";
+let newDraftSequence = 0;
 
 export interface ProjectSendIntent {
   content: string;
@@ -35,10 +35,11 @@ interface ChatDraftsState {
   acceptSubmission: (scope: string, id: string) => void;
   drafts: Record<string, string>;
   setDraft: (sessionId: string, text: string) => void;
-  clearDraft: (sessionId: string) => void;
-  /** Move the `__new__` draft onto a freshly-created session id without
-   *  the user seeing an empty input on the first frame after send. */
-  promoteNewDraft: (newSessionId: string) => void;
+  directScopes: Record<string, string>;
+  nextNewScope: string;
+  openDirectDraft: (owner: string, scope: string) => void;
+  promoteNewDraft: (owner: string, sessionId: string) => void;
+  discardDirectDrafts: (sessionId?: string) => void;
 }
 
 export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
@@ -94,19 +95,40 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
     }
     set({ drafts: { ...current, [sessionId]: text } });
   },
-  clearDraft: (sessionId) => {
-    const current = get().drafts;
-    if (!(sessionId in current)) return;
-    const next = { ...current };
-    delete next[sessionId];
-    set({ drafts: next });
+  directScopes: {},
+  nextNewScope: DRAFT_NEW_SESSION,
+  openDirectDraft: (owner, scope) => {
+    const { directScopes, nextNewScope } = get();
+    if (directScopes[owner]) return;
+    set({
+      directScopes: { ...directScopes, [owner]: scope },
+      nextNewScope: scope === nextNewScope ? `${DRAFT_NEW_SESSION}:${++newDraftSequence}` : nextNewScope,
+    });
   },
-  promoteNewDraft: (newSessionId) => {
-    const current = get().drafts;
-    const pending = current[DRAFT_NEW_SESSION];
-    if (!pending) return;
-    const next = { ...current, [newSessionId]: pending };
-    delete next[DRAFT_NEW_SESSION];
-    set({ drafts: next });
+  promoteNewDraft: (owner, sessionId) => {
+    // Transfer ownership, not individual fields. Pending uploads, the mention
+    // picker and the composer's rollback all still hold this exact scope.
+    const directScopes = { ...get().directScopes };
+    if (!directScopes[owner]) return;
+    directScopes[sessionId] = directScopes[owner];
+    delete directScopes[owner];
+    set({ directScopes });
+  },
+  discardDirectDrafts: (sessionId) => {
+    const { directScopes, drafts, attachments } = get();
+    const next = {
+      directScopes: { ...directScopes },
+      drafts: { ...drafts },
+      attachments: { ...attachments },
+    };
+    for (const owner of sessionId ? [sessionId] : Object.keys(directScopes)) {
+      const scope = directScopes[owner];
+      if (!scope) continue;
+      delete next.directScopes[owner];
+      delete next.drafts[scope];
+      delete next.attachments[scope];
+      useMentionDraftStore.getState().clear(scope);
+    }
+    set(next);
   },
 }));

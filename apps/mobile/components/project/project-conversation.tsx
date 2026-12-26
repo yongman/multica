@@ -156,7 +156,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   const disabled = !!disabledReason || syncFailed || send.isPending;
   const sendMessage = async (content: string, attachmentIds: string[], options?: { queue?: boolean }) => {
     if (disabled || !focused) throw new Error("Project chat unavailable");
-    await send.mutateAsync({
+    return send.mutateAsync({
       content, attachmentIds, explicitQueue: options?.queue === true,
     });
   };

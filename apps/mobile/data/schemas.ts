@@ -352,6 +352,7 @@ export const EMPTY_CHAT_PENDING_TASK: ChatPendingTask = {};
 export const SendChatMessageResponseSchema: z.ZodType<SendChatMessageResponse> = z.object({
   message_id: z.string(),
   task_id: z.string(),
+  attachment_ids: z.array(z.string()).optional().catch(undefined),
   supports_queue: z.boolean().optional(),
   queued: z.boolean().optional().catch(undefined),
   steered: z.boolean().optional().catch(undefined),

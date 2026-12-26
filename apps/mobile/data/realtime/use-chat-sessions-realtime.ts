@@ -12,6 +12,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { chatKeys } from "@/data/queries/chat";
+import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   dropSessionFromList,
@@ -53,6 +54,7 @@ export function useChatSessionsRealtime() {
           patchSessionListAfterRename(qc, wsId, payload);
         }),
         ws.on("chat:session_deleted", (payload) => {
+          useChatDraftsStore.getState().discardDirectDrafts(payload.chat_session_id);
           dropSessionFromList(qc, wsId, payload);
         }),
         // Reconnect: we may have missed events while disconnected.

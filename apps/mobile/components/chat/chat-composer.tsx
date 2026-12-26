@@ -31,11 +31,13 @@
  * now ~50 LOC plus the StopButton subcomponent.
  */
 import { useCallback } from "react";
-import { Pressable, View } from "react-native";
+import { Alert, Pressable, View } from "react-native";
+import type { SendChatMessageResponse } from "@multica/core/types";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 import { MessageComposer, type ComposerLayout } from "@/components/composer/message-composer";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { useT } from "@/lib/i18n";
@@ -43,19 +45,18 @@ import { useT } from "@/lib/i18n";
 interface Props {
   layout?: ComposerLayout;
   expandTrigger?: string;
+  directChat?: boolean;
   mentionScope?: string;
   /** Current draft text (controlled). Empty string = no draft. */
   value: string;
   /** Fired on every keystroke. The caller writes to the drafts store. */
   onChangeText: (next: string) => void;
-  /** Send the serialised markdown content + the completed attachments'
-   *  server ids. Caller resets the input by setting `value=""` after a
-   *  successful send. */
+  /** Send the serialised markdown content + completed attachments' server ids. */
   onSend: (
     content: string,
     attachmentIds: string[],
     options?: { queue?: boolean },
-  ) => Promise<void> | void;
+  ) => Promise<SendChatMessageResponse | void> | void;
   /** Cancel the in-flight agent task. Only callable while `sending===true`. */
   onStop: () => void;
   /** True while an agent task is running for the active session. The
@@ -79,6 +80,7 @@ const IS_IOS = process.env.EXPO_OS === "ios";
 export function ChatComposer({
   layout,
   expandTrigger,
+  directChat,
   mentionScope,
   value,
   onChangeText,
@@ -104,11 +106,16 @@ export function ChatComposer({
       attachmentIds: string[];
       queue: boolean;
     }) => {
-      // `onSend` may be sync or async; await is safe in both cases. If it
-      // throws, MessageComposer's catch restores text + chips.
-      await onSend(content, attachmentIds, queue ? { queue: true } : undefined);
+      const epoch = currentSessionEpoch();
+      const result = await onSend(content, attachmentIds, queue ? { queue: true } : undefined);
+      if (sessionEpochChanged(epoch)) return;
+      // A partial bind still committed the message. Replaying it would duplicate the turn.
+      const bound = result?.attachment_ids;
+      if (bound && attachmentIds.some((id) => !bound.includes(id))) {
+        Alert.alert(t("alerts.attachments_missing"));
+      }
     },
-    [onSend],
+    [onSend, t],
   );
 
   const handleStop = useCallback(() => {
@@ -120,8 +127,10 @@ export function ChatComposer({
 
   return (
     <MessageComposer
+      includeAttachmentMarkdown
       layout={layout}
       expandTrigger={expandTrigger}
+      directChat={directChat}
       mentionScope={mentionScope}
       value={value}
       onChangeText={onChangeText}
