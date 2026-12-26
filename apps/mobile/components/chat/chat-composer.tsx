@@ -45,14 +45,13 @@ import { useT } from "@/lib/i18n";
 interface Props {
   layout?: ComposerLayout;
   expandTrigger?: string;
+  directChat?: boolean;
   mentionScope?: string;
   /** Current draft text (controlled). Empty string = no draft. */
   value: string;
   /** Fired on every keystroke. The caller writes to the drafts store. */
   onChangeText: (next: string) => void;
-  /** Send the serialised markdown content + the completed attachments'
-   *  server ids. Caller resets the input by setting `value=""` after a
-   *  successful send. */
+  /** Send the serialised markdown content + completed attachments' server ids. */
   onSend: (
     content: string,
     attachmentIds: string[],
@@ -81,6 +80,7 @@ const IS_IOS = process.env.EXPO_OS === "ios";
 export function ChatComposer({
   layout,
   expandTrigger,
+  directChat,
   mentionScope,
   value,
   onChangeText,
@@ -130,6 +130,7 @@ export function ChatComposer({
       includeAttachmentMarkdown
       layout={layout}
       expandTrigger={expandTrigger}
+      directChat={directChat}
       mentionScope={mentionScope}
       value={value}
       onChangeText={onChangeText}

@@ -15,6 +15,7 @@ import type { ChatSession } from "@multica/core/types";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { chatKeys } from "@/data/queries/chat";
+import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 
 export function useCreateChatSession() {
   const qc = useQueryClient();
@@ -40,6 +41,7 @@ export function useDeleteChatSession() {
 
   return useSessionMutation({
     mutationFn: (id: string) => api.deleteChatSession(id),
+    onSuccess: (_, id) => useChatDraftsStore.getState().discardDirectDrafts(id),
     onMutate: async (id, session) => {
       const key = chatKeys.sessions(wsId);
       await qc.cancelQueries({ queryKey: key });

@@ -99,8 +99,10 @@ interface Props {
   /** Push target for the `@` button. The picker route reads /
    *  writes `useMentionDraftStore` directly. */
   mentionPickerPath: Href;
-  /** Project conversations share this scope with their controlled text draft. */
+  /** Chat conversations share this scope with their controlled text draft. */
   mentionScope?: string;
+  /** Direct chat owns its scope until session deletion or workspace change. */
+  directChat?: boolean;
 
   /** Attachment upload context — forwarded to `api.uploadFile`. Comment
    *  passes `issueId`; chat omits both (uploads are session-scoped via
@@ -188,6 +190,7 @@ export function MessageComposer({
   onSubmit,
   mentionPickerPath,
   mentionScope,
+  directChat = false,
   uploadContext,
   includeAttachmentMarkdown = false,
   placeholder,
@@ -220,12 +223,17 @@ export function MessageComposer({
   const [localAttachments, setLocalAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  // The project tab can unmount during upload or send. Resolve functional
+  const draftDiscarded = useCallback(() => {
+    if (!directChat || !mentionScope) return false;
+    return !Object.values(useChatDraftsStore.getState().directScopes).includes(mentionScope);
+  }, [directChat, mentionScope]);
+
+  // A chat can unmount during upload or send. Resolve functional
   // updates against the latest items, including edits from a reopened tab.
-  const projectAttachments = useChatDraftsStore((s) =>
+  const scopedAttachments = useChatDraftsStore((s) =>
     mentionScope ? s.attachments[mentionScope] : undefined,
   );
-  const attachments = mentionScope ? projectAttachments ?? emptyAttachments : localAttachments;
+  const attachments = mentionScope ? scopedAttachments ?? emptyAttachments : localAttachments;
   const setAttachments = useCallback((update: SetStateAction<ComposerAttachmentItem[]>) => {
     if (!mentionScope) {
       setLocalAttachments(update);
@@ -260,7 +268,8 @@ export function MessageComposer({
 
   // Show a restored draft without opening the keyboard. Keep the editor
   // expanded if the user deletes the last character to start over.
-  if (mentionScope && !disabled && !expanded && (text || mentions.length || attachments.length)) {
+  if (mentionScope && !disabled && !expanded &&
+    ((!directChat && text) || mentions.length || attachments.length)) {
     setExpanded(true);
   }
 
@@ -362,7 +371,8 @@ export function MessageComposer({
     const unsubscribe = mentionScope && isControlled ? [
       useChatDraftsStore.subscribe((next, prev) => {
         if (next.drafts[mentionScope] !== prev.drafts[mentionScope] ||
-          next.attachments[mentionScope] !== prev.attachments[mentionScope]) edited = true;
+          next.attachments[mentionScope] !== prev.attachments[mentionScope] ||
+          (next.directScopes !== prev.directScopes && draftDiscarded())) edited = true;
       }),
       useMentionDraftStore.subscribe((next, prev) => {
         if (next.scoped[mentionScope] !== prev.scoped[mentionScope]) edited = true;
@@ -375,7 +385,7 @@ export function MessageComposer({
         mentions: mentionsSnap,
         queue,
       });
-      if (sessionEpochChanged(epoch) || !mounted.current) return;
+      if (sessionEpochChanged(epoch) || !mounted.current || edited) return;
       // Success → fully exit composing mode. Explicit triple-step
       // because a missing blur leaves the keyboard up; missing
       // Keyboard.dismiss races on iOS when focus is in-flight; missing
@@ -406,6 +416,7 @@ export function MessageComposer({
     setText,
     clearMentions,
     mentionScope,
+    draftDiscarded,
     onSubmit,
   ]);
 
@@ -459,8 +470,7 @@ export function MessageComposer({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       quality: 1,
     });
-    if (sessionEpochChanged(epoch)) return;
-    if (picker.canceled) return;
+    if (sessionEpochChanged(epoch) || draftDiscarded() || picker.canceled) return;
     const picked = picker.assets[0];
     if (!picked) return;
     if (picked.fileSize != null && picked.fileSize > MAX_FILE_SIZE) {
@@ -489,7 +499,7 @@ export function MessageComposer({
       name: filename,
       type: mimeType,
     });
-  }, [startUpload, setAttachments, t]);
+  }, [startUpload, setAttachments, t, draftDiscarded]);
 
   const onFilePress = useCallback(async () => {
     const epoch = currentSessionEpoch();
@@ -497,8 +507,7 @@ export function MessageComposer({
       type: "*/*",
       copyToCacheDirectory: true,
     });
-    if (sessionEpochChanged(epoch)) return;
-    if (picker.canceled) return;
+    if (sessionEpochChanged(epoch) || draftDiscarded() || picker.canceled) return;
     const picked = picker.assets[0];
     if (!picked) return;
     if (picked.size != null && picked.size > MAX_FILE_SIZE) {
@@ -526,7 +535,7 @@ export function MessageComposer({
       name: picked.name,
       type: mimeType,
     });
-  }, [startUpload, setAttachments, t]);
+  }, [startUpload, setAttachments, t, draftDiscarded]);
 
   const onRemoveAttachment = useCallback((localId: string) => {
     setAttachments((prev) => prev.filter((it) => it.localId !== localId));
