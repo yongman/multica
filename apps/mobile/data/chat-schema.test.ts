@@ -34,6 +34,16 @@ describe("SendChatMessageResponseSchema", () => {
     created_at: "2026-08-05T00:00:00Z",
   };
 
+  it("distinguishes an empty attachment receipt from absent or invalid binding information", () => {
+    const parse = (attachment_ids: unknown) =>
+      SendChatMessageResponseSchema.parse({ ...base, attachment_ids }).attachment_ids;
+    expect(parse([])).toEqual([]);
+    expect(parse(["first", "second"])).toEqual(["first", "second"]);
+    expect(parse(null)).toBeUndefined();
+    expect(parse(undefined)).toBeUndefined();
+    expect(parse(["first", 42])).toBeUndefined();
+  });
+
   it("keeps queue position parity with web", () => {
     expect(SendChatMessageResponseSchema.parse({ ...base, queued: false }).queued).toBe(false);
   });

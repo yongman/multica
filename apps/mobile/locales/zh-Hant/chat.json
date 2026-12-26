@@ -70,6 +70,7 @@
     "runtime_title": "需要執行時",
     "runtime_message": "傳送訊息前，請先在網頁端或桌面端為該 AI 代理綁定執行時。",
     "not_sent": "訊息未傳送",
+    "attachments_missing": "訊息已傳送，但有附件未能隨訊息送出。請重新上傳。",
     "delete_title": "刪除這個聊天？",
     "delete_confirm": "刪除"
   },

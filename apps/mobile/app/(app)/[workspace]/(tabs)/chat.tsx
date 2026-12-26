@@ -381,6 +381,7 @@ export default function ChatTab() {
         if (options.clearDraft !== false) {
           clearDraft(sessionId);
         }
+        return result;
       } catch (err) {
         if (sessionEpochChanged(epoch)) throw err;
         qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
