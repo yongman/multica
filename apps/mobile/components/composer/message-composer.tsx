@@ -56,6 +56,7 @@ import { router, useFocusEffect, type Href } from "expo-router";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
+import { attachmentDownloadPath } from "@multica/core/types/attachment-url";
 import { api, MAX_FILE_SIZE } from "@/data/api";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { mentionsFor, useMentionDraftStore } from "@/data/stores/mention-draft-store";
@@ -105,6 +106,8 @@ interface Props {
    *  passes `issueId`; chat omits both (uploads are session-scoped via
    *  the message id assigned by the server post-send). */
   uploadContext?: { issueId?: string; commentId?: string };
+  /** Chat history exposes only the stored body to agents. */
+  includeAttachmentMarkdown?: boolean;
 
   placeholder?: string;
   pillLabel?: string;
@@ -186,6 +189,7 @@ export function MessageComposer({
   mentionPickerPath,
   mentionScope,
   uploadContext,
+  includeAttachmentMarkdown = false,
   placeholder,
   pillLabel,
   pillIcon = "chatbubble-ellipses-outline",
@@ -302,8 +306,11 @@ export function MessageComposer({
     allowSubmitWhileSending,
     hasStop: !!renderStop,
     hasQueueAction: !!queueAction,
-    hasContent: text.trim().length > 0 || mentions.length > 0,
-    hasInFlightUpload: attachments.some((a) => a.status === "uploading"),
+    hasContent: text.trim().length > 0 || mentions.length > 0 ||
+      (includeAttachmentMarkdown && attachments.length > 0),
+    hasInFlightUpload: attachments.some((a) =>
+      includeAttachmentMarkdown ? a.status !== "completed" || !a.id : a.status === "uploading",
+    ),
     submitting,
     disabled,
   });
@@ -327,17 +334,19 @@ export function MessageComposer({
     const attachmentsSnap = attachments;
 
     const mentionMd = serializeMentions(mentionsSnap);
-    const trimmed = textSnap.trim();
-    const content = mentionMd
-      ? trimmed
-        ? `${mentionMd} ${trimmed}`
-        : mentionMd
-      : trimmed;
-
-    const activeIds = attachmentsSnap
-      .filter((a) => a.status === "completed")
-      .map((a) => a.id)
-      .filter((id): id is string => !!id);
+    const body = [mentionMd, textSnap.trim()].filter(Boolean).join(" ");
+    const blocks = body ? [body] : [];
+    const activeIds: string[] = [];
+    for (const item of attachmentsSnap) {
+      if (item.status !== "completed" || !item.id) continue;
+      activeIds.push(item.id);
+      if (includeAttachmentMarkdown) {
+        const label = item.filename.replace(/[\r\n]+/g, " ").replace(/[\\[\]()]/g, "\\$&");
+        const prefix = item.mimeType.startsWith("image/") ? "!" : "!file";
+        blocks.push(`${prefix}[${label}](${attachmentDownloadPath(item.id)})`);
+      }
+    }
+    const content = blocks.join("\n\n");
 
     // Optimistic clear: text + chips empty out immediately so the next
     // typing tick doesn't double-include them. Restored on rejection.
@@ -391,6 +400,7 @@ export function MessageComposer({
     text,
     mentions,
     attachments,
+    includeAttachmentMarkdown,
     setAttachments,
     isControlled,
     setText,

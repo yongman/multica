@@ -70,6 +70,7 @@
     "runtime_title": "Runtime required",
     "runtime_message": "Bind a runtime to this agent on web or desktop before sending a message.",
     "not_sent": "Message not sent",
+    "attachments_missing": "Message sent, but some attachments were missing. Please upload them again.",
     "delete_title": "Delete this chat?",
     "delete_confirm": "Delete"
   },

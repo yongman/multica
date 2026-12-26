@@ -70,6 +70,7 @@
     "runtime_title": "需要运行时",
     "runtime_message": "发送消息前，请先在网页端或桌面端为该智能体绑定运行时。",
     "not_sent": "消息未发送",
+    "attachments_missing": "消息已发送，但有附件未能随消息发出。请重新上传。",
     "delete_title": "删除这个聊天？",
     "delete_confirm": "删除"
   },
