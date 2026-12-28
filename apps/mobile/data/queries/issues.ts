@@ -6,7 +6,8 @@
  * sit under the `issues/<wsId>` prefix — WS handlers can invalidate the
  * whole subtree with one call when needed.
  */
-import { queryOptions } from "@tanstack/react-query";
+import type { Issue } from "@multica/core/types";
+import { queryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { api } from "@/data/api";
 import { issueKeys } from "./issue-keys";
 import { fetchAllIssues } from "./all-issues";
@@ -33,6 +34,18 @@ export const issueDetailOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.detail(wsId, id),
     queryFn: ({ signal }) => api.getIssue(id, { signal }),
+    // Compare at cache commit time. A realtime update can overtake a pull,
+    // and a GET at the same revision can still supply detail-only fields.
+    structuralSharing: (previous, incoming) => {
+      const current = previous as Issue | undefined;
+      const next = incoming as Issue;
+      if (current?.revision !== undefined && next.revision !== undefined &&
+          current.workspace_id === next.workspace_id && current.id === next.id &&
+          next.revision < current.revision) {
+        return current;
+      }
+      return replaceEqualDeep(previous, incoming);
+    },
     enabled: !!wsId && !!id,
   });
 

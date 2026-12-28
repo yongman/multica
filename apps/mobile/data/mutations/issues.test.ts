@@ -8,9 +8,14 @@ import { api } from "@/data/api";
 import { appConfigOptions } from "@/data/queries/billing";
 import { inboxKeys } from "@/data/queries/inbox";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { issueDetailOptions } from "@/data/queries/issues";
+import { issueDetailOptions, issueListOptions } from "@/data/queries/issues";
 import { myIssueListOptions } from "@/data/queries/my-issues";
-import { patchIssueDetail, patchIssueLabels } from "@/data/realtime/issue-ws-updaters";
+import {
+  patchIssueDetail,
+  patchIssueLabels,
+  patchIssuesList,
+  patchMyIssuesList,
+} from "@/data/realtime/issue-ws-updaters";
 import { useCancelTask, useDeleteComment, useDeleteIssue, useUpdateIssue } from "./issues";
 
 const state = vi.hoisted(() => ({
@@ -395,13 +400,69 @@ describe("issue status picker writes", () => {
       return { ...write, saving };
     }
 
-    it("keeps active, current detail and list observers idle after confirmation", async () => {
-      vi.mocked(api.updateIssue).mockResolvedValueOnce(done);
-      await useUpdateIssue(issueId).mutateAsync({ status: "done" });
-      expect(state.qc.getQueryData(detail)).toEqual(done);
-      expect(state.qc.getQueryData(list)).toEqual([done]);
-      expect(api.getIssue).not.toHaveBeenCalled();
-      expect(api.listIssues).not.toHaveBeenCalled();
+    function broadcast(issue: Issue) {
+      patchIssueDetail(state.qc, wsId, issue);
+      patchMyIssuesList(state.qc, wsId, issue);
+      patchIssuesList(state.qc, wsId, issue);
+    }
+
+    it.each([false, true])("keeps current detail and flat lists idle on confirmation (event=%s)", async (event) => {
+      const workspaceList = issueListOptions(wsId);
+      state.qc.setQueryData(workspaceList.queryKey, [previous]);
+      const stop = new QueryObserver(state.qc, workspaceList).subscribe(() => {});
+      try {
+        const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+        if (event) broadcast(done);
+        write.resolve(done);
+        await write.saving;
+        expect(state.qc.getQueryData(detail)).toEqual(done);
+        expect(state.qc.getQueryData(list)).toEqual([done]);
+        expect(state.qc.getQueryData(workspaceList.queryKey)).toEqual([done]);
+        expect(api.getIssue).not.toHaveBeenCalled();
+        expect(api.listIssues).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    });
+
+    it.each(["before", "after"])("keeps a reopening when an old pull finishes %s the PUT reply", async (order) => {
+      const reopened: Issue = { ...previous, status: "in_progress", revision: 3 };
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const stale = Promise.withResolvers<Issue>();
+      vi.mocked(api.getIssue).mockReturnValueOnce(stale.promise).mockResolvedValue(reopened);
+      vi.mocked(api.listIssues).mockResolvedValue({ issues: [reopened], total: 1 });
+      const refreshing = observer.refetch();
+      expect(api.getIssue).toHaveBeenCalledOnce();
+      broadcast(done);
+      broadcast(reopened);
+      const latest = state.qc.getQueryData(detail);
+      expect(latest).toEqual(reopened);
+
+      async function finishPull() {
+        stale.resolve(previous);
+        await refreshing;
+        expect(state.qc.getQueryData(detail)).toBe(latest);
+      }
+
+      if (order === "before") await finishPull();
+      write.resolve(done);
+      await write.saving;
+      if (order === "after") await finishPull();
+      await vi.waitFor(() => expect(state.qc.isFetching()).toBe(0));
+      expect(state.qc.getQueryData(detail)).toEqual(reopened);
+      expect(state.qc.getQueryData(list)).toEqual([reopened]);
+    });
+
+    it("accepts detail fields at the broadcast revision and reuses unchanged data", async () => {
+      broadcast(done);
+      const enriched = { ...done, labels, blocking: [] };
+      vi.mocked(api.getIssue).mockResolvedValue(enriched);
+      await observer.refetch();
+      const cached = state.qc.getQueryData(detail);
+      expect(cached).toEqual(enriched);
+      vi.mocked(api.getIssue).mockResolvedValue(structuredClone(enriched));
+      await observer.refetch();
+      expect(state.qc.getQueryData(detail)).toBe(cached);
     });
 
     it("replaces a pull-to-refresh read that predates the confirmed status", async () => {
