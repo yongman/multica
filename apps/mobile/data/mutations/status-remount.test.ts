@@ -349,6 +349,38 @@ describe.each([
   ["mention search", search(false)],
   ["wakeup search", wakeupSearch],
 ] as const)("%s HTTP results", (_name, read) => {
+  it.each(["initial", "return"])("keeps v3 pending when a late v2 event precedes leaving the %s visit", async (visit) => {
+    const leave = useIssueScreen();
+    const finish = await startCompletion();
+    if (visit === "return") leave();
+
+    const slowRead = Promise.withResolvers<Issue>();
+    vi.mocked(api.getIssue).mockReturnValueOnce(slowRead.promise);
+    expect(await read(reopened)).toMatchObject(reopened);
+    const interrupt = visit === "return" ? useIssueScreen() : leave;
+    await vi.waitFor(() => expect(api.getIssue).toHaveBeenCalledOnce());
+    const signal = vi.mocked(api.getIssue).mock.calls[0][1]?.signal;
+    const pending = client.getQueryData(detail.queryKey);
+    broadcast(done);
+    expect(client.getQueryData(detail.queryKey)).toBe(pending);
+    expect(client.getQueryState(detail.queryKey)?.isInvalidated).toBe(true);
+    interrupt();
+    expect(signal?.aborted).toBe(true);
+    expect(client.getQueryState(detail.queryKey)?.isInvalidated).toBe(true);
+    slowRead.resolve(reopened);
+    await finish();
+    expect(client.getQueryState(detail.queryKey)?.isInvalidated).toBe(true);
+    expect(api.getIssue).toHaveBeenCalledOnce();
+
+    const leaveAgain = useIssueScreen();
+    await vi.waitFor(() => expect(client.getQueryState(detail.queryKey)).toMatchObject({
+      data: reopened, isInvalidated: false,
+    }));
+    leaveAgain();
+    useIssueScreen();
+    expect(api.getIssue).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["before read", "before return", "after return"])("opens v3 when the PUT resolves %s", async (order) => {
     const leave = useIssueScreen();
     const finish = await startCompletion();
@@ -394,6 +426,57 @@ describe.each([
     ];
     expect(requests.reduce((count, request) => count + vi.mocked(request).mock.calls.length, 0)).toBe(1);
   });
+});
+
+it("keeps the highest revision pending through a lower row and a stale detail response", async () => {
+  await children(reopened);
+  await search(true)(done);
+  vi.mocked(api.getIssue).mockResolvedValueOnce(done);
+  const leave = useIssueScreen();
+  await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(detail.queryKey)?.isInvalidated).toBe(true);
+  leave();
+  useIssueScreen();
+  await vi.waitFor(() => expect(client.getQueryState(detail.queryKey)).toMatchObject({
+    data: reopened, isInvalidated: false,
+  }));
+  expect(api.getIssue).toHaveBeenCalledTimes(2);
+});
+
+it.each(["WS", "PUT"])("requires a full read at the newer %s revision after a stale GET", async (source) => {
+  await children(reopened);
+  const updated = { ...reopened, revision: 4, title: "Updated" };
+  if (source === "PUT") {
+    vi.mocked(api.updateIssue).mockResolvedValueOnce(updated);
+    await useUpdateIssue(initial.id).mutateAsync({ title: updated.title });
+  }
+  const slowRead = Promise.withResolvers<Issue>();
+  vi.mocked(api.getIssue).mockReturnValueOnce(slowRead.promise);
+  const leave = useIssueScreen();
+  if (source === "WS") broadcast(updated);
+  expect(client.getQueryState(detail.queryKey)).toMatchObject({ data: updated, isInvalidated: true });
+  slowRead.resolve(reopened);
+  await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(detail.queryKey)).toMatchObject({ data: updated, isInvalidated: true });
+  leave();
+
+  const full = { ...updated, description: "Full description" };
+  vi.mocked(api.getIssue).mockResolvedValue(full);
+  useIssueScreen();
+  await vi.waitFor(() => expect(client.getQueryState(detail.queryKey)).toMatchObject({
+    data: full, isInvalidated: false,
+  }));
+  expect(api.getIssue).toHaveBeenCalledTimes(2);
+});
+
+it("forgets a pending revision when the detail query is removed", async () => {
+  await children(reopened);
+  client.removeQueries({ queryKey: detail.queryKey, exact: true });
+  client.setQueryData(detail.queryKey, initial);
+  useIssueScreen();
+  broadcast(done);
+  expect(client.getQueryState(detail.queryKey)).toMatchObject({ data: done, isInvalidated: false });
+  expect(api.getIssue).not.toHaveBeenCalled();
 });
 
 it("ignores children from another workspace, unversioned rows and uncached issues", async () => {

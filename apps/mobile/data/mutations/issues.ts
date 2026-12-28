@@ -47,6 +47,7 @@ import {
   shouldAcceptServerRevision,
 } from "@/data/revision";
 import {
+  acceptIssueDetailPatch,
   advanceCommentRevision,
   invalidateIssueOwnerProjections,
   onIssueAuxiliaryRevision,
@@ -54,6 +55,7 @@ import {
   commentToTimelineEntry,
   patchIssueLabels,
   replaceCommentTimelineEntry,
+  requireIssueDetailRevision,
 } from "@/data/realtime/issue-ws-updaters";
 
 export type ToggleCommentReactionVars = {
@@ -611,9 +613,13 @@ function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { prev
       ) ?? -1;
       return { query, issues, index, row: issues?.[index] };
     });
-  const hasNewerRow = !!confirmed && lists.some(({ row }) =>
-    row && shouldAcceptServerRevision(confirmed.server.revision, row.revision),
-  );
+  let newerRevision: number | undefined;
+  for (const { row } of lists) {
+    if (row?.revision !== undefined &&
+        shouldAcceptServerRevision(newerRevision ?? confirmed?.server.revision, row.revision)) {
+      newerRevision = row.revision;
+    }
+  }
 
   for (const { query, issues, index, row } of lists) {
     if (query.state.fetchStatus !== "idle") {
@@ -621,7 +627,7 @@ function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { prev
       void refreshQuery(qc, query.queryKey);
       continue;
     }
-    if (!confirmed || hasNewerRow || query.state.isInvalidated || !issues || !row) {
+    if (!confirmed || newerRevision !== undefined || query.state.isInvalidated || !issues || !row) {
       void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
       continue;
     }
@@ -637,7 +643,7 @@ function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { prev
     next[index] = { ...row, ...server };
     qc.setQueryData(query.queryKey, next);
   }
-  return hasNewerRow;
+  return newerRevision;
 }
 
 /** Merge predictable edits optimistically. Only the server resolves description
@@ -712,12 +718,14 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
           (!context?.prev || context.prev.project_id !== server.project_id),
       });
       const key = issueKeys.detail(wsId, issueId);
+      const query = qc.getQueryCache().get<Issue>(hashKey(key));
       // A partial PUT response cannot satisfy an outstanding detail invalidation.
-      if (context && qc.getQueryState(key)?.isInvalidated) context.refreshDetail = true;
+      if (context && query?.state.isInvalidated) context.refreshDetail = true;
       qc.setQueryData<Issue>(key, (current) => {
         if (!current) return server;
         // Returning the cached object would clear a pending invalidation.
-        if (!shouldAcceptServerRevision(current.revision, server.revision)) return undefined;
+        if (!shouldAcceptServerRevision(current.revision, server.revision) ||
+            !acceptIssueDetailPatch(query, server.revision)) return undefined;
         // UpdateIssue omits labels, reactions and detail-only fields. Preserve
         // these just as the matching issue:updated event does.
         return { ...current, ...server };
@@ -756,8 +764,9 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
         ? { previous, server }
         : undefined;
 
-      const hasNewerRow = syncIssueLists(qc, wsId, confirmed);
-      const refreshDetail = hasNewerRow || detail?.isInvalidated || context?.refreshDetail;
+      const newerRevision = syncIssueLists(qc, wsId, confirmed);
+      if (query && newerRevision !== undefined) requireIssueDetailRevision(qc, query, newerRevision);
+      const refreshDetail = query?.state.isInvalidated || context?.refreshDetail;
       if (query && (query.state.fetchStatus !== "idle" || (refreshDetail && query.isActive()))) {
         void refreshQuery(qc, key);
       } else if (!confirmed || refreshDetail) {

@@ -10,6 +10,7 @@ import type { Issue } from "@multica/core/types";
 import { queryOptions, replaceEqualDeep, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/data/api";
 import { hasPendingLabels } from "@/data/issue-edit";
+import { recordIssueDetailRead } from "@/data/realtime/issue-ws-updaters";
 import { issueKeys } from "./issue-keys";
 import { fetchAllIssues, fetchIssuePage } from "./all-issues";
 
@@ -43,7 +44,11 @@ export function searchIssues(
 export const issueDetailOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.detail(wsId, id),
-    queryFn: ({ signal }) => api.getIssue(id, { signal }),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const issue = await api.getIssue(id, { signal });
+      if (!signal.aborted) recordIssueDetailRead(client, queryKey, issue);
+      return issue;
+    },
     // Compare at cache commit time. A realtime update can overtake a pull,
     // and a GET at the same revision can still supply detail-only fields.
     structuralSharing: (previous, incoming) => {
