@@ -108,7 +108,11 @@ function acceptsRevision(current: number | undefined, incoming: number | undefin
 // Issue detail cache (single Issue per id)
 
 /** A list row can prove detail is stale, but cannot replace detail-only fields. */
-export function refreshStaleIssueDetail(qc: QueryClient, wsId: string | null, row: Issue) {
+export function refreshStaleIssueDetail(
+  qc: QueryClient,
+  wsId: string | null,
+  row: Pick<Issue, "id" | "workspace_id" | "revision">,
+) {
   if (!wsId || row.workspace_id !== wsId || row.revision === undefined) return;
   const key = issueKeys.detail(wsId, row.id);
   const query = qc.getQueryCache().get<Issue>(hashKey(key));

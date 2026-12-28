@@ -1,6 +1,10 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import type { ZodType } from "zod";
-import { AutopilotRunSchema, WebhookDeliveryResponseSchema } from "@multica/core/api/schemas";
+import {
+  AutopilotRunSchema,
+  SearchIssuesResponseSchema,
+  WebhookDeliveryResponseSchema,
+} from "@multica/core/api/schemas";
 import { api } from "@/data/api";
 import { routinePath, routineSchema, type Routine } from "@/data/automation";
 import { assertCurrentSession, currentSessionEpoch } from "@/data/session-epoch";
@@ -10,6 +14,7 @@ import { createRequestId } from "@/lib/request-id";
 import { projectKeys } from "./projects";
 import { workspaceListOptions } from "./workspaces";
 import { issueKeys } from "./issue-keys";
+import { fetchIssuePage } from "./all-issues";
 
 export const automationKeys = (ws: string) => ["automation", ws] as const;
 export function automationOptions<T>(ws: string, path: string, schema: ZodType<T>) {
@@ -18,6 +23,19 @@ export function automationOptions<T>(ws: string, path: string, schema: ZodType<T
     queryFn: ({ signal }) => api.automationData(ws, path, schema, signal),
     retry: false,
     refetchInterval: 30_000,
+  });
+}
+
+export function wakeupIssueSearchOptions(ws: string, search: string) {
+  const params = new URLSearchParams({ q: search, include_closed: "false", limit: "20" });
+  const path = `/api/issues/search?${params}`;
+  return queryOptions({
+    queryKey: [...automationKeys(ws), path],
+    queryFn: ({ client, signal }) => fetchIssuePage(client, ws, signal, () =>
+      api.automationData(ws, path, SearchIssuesResponseSchema, signal)),
+    enabled: !!search,
+    retry: false,
+    refetchInterval: false,
   });
 }
 

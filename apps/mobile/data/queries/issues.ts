@@ -7,11 +7,11 @@
  * whole subtree with one call when needed.
  */
 import type { Issue } from "@multica/core/types";
-import { queryOptions, replaceEqualDeep } from "@tanstack/react-query";
+import { queryOptions, replaceEqualDeep, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/data/api";
 import { hasPendingLabels } from "@/data/issue-edit";
 import { issueKeys } from "./issue-keys";
-import { fetchAllIssues } from "./all-issues";
+import { fetchAllIssues, fetchIssuePage } from "./all-issues";
 
 export { issueKeys } from "./issue-keys";
 
@@ -30,6 +30,15 @@ export const issueListOptions = (wsId: string | null) =>
     queryFn: ({ client, signal }) => fetchAllIssues(client, wsId, {}, signal),
     enabled: !!wsId,
   });
+
+export function searchIssues(
+  client: QueryClient,
+  wsId: string | null,
+  params: Parameters<typeof api.searchIssues>[0],
+  signal: AbortSignal,
+) {
+  return fetchIssuePage(client, wsId, signal, () => api.searchIssues(params, { signal }));
+}
 
 export const issueDetailOptions = (wsId: string | null, id: string) =>
   queryOptions({
@@ -59,7 +68,10 @@ export const issueDetailOptions = (wsId: string | null, id: string) =>
 export const childIssuesOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.children(wsId, id),
-    queryFn: async ({ signal }) => (await api.listChildIssues(id, { signal })).issues,
+    queryFn: async ({ client, signal }) => {
+      const page = await fetchIssuePage(client, wsId, signal, () => api.listChildIssues(id, { signal }));
+      return page.issues;
+    },
     enabled: !!wsId && !!id,
     refetchOnMount: "always",
   });

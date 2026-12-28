@@ -9,6 +9,7 @@ import { api } from "@/data/api";
 import { i18n } from "@/lib/i18n/singleton";
 import { currentSessionEpoch, assertCurrentSession } from "@/data/session-epoch";
 import { discardSupersededIssuePages } from "@/data/realtime/issue-group-refresh";
+import { refreshStaleIssueDetail } from "@/data/realtime/issue-ws-updaters";
 import { issueKeys } from "./issue-keys";
 
 export const ISSUE_GROUP_PAGE_SIZE = 30;
@@ -106,7 +107,7 @@ export const issueGroupRowsOptions = (
   cursor: string | null,
 ) => queryOptions({
   queryKey: [...issueKeys.grouped(wsId), "rows", query, generation, groupKey, cursor] as const,
-  queryFn: async ({ signal }) => {
+  queryFn: async ({ client, signal }) => {
     const scope = await captureQueryScope(wsId, signal);
     scope.assertCurrent();
     const page = await api.listIssueRows({
@@ -121,6 +122,7 @@ export const issueGroupRowsOptions = (
     if (!page.query_fingerprint || (page.next_cursor && page.next_cursor === cursor)) {
       throw new Error(i18n.t("issues:errors.incomplete_list"));
     }
+    for (const { issue } of page.rows) refreshStaleIssueDetail(client, wsId, issue);
     return page;
   },
   enabled: !!wsId,
