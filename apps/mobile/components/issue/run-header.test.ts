@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { Children } from "react";
 import { router } from "expo-router";
 import { describe, expect, it, vi } from "vitest";
 import { AgentActivityRow } from "./agent-activity-row";
+import { AgentHeaderBadge } from "./agent-header-badge";
 
 const platform = vi.hoisted(() => ({ OS: "android" }));
 vi.mock("react-native", () => ({ Platform: platform, Pressable: "Pressable", View: "View" }));
@@ -35,41 +35,44 @@ const running = [
   { id: "two", agent_id: "tester", status: "running" },
 ];
 const tasks = { active: running, all: running };
+const completed = { id: "past", agent_id: "builder", status: "completed" };
 
-function renderRow(os: string, active = running, all = active) {
+function renderHeader(os: string, active = running, all = active) {
   platform.OS = os;
   tasks.active = active;
   tasks.all = all;
-  return AgentActivityRow({ issueId: "issue-1" });
+  const props = { issueId: "issue-1" };
+  return { row: AgentActivityRow(props), badge: AgentHeaderBadge(props) };
 }
 
 describe("issue header run status", () => {
-  it("shows one Android status button for all active agents and opens Agent Runs", () => {
-    const row = renderRow("android")!;
-    expect(Children.toArray(row.props.children)).toHaveLength(1);
-    const [button] = row.props.children;
-    expect(button.type).toBe("Pressable");
-    const [content] = button.props.children;
-    const [avatars, pulse, label] = content.type(content.props).props.children;
+  it("shows active agents only in the Android toolbar even with past runs", () => {
+    const { row, badge } = renderHeader("android", running, [...running, completed]);
+    expect(row).toBeNull();
+    expect(badge!.props.accessibilityLabel).toBe("a11y.agent_working");
+    const [avatars, pulse] = badge!.props.children;
     expect(avatars.props.actors).toEqual(running.map((task) => ({ type: "agent", id: task.agent_id })));
     expect(pulse.type).toBe("PulseDot");
-    expect(label.props.children).toBe("runs.working");
-    button.props.onPress();
+    badge!.props.onPress();
     expect(router.push).toHaveBeenCalledWith({
       pathname: "/[workspace]/issue/[id]/runs",
       params: { workspace: "acme", id: "issue-1" },
     });
   });
 
-  it("shows history after the last run ends and leaves no row for an empty issue", () => {
-    const row = renderRow("android", [], [{ ...running[0], status: "completed" }])!;
-    const [button] = row.props.children;
+  it("switches from the toolbar to history after the last Android run ends", () => {
+    expect(renderHeader("android", [running[0]]).row).toBeNull();
+    const { row, badge } = renderHeader("android", [], [completed]);
+    expect(badge).toBeNull();
+    const [button] = row!.props.children;
     expect(button.props.children[0].props.count).toBe(1);
-    expect(renderRow("android", [])).toBeNull();
+    expect(renderHeader("android", [])).toEqual({ row: null, badge: null });
   });
 
   it("keeps inline cards for each active run on iOS", () => {
-    const [, cards] = renderRow("ios")!.props.children;
+    const { row } = renderHeader("ios");
+    const [button, cards] = row!.props.children;
+    expect(button.props.children[0].props.actors).toHaveLength(2);
     expect(cards).toMatchObject(running.map((task) => ({ type: "RunActivity", props: { task } })));
   });
 });
