@@ -1273,11 +1273,14 @@ class ApiClient {
 
   async listChatMessages(
     sessionId: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceId?: string },
   ): Promise<ChatMessage[]> {
     const raw = await this.fetch<unknown>(
       `/api/chat/sessions/${sessionId}/messages`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+      },
     );
     return parseWithFallback(
       raw,
@@ -1333,11 +1336,14 @@ class ApiClient {
 
   async getPendingChatTask(
     sessionId: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceId?: string },
   ): Promise<ChatPendingTask> {
     const raw = await this.fetch<unknown>(
       `/api/chat/sessions/${sessionId}/pending-task`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+      },
     );
     return parseWithFallback(
       raw,

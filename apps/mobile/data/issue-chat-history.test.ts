@@ -20,7 +20,7 @@ import type { ChatMessage, ChatPendingTask } from "@multica/core/types";
 import { useWorkspaceStore } from "@/data/workspace-store";
 
 const fixture = {
-  calls: [] as { workspace: string | null; content: string }[],
+  calls: [] as { workspace: string | null; content: string; submission_id?: string }[],
   nextSend: vi.fn(),
   createSession: vi.fn(),
   fetchMessages: vi.fn(),
@@ -106,13 +106,13 @@ beforeEach(() => {
       return Response.json({ message_id: "msg", task_id: "task", supports_queue: true });
     }
     if (path === "/api/chat/sessions/side/messages") {
-      await fixture.fetchMessages();
+      await fixture.fetchMessages(new Headers(init.headers).get("X-Workspace-ID"));
       const rows = accepted ? [{ ...firstMessage, content: fixture.calls[0].content }] : [];
       if (answered) rows.push(answer);
       return Response.json(rows);
     }
     if (path === "/api/chat/sessions/side/pending-task") {
-      await fixture.fetchPending();
+      await fixture.fetchPending(new Headers(init.headers).get("X-Workspace-ID"));
       return Response.json(accepted && !answered ? { task_id: "task", status: "running", supports_queue: true } : {});
     }
     if (path === "/api/chat/sessions/side/read") {
@@ -268,12 +268,93 @@ it.each([false, true])("retains the issue reference when retrying from history (
   expectSettled();
   expect(accepted).toBe(true);
   expect(fixture.createSession).toHaveBeenCalledTimes(1);
+  expect(fixture.calls[0].submission_id).toMatch(/^[\da-f-]{36}$/i);
   expect(fixture.calls[1]).toEqual(fixture.calls[0]);
   await receiveReply();
   await press("message");
   await act(async () => host.typeText("More detail"));
   await press("send");
   expect(fixture.calls[2].content).toBe("More detail");
+  expect(fixture.calls[2].submission_id).toBeUndefined();
+});
+
+async function leaveDuringSend() {
+  let rejectSend!: (reason: Error) => void;
+  fixture.nextSend.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectSend = reject; }));
+  await startChat();
+  expect(displayedChat().ids[0]).toMatch(/^optimistic-/);
+  await renderScreen("back");
+  return () => act(async () => rejectSend(Error("lost response")));
+}
+
+it.each([false, true])("keeps a completed reply when the POST times out after reopen (manual=%s)", async manual => {
+  hasPinnedSession = manual;
+  const loseResponse = await leaveDuringSend();
+  accepted = true;
+  await receiveReply();
+  await reopenInChat();
+  const completed = { ids: ["msg", "reply"], pending: null };
+  expect(displayedChat()).toEqual(completed);
+  expect(fixture.read).toHaveBeenCalledExactlyOnceWith(completed);
+  await loseResponse();
+  expect(displayedChat()).toEqual(completed);
+  expect(drafts.getState().pendingIssues.side).toBeUndefined();
+  expect(drafts.getState().drafts).toEqual({});
+  await press("message");
+  expect((document.getElementById("composer.send") as HTMLButtonElement).disabled).toBe(true);
+  expect(fixture.calls).toHaveLength(1);
+});
+
+it("checks both details in the original workspace even if the reply event was missed", async () => {
+  const loseResponse = await leaveDuringSend();
+  await reopenInChat();
+  accepted = true;
+  answered = true;
+  await loseResponse();
+  expect(fixture.fetchMessages).toHaveBeenCalledWith("test");
+  expect(fixture.fetchPending).toHaveBeenCalledWith("test");
+  expect(displayedChat()).toEqual({ ids: ["msg", "reply"], pending: null });
+  expect(drafts.getState().drafts).toEqual({});
+});
+
+it.each([false, true])("clears only the restored draft after a failed reconciliation and refresh (edited=%s)", async edited => {
+  const loseResponse = await leaveDuringSend();
+  await reopenInChat();
+  accepted = true;
+  fixture.fetchMessages.mockRejectedValueOnce(Error("offline"));
+  fixture.fetchPending.mockRejectedValueOnce(Error("offline"));
+  await loseResponse();
+  const scope = drafts.getState().directScopes.side;
+  expect(drafts.getState().drafts[scope]).toBe("Why?");
+  if (edited) {
+    await press("message");
+    await act(async () => host.typeText("New question"));
+  }
+  const retry = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "projects:chat.refresh");
+  await act(async () => retry!.click());
+  expectSettled();
+  expect(displayedChat()).toEqual({ ids: ["msg"], pending: "task" });
+  expect(drafts.getState().drafts[scope]).toBe(edited ? "New question" : undefined);
+  expect(drafts.getState().pendingIssues.side).toBeUndefined();
+  expect(fixture.calls).toHaveLength(1);
+});
+
+it("uses a new submission id when the user edits the failed opening message", async () => {
+  fixture.nextSend.mockRejectedValueOnce(Error("offline"));
+  await startChat();
+  await act(async () => host.typeText("Edited question"));
+  await press("send");
+  expect(fixture.calls[1].content).toBe(`${issueLink}\n\nEdited question`);
+  expect(fixture.calls[1].submission_id).not.toBe(fixture.calls[0].submission_id);
+});
+
+it("ignores a late failure in another workspace", async () => {
+  const loseResponse = await leaveDuringSend();
+  await act(async () => useWorkspaceStore.getState().setCurrentWorkspace("other", "other"));
+  await loseResponse();
+  expect(fixture.fetchMessages).not.toHaveBeenCalled();
+  expect(fixture.fetchPending).not.toHaveBeenCalled();
+  expect(drafts.getState().drafts).toEqual({});
 });
 
 it("recognizes an accepted first message when its POST response was lost", async () => {

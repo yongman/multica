@@ -401,6 +401,7 @@ export function MessageComposer({
       mentionsSnap.forEach((m) =>
         useMentionDraftStore.getState().toggle(m, mentionScope),
       );
+      if (directChat && mentionScope) useChatDraftsStore.getState().rememberRestoredOpening(mentionScope);
     } finally {
       unsubscribe.forEach((stop) => stop());
       if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
@@ -416,6 +417,7 @@ export function MessageComposer({
     setText,
     clearMentions,
     mentionScope,
+    directChat,
     draftDiscarded,
     onSubmit,
   ]);

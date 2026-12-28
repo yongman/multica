@@ -11,7 +11,7 @@
 import { create } from "zustand";
 import type { ChatPendingTask, Issue } from "@multica/core/types";
 import type { ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
-import { useMentionDraftStore } from "./mention-draft-store";
+import { useMentionDraftStore, type MentionChipDraft } from "./mention-draft-store";
 
 export const DRAFT_NEW_SESSION = "__new__";
 let newDraftSequence = 0;
@@ -24,22 +24,30 @@ export interface ProjectSendIntent {
   explicitQueue: boolean;
 }
 
-interface ProjectSubmission extends ProjectSendIntent {
+interface ChatSubmission extends ProjectSendIntent {
   queue: boolean;
   submissionId: string;
+  restored?: {
+    scope: string;
+    text?: string;
+    attachments?: ComposerAttachmentItem[];
+    mentions?: MentionChipDraft[];
+  };
 }
 
 interface ChatDraftsState {
   attachments: Record<string, ComposerAttachmentItem[]>;
   setAttachments: (scope: string, items: ComposerAttachmentItem[]) => void;
-  submissions: Record<string, ProjectSubmission>;
-  prepareSubmission: (scope: string, intent: ProjectSendIntent, task?: ChatPendingTask) => ProjectSubmission;
+  submissions: Record<string, ChatSubmission>;
+  prepareSubmission: (scope: string, intent: ProjectSendIntent, task?: ChatPendingTask) => ChatSubmission;
   acceptSubmission: (scope: string, id: string) => void;
   drafts: Record<string, string>;
   setDraft: (sessionId: string, text: string) => void;
   directScopes: Record<string, string>;
   pendingIssues: Record<string, ChatIssue>;
-  setPendingIssue: (sessionId: string, issue: ChatIssue | null) => void;
+  setPendingIssue: (sessionId: string, issue: ChatIssue) => void;
+  rememberRestoredOpening: (scope: string) => void;
+  clearPendingIssue: (sessionId: string, acceptedContent?: string) => void;
   nextNewScope: string;
   openDirectDraft: (owner: string, scope: string) => void;
   promoteNewDraft: (owner: string, sessionId: string) => void;
@@ -73,7 +81,7 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
       ...intent,
       attachmentIds: [...intent.attachmentIds],
       queue: intent.explicitQueue || (!!task?.task_id && task.can_supplement === false),
-      submissionId: globalThis.expo.uuidv4(),
+      submissionId: globalThis.expo?.uuidv4() ?? globalThis.crypto.randomUUID(),
     };
     set({ submissions: { ...submissions, [scope]: submission } });
     return submission;
@@ -103,15 +111,42 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   // A created session can outlive its composer, even if Back discarded
   // the draft before creation finished. Keep only the first-send context.
   pendingIssues: {},
-  setPendingIssue: (sessionId, issue) => {
-    const pendingIssues = { ...get().pendingIssues };
-    if (issue) {
-      const { id, workspace_id, identifier } = issue;
-      pendingIssues[sessionId] = { id, workspace_id, identifier };
-    } else {
-      delete pendingIssues[sessionId];
+  setPendingIssue: (sessionId, { id, workspace_id, identifier }) => {
+    set({ pendingIssues: { ...get().pendingIssues, [sessionId]: { id, workspace_id, identifier } } });
+  },
+  rememberRestoredOpening: (scope) => {
+    const { directScopes, pendingIssues, submissions, drafts, attachments } = get();
+    const id = Object.keys(pendingIssues).find((id) => directScopes[id] === scope);
+    if (!id || !submissions[id]) return;
+    const restored = {
+      scope,
+      text: drafts[scope],
+      attachments: attachments[scope],
+      mentions: useMentionDraftStore.getState().scoped[scope],
+    };
+    set({ submissions: { ...submissions, [id]: { ...submissions[id], restored } } });
+  },
+  clearPendingIssue: (sessionId, acceptedContent) => {
+    const { submissions, directScopes, drafts, attachments } = get();
+    const submission = submissions[sessionId];
+    const restored = submission?.restored;
+    // A later refresh may confirm a send after the composer rolled back.
+    // Clear only that rollback, never a draft edited in the meantime.
+    if (restored && submission.content === acceptedContent) {
+      const { scope } = restored;
+      const mentions = useMentionDraftStore.getState();
+      if (directScopes[sessionId] === scope && drafts[scope] === restored.text &&
+        attachments[scope] === restored.attachments && mentions.scoped[scope] === restored.mentions) {
+        get().setDraft(scope, "");
+        get().setAttachments(scope, []);
+        mentions.clear(scope);
+      }
     }
-    set({ pendingIssues });
+    const pendingIssues = { ...get().pendingIssues };
+    delete pendingIssues[sessionId];
+    const remaining = { ...submissions };
+    delete remaining[sessionId];
+    set({ pendingIssues, submissions: remaining });
   },
   nextNewScope: DRAFT_NEW_SESSION,
   openDirectDraft: (owner, scope) => {
@@ -134,7 +169,7 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   discardDirectDrafts: (sessionId) => {
     // Switching workspaces drops drafts, but the session still exists.
     // A specific deletion (including an empty session) removes its link.
-    if (sessionId && get().pendingIssues[sessionId]) get().setPendingIssue(sessionId, null);
+    if (sessionId && get().pendingIssues[sessionId]) get().clearPendingIssue(sessionId);
     const { directScopes, drafts, attachments } = get();
     const next = {
       directScopes: { ...directScopes },

@@ -59,7 +59,7 @@ import {
 } from "@multica/core/chat/pending";
 import { refetchChatSessionsAfterCommit } from "@multica/core/chat/session-list";
 import { canAssignAgentToIssue } from "@multica/core/permissions/rules";
-import { api } from "@/data/api";
+import { api, ApiError } from "@/data/api";
 import { assertCurrentSession, currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -70,6 +70,7 @@ import {
   chatMessagesOptions,
   chatSessionsOptions,
   pendingChatTaskOptions,
+  refreshChatAfterLostReceipt,
   taskMessagesOptions,
 } from "@/data/queries/chat";
 import {
@@ -105,6 +106,11 @@ import { OfflineBanner } from "@/components/chat/offline-banner";
 import { RuntimeRequiredBanner } from "@/components/chat/runtime-required-banner";
 import { useChatSelectStore } from "@/data/chat-select-store";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
+
+function withIssueReference(content: string, issue: ChatIssue) {
+  const reference = serializeMentions([{ type: "issue", id: issue.id, name: issue.identifier }]);
+  return content.startsWith(reference) ? content : `${reference}\n\n${content}`;
+}
 
 export function DirectChat({ issue }: { issue?: ChatIssue }) {
   const insets = useSafeAreaInsets();
@@ -149,16 +155,20 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     setActiveSessionId(sessions[0]?.id ?? null);
     setSelectedAgentId(null);
   }
-  // Record subscriptions stop when we leave. Backfill on both automatic
-  // and manual selection, but don't overwrite a first send before its POST
-  // settles. The send reconciles both optimistic entries on acceptance.
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
+  // An unread reply can arrive while the opening POST is still in flight.
+  // In that case a local placeholder must not suppress the history backfill.
+  const keepOptimistic = !activeSession?.has_unread;
   const transcript = useQuery({
-    ...chatMessagesOptions(activeSessionId),
-    staleTime: (query) => query.state.data?.at(-1)?.id.startsWith("optimistic-") ? Infinity : 0,
+    ...chatMessagesOptions(activeSessionId, wsId ?? undefined),
+    staleTime: (query) => keepOptimistic && query.state.data?.at(-1)?.id.startsWith("optimistic-") ? Infinity : 0,
   });
   const pending = useQuery({
-    ...pendingChatTaskOptions(activeSessionId),
-    staleTime: (query) => query.state.data?.task_id?.startsWith("optimistic-") ? Infinity : 0,
+    ...pendingChatTaskOptions(activeSessionId, wsId ?? undefined),
+    staleTime: (query) => keepOptimistic && query.state.data?.task_id?.startsWith("optimistic-") ? Infinity : 0,
   });
   const { data: messages = [], isLoading: messagesLoading } = transcript;
   const { data: pendingTask } = pending;
@@ -205,11 +215,6 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     }
   }
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
-  );
-
   // Active agent: explicit selection wins; otherwise inherit from the
   // active session; otherwise pick the first available agent.
   const currentAgent: Agent | null = useMemo(() => {
@@ -243,7 +248,6 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
   const isArchived = activeSession?.status === "archived";
   const runtimeBound =
     currentAgent !== null && isAgentRuntimeBound(currentAgent);
-  const sending = !!pendingTask?.task_id;
 
   // ── Drafts ─────────────────────────────────────────────────────────────
   // The tab and multiple issue screens may all have unsent text for one agent.
@@ -268,15 +272,16 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
   const pendingIssue = useChatDraftsStore((s) =>
     activeSessionId ? s.pendingIssues[activeSessionId] : undefined,
   );
+  const checkingOpening = !!pendingIssue && (transcript.isFetching || pending.isFetching);
+  const sending = checkingOpening || !!pendingTask?.task_id;
   useEffect(() => {
     // A lost POST response can leave the draft pending even though the
     // server already has the first message. A local bubble isn't proof.
-    if (activeSessionId && pendingIssue && messages.some((message) =>
-      message.role === "user" && !message.id.startsWith("optimistic-"),
-    )) {
-      useChatDraftsStore.getState().setPendingIssue(activeSessionId, null);
-    }
-  }, [activeSessionId, pendingIssue, messages]);
+    if (!activeSessionId || !pendingIssue || pendingIssue.workspace_id !== wsId) return;
+    const opening = messages.find((message) => message.chat_session_id === activeSessionId &&
+      message.role === "user" && !message.id.startsWith("optimistic-"));
+    if (opening) useChatDraftsStore.getState().clearPendingIssue(activeSessionId, opening.content);
+  }, [activeSessionId, pendingIssue, messages, wsId]);
 
   // ── Realtime ───────────────────────────────────────────────────────────
   useChatSessionRealtime(activeSessionId, () => {
@@ -391,9 +396,11 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
       const openingIssue = store.pendingIssues[sessionId];
       if (openingIssue) {
         if (openingIssue.workspace_id !== useWorkspaceStore.getState().currentWorkspaceId) return;
-        const reference = serializeMentions([{ type: "issue", id: openingIssue.id, name: openingIssue.identifier }]);
-        if (!content.startsWith(reference)) content = `${reference}\n\n${content}`;
+        content = withIssueReference(content, openingIssue);
       }
+      const submission = openingIssue && store.prepareSubmission(sessionId, {
+        content, attachmentIds, explicitQueue: options.queue === true,
+      });
       const sentAt = new Date().toISOString();
       const optimistic: ChatMessage = {
         id: `optimistic-${Date.now()}`,
@@ -428,15 +435,16 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
       }
 
       try {
-        // One request per tap, never replayed: a send whose outcome is unknown
-        // fails visibly and keeps the draft, so a retry is the user's choice.
+        // Only a user retry sends another POST. Reuse the original receipt
+        // key when the session, content, attachments and send mode match.
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
-          queue: options.queue,
+          queue: submission?.queue ?? options.queue,
+          submissionId: submission?.submissionId,
           workspaceId: openingIssue?.workspace_id ?? issue?.workspace_id,
         });
         assertCurrentSession(epoch);
-        if (openingIssue) store.setPendingIssue(sessionId, null);
+        if (openingIssue) store.clearPendingIssue(sessionId, content);
         // Replace the local bubble before reconciling pending state. When the
         // server says this is a follow-up, its real message id lets the shared
         // queue filter hide it immediately instead of waiting for the refetch.
@@ -454,6 +462,18 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         return result;
       } catch (err) {
         if (sessionEpochChanged(epoch)) throw err;
+        const ownsDraft = () =>
+          !sessionEpochChanged(epoch) &&
+          useWorkspaceStore.getState().currentWorkspaceId === wsId &&
+          useChatDraftsStore.getState().directScopes[sessionId] === draftKey;
+        const wasAccepted = () => qc.getQueryData<ChatMessage[]>(chatKeys.messages(sessionId))?.some(
+          (message) => message.chat_session_id === sessionId && message.role === "user" &&
+            !message.id.startsWith("optimistic-") && message.content === content,
+        );
+        if (openingIssue && ownsDraft() && wasAccepted()) {
+          store.clearPendingIssue(sessionId, content);
+          return;
+        }
         qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
           old ? old.filter((m) => m.id !== optimistic.id) : old,
         );
@@ -461,6 +481,22 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
           chatKeys.pendingTask(sessionId),
           (old) => removePendingChatTask(old, optimisticTaskId),
         );
+        if (openingIssue) {
+          if (!ownsDraft()) return;
+          const rejected = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+          if (!rejected) {
+            await refreshChatAfterLostReceipt(qc, sessionId, openingIssue.workspace_id, ownsDraft);
+            assertCurrentSession(epoch);
+            if (!ownsDraft()) return;
+            if (wasAccepted()) {
+              store.clearPendingIssue(sessionId, content);
+              return;
+            }
+            // A failed lookup leaves the refresh action visible. Avoid
+            // claiming the server rejected a submission we couldn't check.
+            if (qc.getQueryState(chatKeys.messages(sessionId))?.status === "error") throw err;
+          }
+        }
         // The composer restores the draft on a thrown rejection but says nothing
         // about it, so a revoked-permission 403 used to read as a silent no-op
         // (MUL-6380). Name the cause here: only this layer sees the error body.
@@ -689,8 +725,8 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
           onSend={submit}
           onStop={handleStop}
           sending={sending}
-          allowStop={pendingTask?.status !== "queued"}
-          allowSendWhileSending={pendingTask?.supports_queue === true}
+          allowStop={!checkingOpening && pendingTask?.status !== "queued"}
+          allowSendWhileSending={!checkingOpening && pendingTask?.supports_queue === true}
           disabled={disabled}
           disabledReason={disabledReason}
         />
