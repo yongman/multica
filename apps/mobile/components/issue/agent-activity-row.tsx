@@ -12,7 +12,7 @@
  * active tasks). One route, two entry points.
  */
 import { useMemo } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
@@ -87,7 +87,9 @@ export function AgentActivityRow({ issueId }: Props) {
         )}
         <Ionicons name="chevron-forward" size={16} color={mutedFg} />
       </Pressable>
-      {activeTasks.map((task) => <RunActivity key={task.id} task={task} />)}
+      {Platform.OS !== "android" && activeTasks.map((task) => (
+        <RunActivity key={task.id} task={task} />
+      ))}
     </View>
   );
 }
