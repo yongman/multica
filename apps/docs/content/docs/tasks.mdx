@@ -76,12 +76,16 @@ The diagram below maps every state transition in a run's lifecycle, including th
 
 ![Run record: status timeline, agent summary, and individual tool calls](/images/docs/task-transcript.webp)
 
-On mobile, the issue header shows a live card for each active agent with its
-current command or activity. Expand a card to inspect the latest six steps and
-their tool parameters and results, or open the full execution record for all
-steps. Both active and past entries in **Agent Runs** open that record. Long
-content can be expanded; a missing tool result stays marked as unavailable
-after the run ends.
+On Android, tap the agent avatars in the top toolbar to open **Agent runs**
+and see the live cards for active runs. Once all runs finish, tap the run
+count below the issue title to view the history. On iOS, live cards also
+appear below the title.
+
+Each card shows the current command or activity. Expand it to inspect the
+latest six steps, including tool parameters and results. Tap an active or
+past run in **Agent runs** to see all steps in the full execution record.
+You can expand long content. Missing tool results remain marked as
+unavailable after the run ends.
 
 <Callout type="warning">
 Changing an issue's assignee or status does not stop a run that has already started; to interrupt one, stop it in the execution log. Deleting an issue cancels its active runs.
