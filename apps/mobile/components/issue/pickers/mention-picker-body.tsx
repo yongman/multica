@@ -19,7 +19,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, View } from "react-native";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
 import { router } from "expo-router";
@@ -37,7 +37,7 @@ import { useIssueStatuses } from "@/lib/use-issue-statuses";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
 import { squadListOptions } from "@/data/queries/squads";
-import { api } from "@/data/api";
+import { searchIssues } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   mentionsFor,
@@ -75,6 +75,7 @@ interface Props {
 }
 
 export function MentionPickerBody({ query, mentionScope, mode = "comment" }: Props) {
+  const client = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { t } = useT("issues");
   // Rows are icon-only here too — colour is what names a custom status.
@@ -124,11 +125,7 @@ export function MentionPickerBody({ query, mentionScope, mode = "comment" }: Pro
     if (!trimmed) return;
     const ac = new AbortController();
     const timer = setTimeout(() => {
-      void api
-        .searchIssues(
-          { q: trimmed, limit: 8, include_closed: false },
-          { signal: ac.signal },
-        )
+      void searchIssues(client, wsId, { q: trimmed, limit: 8, include_closed: false }, ac.signal)
         .then((res) => {
           if (!ac.signal.aborted) setSearchResult({ query: trimmed, issues: res.issues });
         })
@@ -140,7 +137,7 @@ export function MentionPickerBody({ query, mentionScope, mode = "comment" }: Pro
       ac.abort();
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [client, query, wsId]);
 
   const isSelectedKey = (type: MentionTargetType, id: string) =>
     selected.some((m) => m.type === type && m.id === id);

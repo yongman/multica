@@ -1,25 +1,50 @@
 import type { Issue, ListIssuesParams } from "@multica/core/types";
+import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@/data/api";
+import { refreshStaleIssueDetail } from "@/data/realtime/issue-ws-updaters";
 import { assertCurrentSession, currentSessionEpoch } from "@/data/session-epoch";
 import { i18n } from "@/lib/i18n/singleton";
+import { issueKeys } from "./issue-keys";
 
-/** Keep the flat Issue[] cache used by mutations and realtime, but drain the
- * server's 100-row pages before publishing a complete result. */
-export async function fetchAllIssues(
-  wsId: string | null,
-  filter: Omit<ListIssuesParams, "limit" | "offset" | "sort_by" | "sort_direction">,
-  signal?: AbortSignal,
-): Promise<Issue[]> {
+async function captureIssueScope(wsId: string | null, signal?: AbortSignal) {
   const epoch = currentSessionEpoch();
   // Key-only query consumers must not load native persistence.
   const { useWorkspaceStore } = await import("@/data/workspace-store");
-  const assertScope = () => {
+  return () => {
     assertCurrentSession(epoch);
     if (!wsId || useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
       throw new Error("Workspace changed");
     }
     if (signal?.aborted) throw new Error("Request aborted");
   };
+}
+
+type IssuePage = { issues: Pick<Issue, "id" | "workspace_id" | "revision">[] };
+
+/** Children and search results can reveal a missed update even after a PUT settles. */
+export async function fetchIssuePage<T extends IssuePage>(
+  client: QueryClient,
+  wsId: string | null,
+  signal: AbortSignal,
+  load: () => Promise<T>,
+): Promise<T> {
+  const assertScope = await captureIssueScope(wsId, signal);
+  assertScope();
+  const page = await load();
+  assertScope();
+  for (const issue of page.issues) refreshStaleIssueDetail(client, wsId, issue);
+  return page;
+}
+
+/** Keep the flat Issue[] cache used by mutations and realtime, but drain the
+ * server's 100-row pages before publishing a complete result. */
+export async function fetchAllIssues(
+  client: QueryClient,
+  wsId: string | null,
+  filter: Omit<ListIssuesParams, "limit" | "offset" | "sort_by" | "sort_direction">,
+  signal?: AbortSignal,
+): Promise<Issue[]> {
+  const assertScope = await captureIssueScope(wsId, signal);
   const incomplete = () => new Error(i18n.t("issues:errors.incomplete_list"));
   const issues = new Map<string, Issue>();
   let offset = 0;
@@ -41,6 +66,12 @@ export async function fetchAllIssues(
     total = page.total;
   } while (offset < total);
   if (issues.size < total) throw incomplete();
+  // Pulls and reconnects can discover revisions missed by the socket.
+  // Walk only cached details and reuse the completed list's id index.
+  for (const [, detail] of client.getQueriesData<Issue>({ queryKey: issueKeys.details(wsId) })) {
+    const row = detail && issues.get(detail.id);
+    if (row) refreshStaleIssueDetail(client, wsId, row);
+  }
   // Preserve the list's existing manual order after traversing stable pages.
   return [...issues.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
 }

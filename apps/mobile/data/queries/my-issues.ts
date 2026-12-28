@@ -35,6 +35,6 @@ export const myIssueListOptions = (
 ) =>
   queryOptions({
     queryKey: issueKeys.myList(wsId, scope, filter),
-    queryFn: ({ signal }) => fetchAllIssues(wsId, filter, signal),
+    queryFn: ({ client, signal }) => fetchAllIssues(client, wsId, filter, signal),
     enabled: !!wsId,
   });

@@ -33,6 +33,7 @@ import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   applyIssueCreated,
   patchIssuesList,
+  refreshStaleIssueDetail,
   removeFromIssuesList,
 } from "./issue-ws-updaters";
 
@@ -57,6 +58,7 @@ export function useIssuesRealtime() {
             membershipChanged: payload.status_changed || payload.assignee_changed || payload.priority_changed,
           });
           patchIssuesList(qc, wsId, payload.issue);
+          refreshStaleIssueDetail(qc, wsId, payload.issue);
         }),
         ws.on("issue:deleted", (payload) => {
           void deleteIssueFromGroups(qc, wsId, payload.issue_id);

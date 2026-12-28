@@ -1,14 +1,29 @@
 // @vitest-environment node
-import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
+import { MutationObserver, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { EMPTY_APP_CONFIG } from "@multica/core/api/schemas";
-import type { AgentTask, Issue, TimelineEntry } from "@multica/core/types";
+import type { AgentTask, Issue, Label, TimelineEntry, UpdateIssueRequest } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/data/api";
 import { appConfigOptions } from "@/data/queries/billing";
 import { inboxKeys } from "@/data/queries/inbox";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { useCancelTask, useDeleteComment, useDeleteIssue, useUpdateIssue } from "./issues";
+import { issueDetailOptions, issueListOptions } from "@/data/queries/issues";
+import { myIssueListOptions } from "@/data/queries/my-issues";
+import {
+  patchIssueDetail,
+  patchIssueLabels,
+  patchIssuesList,
+  patchMyIssuesList,
+} from "@/data/realtime/issue-ws-updaters";
+import {
+  useAttachLabel,
+  useCancelTask,
+  useDeleteComment,
+  useDeleteIssue,
+  useDetachLabel,
+  useUpdateIssue,
+} from "./issues";
 
 const state = vi.hoisted(() => ({
   qc: undefined as unknown as QueryClient,
@@ -45,7 +60,10 @@ vi.mock("@/data/api", () => ({
     cancelTaskById: vi.fn(async () => undefined),
     deleteIssue: vi.fn(async () => undefined),
     getIssue: vi.fn(),
+    listIssues: vi.fn(),
     updateIssue: vi.fn(async () => ({} as Issue)),
+    attachLabel: vi.fn(),
+    detachLabel: vi.fn(),
   },
 }));
 
@@ -62,6 +80,14 @@ vi.mock("@/data/workspace-store", () => ({
 const wsId = "workspace-1";
 const issueId = "issue-1";
 const timelineKey = issueKeys.timeline(wsId, issueId);
+
+beforeEach(() => {
+  vi.mocked(api.getIssue).mockReset();
+  vi.mocked(api.listIssues).mockReset();
+  vi.mocked(api.updateIssue).mockReset();
+  vi.mocked(api.attachLabel).mockReset();
+  vi.mocked(api.detachLabel).mockReset();
+});
 
 it("refreshes issue lists and inbox projections after completing an issue", async () => {
   state.qc = new QueryClient();
@@ -96,7 +122,6 @@ it("refreshes issue lists and inbox projections after completing an issue", asyn
 
 it("does not update a task closed after the completion sheet opened", async () => {
   state.qc = new QueryClient();
-  vi.mocked(api.updateIssue).mockClear();
   const detailKey = issueKeys.detail(wsId, issueId);
   const prior = { id: issueId, status: "todo", revision: 1 } as Issue;
   const closed = { ...prior, status: "shipped", status_category: "done", revision: 2 } as Issue;
@@ -182,12 +207,11 @@ describe("useDeleteComment", () => {
 
   it("keeps a nested reply under its deleted parent and prunes the tombstone on last reply deletion", async () => {
     seedThread();
-    const remove = (commentId: string) => useDeleteComment(issueId, commentId).mutateAsync({ ...target, commentId });
-    await remove("reply-1");
+    await useDeleteComment(issueId, "reply-1").mutateAsync({ ...target, commentId: "reply-1" });
     const timeline = state.qc.getQueryData<TimelineEntry[]>(timelineKey);
     expect(timeline?.[1]?.deleted_at).toEqual(expect.any(String));
     expect(timeline?.[2]).toEqual(comment("reply-2", "reply-1"));
-    await remove("reply-2");
+    await useDeleteComment(issueId, "reply-2").mutateAsync({ ...target, commentId: "reply-2" });
     expect(state.qc.getQueryData(timelineKey)).toEqual([comment("comment-1"), comment("comment-2")]);
   });
 
@@ -244,6 +268,401 @@ function deferred() {
   const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+describe("issue status picker writes", () => {
+  const detail = issueKeys.detail(wsId, issueId);
+  const assigned = myIssueListOptions(wsId, "assigned", { assignee_id: "user" });
+  const list = assigned.queryKey;
+  const previous = {
+    id: issueId, workspace_id: wsId, status: "in_review", status_category: "started", revision: 1,
+    assignee_id: "user", assignee_type: "member", creator_id: "user", creator_type: "member",
+  } as Issue;
+  const done = { ...previous, status: "done", status_category: "done", revision: 2 } as Issue;
+  const labels: Label[] = [{
+    id: "label", workspace_id: wsId, name: "Review", color: "#123456",
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+  }];
+
+  beforeEach(() => {
+    state.wsId = wsId;
+    state.reuseObserver = false;
+    state.qc = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: 60_000 } },
+    });
+    state.qc.mount();
+    state.qc.setQueryData(detail, previous);
+    state.qc.setQueryData(list, [previous]);
+  });
+
+  afterEach(() => {
+    state.wsId = wsId;
+    onlineManager.setOnline(true);
+    state.qc.unmount();
+    state.qc.clear();
+  });
+
+  it("updates the detail optimistically and uses the server revision without refetching stable lists", async () => {
+    const request = deferred();
+    vi.mocked(api.updateIssue).mockImplementationOnce(async () => {
+      await request.promise;
+      return done;
+    });
+    const pending = useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    await vi.waitFor(() => expect(api.updateIssue).toHaveBeenCalledExactlyOnceWith(issueId, { status: "done" }));
+    expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done", status_category: "done", revision: 1 });
+    request.resolve();
+    await pending;
+    expect(state.qc.getQueryData(detail)).toEqual(done);
+    expect(state.qc.getQueryData(list)).toEqual([done]);
+    for (const key of [detail, list]) expect(state.qc.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it("refreshes list membership when a workflow step changes the assignee", async () => {
+    vi.mocked(api.updateIssue).mockResolvedValueOnce({ ...done, assignee_id: "other" });
+    await useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    expect(state.qc.getQueryState(list)?.isInvalidated).toBe(true);
+  });
+
+  it("preserves the list already updated by the matching realtime event", async () => {
+    vi.mocked(api.updateIssue).mockImplementationOnce(async () => {
+      state.qc.setQueryData(detail, done);
+      state.qc.setQueryData(list, [done]);
+      return done;
+    });
+    await useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    expect(state.qc.getQueryState(list)?.isInvalidated).toBe(false);
+    expect(state.qc.getQueryData(list)).toEqual([done]);
+  });
+
+  it("keeps labels, reactions and detail-only fields omitted by the write response", async () => {
+    const extra = { labels, reactions: [{ emoji: "👍" }], blocking: [{ id: "next" }] };
+    state.qc.setQueryData(detail, { ...previous, ...extra });
+    state.qc.setQueryData(list, [{ ...previous, labels }]);
+    vi.mocked(api.updateIssue).mockResolvedValueOnce(done);
+    await useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    expect(state.qc.getQueryData(detail)).toEqual({ ...done, ...extra });
+    expect(state.qc.getQueryData(list)).toEqual([{ ...done, labels }]);
+  });
+
+  it("restores a detached label in a seeded detail cache without an observer", async () => {
+    const original = { ...previous, labels };
+    state.qc.setQueryData(detail, original);
+    vi.mocked(api.detachLabel).mockRejectedValueOnce(new Error("offline"));
+    await expect(useDetachLabel(issueId).mutateAsync({ labelId: labels[0].id })).rejects.toThrow("offline");
+    expect(state.qc.getQueryData(detail)).toEqual(original);
+  });
+
+  it("refetches detail and list after a gap in revisions", async () => {
+    vi.mocked(api.updateIssue).mockResolvedValueOnce({ ...done, revision: 4 });
+    await useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    for (const key of [detail, list]) expect(state.qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it.each([true, false])("rolls back a failed status unless a newer event arrived (event=%s)", async (event) => {
+    const request = deferred();
+    vi.mocked(api.updateIssue).mockImplementationOnce(async () => {
+      await request.promise;
+      return done;
+    });
+    const pending = useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    await vi.waitFor(() => expect(api.updateIssue).toHaveBeenCalledOnce());
+    const newer = { ...previous, status: "cancelled", revision: 3 };
+    if (event) state.qc.setQueryData(detail, newer);
+    request.reject(new Error("rejected"));
+    await expect(pending).rejects.toThrow("rejected");
+    expect(state.qc.getQueryData(detail)).toEqual(event ? newer : previous);
+    expect(state.qc.getQueryState(detail)?.isInvalidated).toBe(true);
+  });
+
+  it("rejects an offline selection resumed in a different workspace", async () => {
+    onlineManager.setOnline(false);
+    const pending = useUpdateIssue(issueId).mutateAsync({ status: "done" });
+    await vi.waitFor(() => expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done" }));
+    state.wsId = "other";
+    const other = issueKeys.detail(state.wsId, issueId);
+    state.qc.setQueryData(other, { ...previous, status: "todo" });
+    onlineManager.setOnline(true);
+    await expect(pending).rejects.toThrow("Workspace changed");
+    expect(api.updateIssue).not.toHaveBeenCalled();
+    expect(state.qc.getQueryData(detail)).toEqual(previous);
+    expect(state.qc.getQueryState(other)?.isInvalidated).toBe(false);
+    expect(state.qc.getQueryData(other)).toMatchObject({ status: "todo" });
+  });
+
+  describe("overlapping writes, reads and realtime events", () => {
+    let observer: QueryObserver<Issue, Error, Issue, Issue, typeof detail>;
+    let stopDetail: () => void;
+    let stopAssigned: () => void;
+
+    beforeEach(() => {
+      vi.mocked(api.getIssue).mockResolvedValue(done);
+      vi.mocked(api.listIssues).mockResolvedValue({ issues: [done], total: 1 });
+      observer = new QueryObserver(state.qc, issueDetailOptions(wsId, issueId));
+      stopDetail = observer.subscribe(() => {});
+      stopAssigned = new QueryObserver(state.qc, assigned).subscribe(() => {});
+    });
+
+    afterEach(() => {
+      stopAssigned();
+      stopDetail();
+    });
+
+    async function startWrite(update: ReturnType<typeof useUpdateIssue>, patch: UpdateIssueRequest) {
+      const write = Promise.withResolvers<Issue>();
+      const started = Promise.withResolvers<void>();
+      vi.mocked(api.updateIssue).mockImplementationOnce(() => {
+        started.resolve();
+        return write.promise;
+      });
+      const saving = update.mutateAsync(patch);
+      await started.promise;
+      return { ...write, saving };
+    }
+
+    function broadcast(issue: Issue) {
+      patchIssueDetail(state.qc, wsId, issue);
+      patchMyIssuesList(state.qc, wsId, issue);
+      patchIssuesList(state.qc, wsId, issue);
+    }
+
+    it.each([false, true])("keeps current detail and flat lists idle on confirmation (event=%s)", async (event) => {
+      const workspaceList = issueListOptions(wsId);
+      state.qc.setQueryData(workspaceList.queryKey, [previous]);
+      const stop = new QueryObserver(state.qc, workspaceList).subscribe(() => {});
+      try {
+        const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+        if (event) broadcast(done);
+        write.resolve(done);
+        await write.saving;
+        expect(state.qc.getQueryData(detail)).toEqual(done);
+        expect(state.qc.getQueryData(list)).toEqual([done]);
+        expect(state.qc.getQueryData(workspaceList.queryKey)).toEqual([done]);
+        expect(api.getIssue).not.toHaveBeenCalled();
+        expect(api.listIssues).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    });
+
+    it.each(["before", "after"])("keeps a reopening when an old pull finishes %s the PUT reply", async (order) => {
+      const reopened: Issue = { ...previous, status: "in_progress", revision: 3 };
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const stale = Promise.withResolvers<Issue>();
+      vi.mocked(api.getIssue).mockReturnValueOnce(stale.promise).mockResolvedValue(reopened);
+      vi.mocked(api.listIssues).mockResolvedValue({ issues: [reopened], total: 1 });
+      const refreshing = observer.refetch();
+      expect(api.getIssue).toHaveBeenCalledOnce();
+      broadcast(done);
+      broadcast(reopened);
+      const latest = state.qc.getQueryData(detail);
+      expect(latest).toEqual(reopened);
+
+      async function finishPull() {
+        stale.resolve(previous);
+        await refreshing;
+        expect(state.qc.getQueryData(detail)).toBe(latest);
+      }
+
+      if (order === "before") await finishPull();
+      write.resolve(done);
+      await write.saving;
+      if (order === "after") await finishPull();
+      await vi.waitFor(() => expect(state.qc.isFetching()).toBe(0));
+      expect(state.qc.getQueryData(detail)).toEqual(reopened);
+      expect(state.qc.getQueryData(list)).toEqual([reopened]);
+    });
+
+    it("accepts detail fields at the broadcast revision and reuses unchanged data", async () => {
+      broadcast(done);
+      const enriched = { ...done, labels, blocking: [] };
+      vi.mocked(api.getIssue).mockResolvedValue(enriched);
+      await observer.refetch();
+      const cached = state.qc.getQueryData(detail);
+      expect(cached).toEqual(enriched);
+      vi.mocked(api.getIssue).mockResolvedValue(structuredClone(enriched));
+      await observer.refetch();
+      expect(state.qc.getQueryData(detail)).toBe(cached);
+    });
+
+    it("replaces a pull-to-refresh read that predates the confirmed status", async () => {
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const stale = Promise.withResolvers<Issue>();
+      vi.mocked(api.getIssue).mockReturnValueOnce(stale.promise);
+      const refreshing = observer.refetch();
+      expect(api.getIssue).toHaveBeenCalledOnce();
+      patchIssueDetail(state.qc, wsId, done);
+      write.resolve(done);
+      await write.saving;
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+      stale.resolve(previous);
+      await refreshing;
+      expect(vi.mocked(api.getIssue).mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(2));
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+      expect(state.qc.getQueryData(list)).toEqual([done]);
+      expect(api.listIssues).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("refreshes an invalidated detail on confirmation (event=%s)", async (event) => {
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      if (event) patchIssueDetail(state.qc, wsId, done);
+      await state.qc.invalidateQueries({ queryKey: detail, refetchType: "none" });
+      write.resolve(done);
+      await write.saving;
+      await vi.waitFor(() => expect(api.getIssue).toHaveBeenCalledOnce());
+      expect(api.listIssues).not.toHaveBeenCalled();
+    });
+
+    it("rolls back the status and keeps new labels when both the write and refresh fail", async () => {
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const refresh = Promise.withResolvers<Issue>();
+      vi.mocked(api.getIssue).mockReturnValueOnce(refresh.promise);
+      patchIssueLabels(state.qc, wsId, issueId, labels, 2);
+      expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done", labels });
+      onlineManager.setOnline(false);
+      refresh.reject(new Error("offline"));
+      write.reject(new Error("offline"));
+      await expect(write.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels });
+    });
+
+    function useLabelWrite(action: "attach" | "detach", label = labels[0]) {
+      const attach = useAttachLabel(issueId);
+      const detach = useDetachLabel(issueId);
+      const write = Promise.withResolvers<Awaited<ReturnType<typeof api.attachLabel>>>();
+      const started = Promise.withResolvers<void>();
+      const request = action === "attach" ? api.attachLabel : api.detachLabel;
+      vi.mocked(request).mockImplementationOnce(() => {
+        started.resolve();
+        return write.promise;
+      });
+      const saving = action === "attach"
+        ? attach.mutateAsync({ label })
+        : detach.mutateAsync({ labelId: label.id });
+      return {
+        started: started.promise,
+        async fail() {
+          write.reject(new Error("offline"));
+          await expect(saving).rejects.toThrow("offline");
+        },
+      };
+    }
+
+    it.each(["attach", "detach"] as const)("keeps a rolled-back status when label %s also fails", async (action) => {
+      const original = action === "attach" ? previous : { ...previous, labels };
+      state.qc.setQueryData(detail, original);
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const label = useLabelWrite(action);
+      await label.started;
+      const optimistic = action === "attach" ? labels : [];
+      expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done", labels: optimistic });
+      onlineManager.setOnline(false);
+      write.reject(new Error("offline"));
+      await expect(write.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels: optimistic });
+      await label.fail();
+      expect(state.qc.getQueryData(detail)).toEqual(original);
+    });
+
+    it("undoes just the failed label while keeping a newer status and another local label", async () => {
+      const other = { ...labels[0], id: "other" };
+      const first = useLabelWrite("attach");
+      await first.started;
+      const second = useLabelWrite("attach", other);
+      await second.started;
+      broadcast(done);
+      onlineManager.setOnline(false);
+      await first.fail();
+      expect(state.qc.getQueryData(detail)).toEqual({ ...done, labels: [other] });
+      await second.fail();
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+    });
+
+    it.each(["attach", "detach"] as const)("keeps a matching server label snapshot after %s fails", async (action) => {
+      if (action === "detach") state.qc.setQueryData(detail, { ...previous, labels });
+      const label = useLabelWrite(action);
+      await label.started;
+      onlineManager.setOnline(false);
+      const confirmed = action === "attach" ? structuredClone(labels) : [];
+      patchIssueLabels(state.qc, wsId, issueId, confirmed, 2);
+      await label.fail();
+      expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels: confirmed });
+    });
+
+    it("retains a newer authoritative revision even when it has the same status", async () => {
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      patchIssueDetail(state.qc, wsId, done);
+      onlineManager.setOnline(false);
+      write.reject(new Error("offline"));
+      await expect(write.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+    });
+
+    it("restores a custom status independently of a concurrent priority edit", async () => {
+      const custom = { ...previous, status: "qa_review", status_name: "QA review" };
+      state.qc.setQueryData(detail, custom);
+      const status = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const priority = await startWrite(useUpdateIssue(issueId), { priority: "high" });
+      onlineManager.setOnline(false);
+      status.reject(new Error("offline"));
+      await expect(status.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual({ ...custom, priority: "high" });
+      priority.reject(new Error("offline"));
+      await expect(priority.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual(custom);
+    });
+
+    it.each(["older", "newer"])("unwinds two failed selections when the %s one fails first", async (order) => {
+      const older = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const newer = await startWrite(useUpdateIssue(issueId), { status: "cancelled" });
+      const [first, last] = order === "older" ? [older, newer] : [newer, older];
+      onlineManager.setOnline(false);
+      first.reject(new Error("offline"));
+      await expect(first.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toMatchObject(order === "older"
+        ? { status: "cancelled", status_category: "closed" }
+        : { status: "done", status_category: "done" });
+      last.reject(new Error("offline"));
+      await expect(last.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual(previous);
+    });
+
+    it("keeps a later selection of the same status while the earlier request fails", async () => {
+      const older = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const newer = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      vi.mocked(api.getIssue).mockResolvedValue(previous);
+      older.reject(new Error("rejected"));
+      await expect(older.saving).rejects.toThrow("rejected");
+      expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done", revision: 1 });
+      expect(api.getIssue).not.toHaveBeenCalled();
+      newer.resolve(done);
+      await newer.saving;
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+    });
+
+    it("replaces a pending first load of My Issues created by me without refreshing Assigned", async () => {
+      const created = myIssueListOptions(wsId, "created", { created_by_user_id: "user" });
+      const firstPage = Promise.withResolvers<Awaited<ReturnType<typeof api.listIssues>>>();
+      vi.mocked(api.listIssues).mockReturnValueOnce(firstPage.promise);
+      const myIssues = new QueryObserver(state.qc, created);
+      const stop = myIssues.subscribe(() => {});
+      try {
+        await vi.waitFor(() => expect(api.listIssues).toHaveBeenCalledOnce());
+        vi.mocked(api.updateIssue).mockResolvedValueOnce(done);
+        await useUpdateIssue(issueId).mutateAsync({ status: "done" });
+        firstPage.resolve({ issues: [previous], total: 1 });
+        await vi.waitFor(() => expect(myIssues.getCurrentResult().fetchStatus).toBe("idle"));
+        expect(state.qc.getQueryData(detail)).toEqual(done);
+        expect(state.qc.getQueryData(created.queryKey)).toEqual([done]);
+        expect(state.qc.getQueryData(list)).toEqual([done]);
+        expect(api.listIssues).toHaveBeenCalledTimes(2);
+        expect(api.getIssue).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    });
+  });
+});
 
 describe("useUpdateIssue blocker references", () => {
   it("keeps reference objects while blocker IDs are submitted and accepts the server result", async () => {

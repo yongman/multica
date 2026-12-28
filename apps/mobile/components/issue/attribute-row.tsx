@@ -1,9 +1,8 @@
 /**
  * Issue-detail attribute chip row. Linear iOS-inspired layout: each
- * editable attribute renders as a tappable chip; tapping pushes a
- * formSheet picker route. The route reads the issue from the TanStack
- * Query detail cache and fires its own mutation — no onChange callback
- * round-trip back to AttributeRow.
+ * editable attribute renders as a tappable chip. Android opens status
+ * locally so it doesn't blur the issue or dispatch a stack transition.
+ * Other chips and deep links use the registered picker routes.
  *
  * Picker route map (every entry is registered in `_layout.tsx` with
  * shared SHEET_OPTIONS — formSheet + iOS native grabber + explicit
@@ -18,8 +17,8 @@
  * `readOnly` (a guest, MUL-9420) renders the same chips without pickers and
  * drops the empty label / due-date placeholders, which only invite an edit.
  */
-import { useMemo } from "react";
-import { View } from "react-native";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { Platform, View } from "react-native";
 import { router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import type {
@@ -33,6 +32,7 @@ import { PriorityIcon } from "@/components/ui/priority-icon";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { ProjectIcon } from "@/components/ui/project-icon";
 import { AttributeChip } from "./attribute-chip";
+import { AndroidStatusPicker } from "./pickers/android-status-picker";
 import { useActorLookup } from "@/data/use-actor-name";
 import { findProject, projectListOptions } from "@/data/queries/projects";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -134,7 +134,10 @@ export function AttributeRow({
   return (
     <View className="flex-row flex-wrap gap-2">
       {/* Status — always shown */}
-      <AttributeChip
+      <StatusChip
+        key={`${wsId}:${issue.id}:${readOnly}`}
+        issue={issue}
+        wsId={wsId}
         icon={
           <StatusIcon
             status={issue.status}
@@ -144,7 +147,6 @@ export function AttributeRow({
           />
         }
         label={labelOf(issue.status)}
-        variant="filled"
         onPress={pickerFor("status")}
       />
 
@@ -238,5 +240,35 @@ export function AttributeRow({
         />
       ) : null}
     </View>
+  );
+}
+
+function StatusChip({ issue, wsId, icon, label, onPress }: {
+  issue: Issue;
+  wsId: string | null;
+  icon: ReactNode;
+  label: string;
+  onPress?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  if (Platform.OS !== "android" || !onPress) {
+    return <AttributeChip icon={icon} label={label} onPress={onPress} />;
+  }
+  if (!wsId || (issue.workspace_id && issue.workspace_id !== wsId)) {
+    return <AttributeChip icon={icon} label={label} />;
+  }
+  return (
+    <>
+      <AttributeChip icon={icon} label={label} onPress={() => setOpen(true)} />
+      {open && (
+        <AndroidStatusPicker
+          issueId={issue.id}
+          wsId={wsId}
+          status={issue.status}
+          onClose={close}
+        />
+      )}
+    </>
   );
 }

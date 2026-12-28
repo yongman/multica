@@ -39,7 +39,7 @@ export function StatusPickerBody({ value, onChange }: Props) {
   const options = statusOptions(catalog);
 
   return (
-    <ScrollView showsVerticalScrollIndicator={false}>
+    <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       <View className="px-4 pt-3 pb-2">
         <Text className="text-lg font-semibold text-foreground">
           {t("filters.status")}
@@ -48,9 +48,13 @@ export function StatusPickerBody({ value, onChange }: Props) {
       <View className="px-2">
         {options.map((option) => {
           const selected = option.key === value;
+          const label = catalog.labelOf(option.key);
           return (
             <Pressable
               key={option.key}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityState={{ checked: selected }}
               onPress={() => onChange(option.key)}
               className="flex-row items-center gap-3 rounded-lg px-3 py-3 active:bg-secondary"
             >
@@ -61,7 +65,7 @@ export function StatusPickerBody({ value, onChange }: Props) {
                 size={18}
               />
               <Text className="flex-1 text-base text-foreground">
-                {catalog.labelOf(option.key)}
+                {label}
               </Text>
               {selected ? (
                 <Ionicons name="checkmark" size={20} color={checkColor} />

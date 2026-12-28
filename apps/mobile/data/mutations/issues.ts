@@ -14,7 +14,7 @@
  *     synthetic one (real id, real created_at).
  */
 import { useSessionMutation } from "@/data/use-session-mutation";
-import { onlineManager, useQueryClient } from "@tanstack/react-query";
+import { hashKey, onlineManager, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import type {
   CreateIssueRequest,
   Issue,
@@ -31,6 +31,7 @@ import {
   removeCommentSubtree,
 } from "@multica/core/issues/comment-deletion";
 import { api, type QuickCreateIssueRequest } from "@/data/api";
+import { updateIssueLabels, type IssueLabelEdit } from "@/data/issue-edit";
 import { isBuiltInIssueStatus, isOpenIssueCategory, issueStatusCategory, statusCategoryOfKey } from "@/lib/issue-status";
 import { refreshQuery } from "@/data/realtime/query-refresh";
 import { issueKeys } from "@/data/queries/issues";
@@ -46,6 +47,7 @@ import {
   shouldAcceptServerRevision,
 } from "@/data/revision";
 import {
+  acceptIssueDetailPatch,
   advanceCommentRevision,
   invalidateIssueOwnerProjections,
   onIssueAuxiliaryRevision,
@@ -53,6 +55,7 @@ import {
   commentToTimelineEntry,
   patchIssueLabels,
   replaceCommentTimelineEntry,
+  requireIssueDetailRevision,
 } from "@/data/realtime/issue-ws-updaters";
 
 export type ToggleCommentReactionVars = {
@@ -547,29 +550,116 @@ function statusCategoryPatch(status: IssueStatus | undefined): Partial<Issue> {
   };
 }
 
-/**
- * Update an issue's editable fields (status / priority / assignee / due_date /
- * project_id / etc). Predictable fields merge optimistically into the detail
- * cache; description stays authoritative because the server resolves it
- * against description_base and hidden channel-media markers. Settle invalidates
- * the my-issues list so a status change re-buckets the SectionList in
- * (tabs)/my-issues.tsx automatically.
- *
- * Mobile cache is flat `Issue[]` (not bucketed `byStatus`), so we DON'T mirror
- * web's `patchIssueInBuckets` rebalancing — settling via `invalidate` is
- * cheaper and produces the same end state.
- */
+type IssueEdit = {
+  prev: Issue;
+  patch: Partial<Issue>;
+  refreshDetail: boolean;
+};
+
+// Keep write order across picker instances, scoped to this detail query's lifetime.
+const pendingIssueEdits = new WeakMap<Query<Issue>, IssueEdit[]>();
+
+function rollbackIssueEdit(qc: QueryClient, query: Query<Issue>, edit: IssueEdit, later: IssueEdit[]) {
+  const current = query.state.data;
+  if (!current || current.revision !== edit.prev.revision) return;
+
+  const rollback: Partial<Issue> = {};
+  for (const field of Object.keys(edit.patch) as (keyof Issue)[]) {
+    // Status and its derived category always change together.
+    if (field === "status_category") continue;
+    const next = later.find((other) => Object.hasOwn(other.patch, field));
+    const target = next?.prev ?? current;
+    if (target.revision !== edit.prev.revision || target[field] !== edit.patch[field]) continue;
+    if (field === "status" && target.status_category !== edit.patch.status_category) continue;
+
+    const restore = field === "status"
+      ? { status: edit.prev.status, status_category: edit.prev.status_category }
+      : { [field]: edit.prev[field] };
+    // A later edit owns the visible value. If it fails too, it must roll
+    // back past this failed edit, even if both selected the same status.
+    if (next) next.prev = { ...target, ...restore };
+    else Object.assign(rollback, restore);
+  }
+  if (Object.keys(rollback).length) qc.setQueryData(query.queryKey, { ...current, ...rollback });
+}
+
+function settleIssueEdit(qc: QueryClient, query: Query<Issue>, edit: IssueEdit, failed: boolean) {
+  const pending = pendingIssueEdits.get(query);
+  if (!pending) return;
+  const index = pending.indexOf(edit);
+  if (index < 0) return;
+  pending.splice(index, 1);
+  if (!pending.length) pendingIssueEdits.delete(query);
+  if (failed) rollbackIssueEdit(qc, query, edit, pending.slice(index));
+  return edit.prev;
+}
+
+// Flat lists are sorted by position and scoped by workspace, project or
+// involvement. Only replace an existing row when membership and order are
+// known. Workflow handoffs and concurrent list fetches still need a refresh.
+function sameListPosition(a: Issue, b: Issue) {
+  return a.position === b.position && a.project_id === b.project_id &&
+    a.assignee_type === b.assignee_type && a.assignee_id === b.assignee_id;
+}
+
+function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { previous: Issue; server: Issue }) {
+  // Inspect each list once before applying the PUT to any of them. Even a
+  // list awaiting refresh may have seen a newer revision while detail was closed.
+  const lists = [issueKeys.myAll(wsId), issueKeys.list(wsId)]
+    .flatMap((queryKey) => qc.getQueryCache().findAll({ queryKey }))
+    .map((query) => {
+      const issues = confirmed ? qc.getQueryData<Issue[]>(query.queryKey) : undefined;
+      const index = issues?.findIndex((issue) =>
+        issue.id === confirmed?.server.id && issue.workspace_id === wsId,
+      ) ?? -1;
+      return { query, issues, index, row: issues?.[index] };
+    });
+  let newerRevision: number | undefined;
+  for (const { row } of lists) {
+    if (row?.revision !== undefined &&
+        shouldAcceptServerRevision(newerRevision ?? confirmed?.server.revision, row.revision)) {
+      newerRevision = row.revision;
+    }
+  }
+
+  for (const { query, issues, index, row } of lists) {
+    if (query.state.fetchStatus !== "idle") {
+      // Invalidation alone can reuse a first load that predates the write.
+      void refreshQuery(qc, query.queryKey);
+      continue;
+    }
+    if (!confirmed || newerRevision !== undefined || query.state.isInvalidated || !issues || !row) {
+      void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      continue;
+    }
+    const { previous, server } = confirmed;
+    if (!sameListPosition(previous, server) || !sameListPosition(row, server) ||
+        (row.revision !== previous.revision && row.revision !== server.revision)) {
+      void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      continue;
+    }
+    // The matching WebSocket snapshot may have arrived before the HTTP reply.
+    if (row.revision === server.revision && row.status === server.status) continue;
+    const next = issues.slice();
+    next[index] = { ...row, ...server };
+    qc.setQueryData(query.queryKey, next);
+  }
+  return newerRevision;
+}
+
+/** Merge predictable edits optimistically. Only the server resolves description
+ * bases, hidden media markers and workflow side effects. */
 export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
 
   return useSessionMutation({
-    mutationKey: ["updateIssue", issueId] as const,
+    mutationKey: ["updateIssue", wsId, issueId] as const,
     mutationFn: async (patch: UpdateIssueRequest, session) => {
-      if (!requireOpen) return api.updateIssue(issueId, patch);
-      if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
+      if (!wsId || useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
         throw new Error("Workspace changed");
       }
+      if (!requireOpen) return api.updateIssue(issueId, patch);
       const current = await api.getIssue(issueId);
       session.assertCurrentSession();
       if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
@@ -590,41 +680,60 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
       const key = issueKeys.detail(wsId, issueId);
       await qc.cancelQueries({ queryKey: key });
       session.assertCurrentSession();
-      const prev = qc.getQueryData<Issue>(key);
-      if (prev) {
-        const {
-          description: _description,
-          description_base: _descriptionBase,
-          title_base: _titleBase,
-          expected_revision: _expectedRevision,
-          blocked_by: _blockedBy,
-          remove_blocked_by: _removeBlockedBy,
-          ...optimisticPatch
-        } = patch;
-        qc.setQueryData<Issue>(key, {
-          ...prev,
-          ...optimisticPatch,
-          ...statusCategoryPatch(optimisticPatch.status),
-        });
+      if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
+        throw new Error("Workspace changed");
       }
-      return { prev, key };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev !== undefined && ctx.key) {
-        qc.setQueryData(ctx.key, ctx.prev);
-      }
+      const query = qc.getQueryCache().get<Issue>(hashKey(key));
+      const prev = query?.state.data;
+      if (!query || !prev) return;
+      const {
+        description: _description,
+        description_base: _descriptionBase,
+        title_base: _titleBase,
+        expected_revision: _expectedRevision,
+        blocked_by: _blockedBy,
+        remove_blocked_by: _removeBlockedBy,
+        attachment_ids: _attachmentIds,
+        suppress_run: _suppressRun,
+        stop_previous_assignee_runs: _stopPreviousAssigneeRuns,
+        enter_workflow_step: _enterWorkflowStep,
+        duplicate_of_issue_id: _duplicateOfIssueId,
+        ...optimisticPatch
+      } = patch;
+      const edit: IssueEdit = {
+        prev,
+        patch: { ...optimisticPatch, ...statusCategoryPatch(patch.status) },
+        refreshDetail: query.state.isInvalidated,
+      };
+      const pending = pendingIssueEdits.get(query) ?? [];
+      pending.push(edit);
+      pendingIssueEdits.set(query, pending);
+      qc.setQueryData<Issue>(key, { ...prev, ...edit.patch });
+      return edit;
     },
     onSuccess: (server, patch, context) => {
+      if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) return;
       void updateIssueGroups(qc, wsId, server, {
         previous: context?.prev,
         projectChanged: patch.project_id !== undefined &&
           (!context?.prev || context.prev.project_id !== server.project_id),
       });
-      qc.setQueryData<Issue>(issueKeys.detail(wsId, issueId), (current) =>
-        !current || shouldAcceptServerRevision(current.revision, server.revision)
-          ? server
-          : current,
-      );
+      const key = issueKeys.detail(wsId, issueId);
+      const query = qc.getQueryCache().get<Issue>(hashKey(key));
+      // A partial PUT response cannot satisfy an outstanding detail invalidation.
+      if (context && query?.state.isInvalidated) context.refreshDetail = true;
+      qc.setQueryData<Issue>(key, (current) => {
+        // An offline write can outlive its detail. Never seed a missing detail
+        // or apply the old edit to a replacement query with the same key.
+        if (!query || !current) return undefined;
+        if (context && !pendingIssueEdits.get(query)?.includes(context)) return undefined;
+        // Returning the cached object would clear a pending invalidation.
+        if (!shouldAcceptServerRevision(current.revision, server.revision) ||
+            !acceptIssueDetailPatch(query, server.revision)) return undefined;
+        // UpdateIssue omits labels, reactions and detail-only fields. Preserve
+        // these just as the matching issue:updated event does.
+        return { ...current, ...server };
+      });
       if (wsId) {
         reconcileIssueFullSnapshotRevision(
           qc,
@@ -638,99 +747,79 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
         }
       }
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
-      qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
-      qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
+    onSettled: (server, _error, patch, context) => {
+      const key = issueKeys.detail(wsId, issueId);
+      const query = qc.getQueryCache().get<Issue>(hashKey(key));
+      // Only the query that held this edit can confirm it without a full read.
+      const previous = query && context && settleIssueEdit(qc, query, context, !server);
+      if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
+        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId), refetchType: "none" });
+        return;
+      }
+      // The last pending write will reconcile the detail. An earlier failure's
+      // refetch could otherwise replace a selection still being saved.
+      if (!server && query && pendingIssueEdits.has(query)) return;
+      const detail = query?.state;
+      const current = detail?.data;
+      const confirmed = wsId && patch.status !== undefined && Object.keys(patch).length === 1 &&
+        previous?.revision !== undefined && server?.revision !== undefined &&
+        server.id === issueId && server.revision === previous.revision + 1 &&
+        current?.revision === server.revision && current.status === server.status
+        ? { previous, server }
+        : undefined;
+
+      const newerRevision = syncIssueLists(qc, wsId, confirmed);
+      if (query && newerRevision !== undefined) requireIssueDetailRevision(qc, query, newerRevision);
+      const refreshDetail = query?.state.isInvalidated || context?.refreshDetail;
+      if (query && (query.state.fetchStatus !== "idle" || (refreshDetail && query.isActive()))) {
+        void refreshQuery(qc, key);
+      } else if (!confirmed || refreshDetail) {
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
     },
   });
 }
 
-/**
- * Attach a label to the issue. Caller already has the full Label object
- * from the picker, so we don't need to fetch it. Optimistic append to
- * `issue.labels[]`; on success, replace with server-returned full array
- * (handles ordering / dup safety).
- */
+function useIssueLabelMutation<T extends IssueLabelEdit>(
+  issueId: string,
+  action: "attachLabel" | "detachLabel",
+) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const key = issueKeys.detail(wsId, issueId);
+
+  return useSessionMutation({
+    mutationKey: [action, wsId, issueId] as const,
+    mutationFn: (edit: T) => "label" in edit
+      ? api.attachLabel(issueId, edit.label.id)
+      : api.detachLabel(issueId, edit.labelId),
+    onMutate: async (variables, session) => {
+      await qc.cancelQueries({ queryKey: key });
+      session.assertCurrentSession();
+      const edit = { ...variables };
+      updateIssueLabels(qc, key, edit, "apply");
+      return { key, edit };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx) updateIssueLabels(qc, ctx.key, ctx.edit, "rollback");
+    },
+    onSuccess: (server) => {
+      if (wsId) {
+        patchIssueLabels(qc, wsId, issueId, server.labels, server.issue_revision);
+      }
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: key });
+    },
+  });
+}
+
 export function useAttachLabel(issueId: string) {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-
-  return useSessionMutation({
-    mutationKey: ["attachLabel", issueId] as const,
-    mutationFn: ({ label }: { label: Label }) =>
-      api.attachLabel(issueId, label.id),
-    onMutate: async ({ label }, session) => {
-      const key = issueKeys.detail(wsId, issueId);
-      await qc.cancelQueries({ queryKey: key });
-      session.assertCurrentSession();
-      const prev = qc.getQueryData<Issue>(key);
-      if (prev) {
-        const existing = prev.labels ?? [];
-        // Skip dup append — the optimistic case must be idempotent because
-        // the picker can fire twice on rapid taps before the request lands.
-        if (!existing.some((l) => l.id === label.id)) {
-          qc.setQueryData<Issue>(key, {
-            ...prev,
-            labels: [...existing, label],
-          });
-        }
-      }
-      return { prev, key };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev !== undefined && ctx.key) {
-        qc.setQueryData(ctx.key, ctx.prev);
-      }
-    },
-    onSuccess: (server) => {
-      if (wsId) {
-        patchIssueLabels(qc, wsId, issueId, server.labels, server.issue_revision);
-      }
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
-    },
-  });
+  return useIssueLabelMutation<{ label: Label }>(issueId, "attachLabel");
 }
 
-/** Detach a label. Mirror of useAttachLabel — same invalidation surface. */
 export function useDetachLabel(issueId: string) {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-
-  return useSessionMutation({
-    mutationKey: ["detachLabel", issueId] as const,
-    mutationFn: ({ labelId }: { labelId: string }) =>
-      api.detachLabel(issueId, labelId),
-    onMutate: async ({ labelId }, session) => {
-      const key = issueKeys.detail(wsId, issueId);
-      await qc.cancelQueries({ queryKey: key });
-      session.assertCurrentSession();
-      const prev = qc.getQueryData<Issue>(key);
-      if (prev) {
-        const existing = prev.labels ?? [];
-        qc.setQueryData<Issue>(key, {
-          ...prev,
-          labels: existing.filter((l) => l.id !== labelId),
-        });
-      }
-      return { prev, key };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev !== undefined && ctx.key) {
-        qc.setQueryData(ctx.key, ctx.prev);
-      }
-    },
-    onSuccess: (server) => {
-      if (wsId) {
-        patchIssueLabels(qc, wsId, issueId, server.labels, server.issue_revision);
-      }
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
-    },
-  });
+  return useIssueLabelMutation<{ labelId: string }>(issueId, "detachLabel");
 }
 
 /**

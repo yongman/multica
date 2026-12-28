@@ -54,6 +54,8 @@ export function AttributeChip({
   if (onPress) {
     return (
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
         onPress={onPress}
         className={cn(containerClass, "active:bg-secondary")}
         hitSlop={4}

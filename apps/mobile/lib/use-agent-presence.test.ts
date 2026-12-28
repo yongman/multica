@@ -48,6 +48,25 @@ describe("presence clock", () => {
     vi.useRealTimers();
   });
 
+  it("shares one foreground timer until the last subscriber leaves", () => {
+    useWorkspacePresenceMap("workspace");
+    const removeFirst = clock.setup!();
+    useWorkspacePresenceMap("workspace");
+    cleanup = clock.setup!();
+    expect(vi.getTimerCount()).toBe(1);
+    removeFirst();
+    expect(clock.remove).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    clock.onAppState!("background");
+    expect(vi.getTimerCount()).toBe(0);
+    clock.onAppState!("active");
+    expect(vi.getTimerCount()).toBe(1);
+    cleanup();
+    cleanup = undefined;
+    expect(clock.remove).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("samples time on ticks and immediately on foreground recovery", () => {
     useWorkspacePresenceMap("workspace");
     cleanup = clock.setup!();

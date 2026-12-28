@@ -90,14 +90,26 @@ const runner = vi.hoisted(() => {
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
   ...runner.hooks,
+  memo: (component: unknown) => component,
 }));
 vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator", Pressable: "Pressable", RefreshControl: "RefreshControl", View: "View",
   Platform: platform,
 }));
-vi.mock("@shopify/flash-list", () => ({ FlashList: "FlashList" }));
+vi.mock("@shopify/flash-list", () => ({
+  FlashList: "FlashList",
+  useRecyclingState: (initial: () => unknown, deps: unknown[]) => {
+    const cell = runner.hooks.useMemo(() => ({ value: initial() }), deps);
+    const [, redraw] = runner.hooks.useState(0);
+    const set = runner.hooks.useCallback((value: unknown) => {
+      cell.value = value;
+      redraw((n) => n + 1);
+    }, [cell]);
+    return [cell.value, set];
+  },
+}));
 vi.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: [] }) }));
+vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: undefined }) }));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
 vi.mock("@/components/ui/button", () => ({ Button: "Button" }));
 vi.mock("./issue-header-card", () => ({ IssueHeaderCard: "IssueHeaderCard" }));
@@ -119,7 +131,10 @@ vi.mock("@/data/workspace-store", () => ({
 }));
 vi.mock("@/lib/use-color-scheme", () => ({ useColorScheme: () => ({ colorScheme: "light" }) }));
 vi.mock("@/lib/theme", () => ({ THEME: { light: {} } }));
-vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
+vi.mock("@/lib/i18n", () => {
+  const t = (key: string) => key;
+  return { useT: () => ({ t }) };
+});
 vi.mock("@/data/comment-select-store", () => ({
   useCommentSelectStore: Object.assign(
     (select: (state: unknown) => unknown) => select({ selectingId: null }),
@@ -177,6 +192,10 @@ function timeline(entries: TimelineEntry[], options: Partial<ComponentProps<type
     ListHeaderComponent: ReactElement<{ children: Element[] }>;
     ref: { current: { scrollToTop: () => void; scrollToEnd: () => void; scrollToIndex: () => void } };
     data: Item[];
+    keyExtractor: (item: Item) => string;
+    getItemType: (item: Item) => string;
+    maintainVisibleContentPosition: object;
+    onScrollBeginDrag: () => void;
     onScroll: (event: unknown) => void;
     initialScrollIndex?: number;
     renderItem: (info: { item: Item }) => ReactElement<{
@@ -199,6 +218,49 @@ describe("TimelineList", () => {
     lastViewed.mockReset();
     platform.OS = "android";
     vi.useRealTimers();
+  });
+
+  it("preserves the rendered description, children and row inputs across a status change", () => {
+    const issue = { id: "issue-1", identifier: "MUL-1", description: "Details", status: "in_review" } as Issue;
+    const before = timeline(threads, { issue });
+    const after = timeline(threads, { issue: { ...issue, status: "done" } });
+    const header = (list: typeof before) => list.ListHeaderComponent.props.children;
+    expect(header(after)[0]).not.toBe(header(before)[0]);
+    expect(header(after)[1]).toBe(header(before)[1]);
+    expect(header(after)[2]).toBe(header(before)[2]);
+    expect(after.data).toBe(before.data);
+    expect(after.renderItem).toBe(before.renderItem);
+    expect(after.keyExtractor).toBe(before.keyExtractor);
+    expect(after.onScroll).toBe(before.onScroll);
+    expect(after.onScrollBeginDrag).toBe(before.onScrollBeginDrag);
+    expect(after.maintainVisibleContentPosition).toBe(before.maintainVisibleContentPosition);
+    const edited = timeline(threads, { issue: { ...issue, description: "Edited" } });
+    expect(header(edited)[2]).not.toBe(header(after)[2]);
+  });
+
+  it("uses separate recycler pools and stable row keys for mixed timelines", () => {
+    lastViewed.mockReturnValue(threads[0]!.created_at);
+    const list = timeline([
+      { ...threads[0]!, resolved_at: "2026-11-15T19:00:00Z" }, ...threads.slice(1),
+      { ...root, type: "activity", id: "activity-1" },
+    ]);
+    expect(list.data.map(list.getItemType)).toEqual([
+      "resolved_comment", "divider", "comment", "expand", "comment", "comment", "comment", "activity",
+    ]);
+    expect(list.data.map(list.keyExtractor)).toEqual(list.ids);
+  });
+
+  it("keeps a stable scroll callback when new comments arrive and clears the chip at the bottom", () => {
+    const first = timeline([root]);
+    const scroll = (y: number) => first.onScroll({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 400 },
+    } });
+    scroll(0);
+    const updated = timeline([root, notice]);
+    expect(updated.onScroll).toBe(first.onScroll);
+    expect(updated.chip?.count).toBe(1);
+    scroll(500);
+    expect(timeline([root, notice]).chip).toBeUndefined();
   });
 
   it("puts children before the Android description and jumps across a header-only issue", () => {

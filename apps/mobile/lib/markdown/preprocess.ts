@@ -30,6 +30,10 @@ import {
 import type { Attachment } from "@multica/core/types";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { richFenceLanguage } from "@multica/core/markdown/fence";
+import { RenderCache } from "./render-cache";
+
+const stripped = new RenderCache<string>(128, 256_000);
+const processed = new RenderCache<string>(128, 256_000);
 
 // File-card line matcher, kept in sync with web's parser in
 // `packages/ui/markdown/file-cards.ts` (NEW_FILE_CARD_RE + FILE_CARD_URL_PATTERN):
@@ -85,6 +89,7 @@ function imageDestination(url: string): string {
 }
 
 function preprocessFileCards(input: string, attachments: readonly Attachment[] | undefined): string {
+  if (!input.includes("!file[")) return input;
   return input
     .split("\n")
     .map((line) => {
@@ -168,9 +173,9 @@ function stripHtmlOutsideCode(input: string): string {
 
 // Code ranges come from the same CommonMark parser split-markdown uses, so a
 // backtick inside raw HTML or an HTML block is not mistaken for a code span.
-function findCodeRanges(input: string): [number, number][] {
+function findCodeRanges(input: string, parsed?: ReturnType<typeof fromMarkdown>): [number, number][] {
   if (!/`|~{3}| {4}|\t/.test(input)) return [];
-  const tree = fromMarkdown(input);
+  const tree = parsed ?? fromMarkdown(input);
   type Node = typeof tree | (typeof tree.children)[number];
   const pending: Node[] = [tree];
   const ranges: [number, number][] = [];
@@ -209,16 +214,20 @@ function findCodeRanges(input: string): [number, number][] {
  * regex. Cannot handle nested tags with attributes containing `>`, but those
  * don't appear in our editor output.
  */
-export function stripHtml(input: string): string {
+export function stripHtml(input: string, parsed?: ReturnType<typeof fromMarkdown>): string {
   if (!input.includes("<")) return input;
+  const cached = stripped.get(input);
+  if (cached !== undefined) return cached;
   let out = "";
   let cursor = 0;
-  for (const [start, end] of findCodeRanges(input)) {
+  for (const [start, end] of findCodeRanges(input, parsed)) {
     if (start < cursor) continue;
     out += stripHtmlOutsideCode(input.slice(cursor, start)) + input.slice(start, end);
     cursor = end;
   }
-  return out + stripHtmlOutsideCode(input.slice(cursor));
+  out += stripHtmlOutsideCode(input.slice(cursor));
+  stripped.set(input, out);
+  return out;
 }
 
 export function preprocessMobileMarkdown(
@@ -226,8 +235,19 @@ export function preprocessMobileMarkdown(
   attachments?: readonly Attachment[],
 ): string {
   if (!input) return "";
-  const transform = (text: string) => preprocessTaskListStrikethrough(
-    preprocessFileCards(preprocessMentionShortcodes(stripHtml(text)), attachments),
+  // A file card can change between an image and a download link as attachment
+  // metadata arrives. Cache only transformations independent of that lookup.
+  if (attachments?.length && input.includes("!")) return transformMarkdown(input, attachments);
+  const cached = processed.get(input);
+  if (cached !== undefined) return cached;
+  const output = transformMarkdown(input);
+  processed.set(input, output);
+  return output;
+}
+
+function transformMarkdown(input: string, attachments?: readonly Attachment[]) {
+  const transform = (text: string, parsed?: ReturnType<typeof fromMarkdown>) => preprocessTaskListStrikethrough(
+    preprocessFileCards(preprocessMentionShortcodes(stripHtml(text, parsed)), attachments),
   );
   if (!/`{3}|~{3}/.test(input)) return transform(input);
   // Author scripts and diagram labels are source, not Markdown. Protect even
@@ -243,5 +263,7 @@ export function preprocessMobileMarkdown(
     output += transform(input.slice(cursor, start)) + input.slice(start, end);
     cursor = end;
   }
-  return output + transform(input.slice(cursor));
+  // Ordinary fenced code can reuse this tree for the HTML pass. Substrings
+  // around protected rich blocks have different offsets and need their own.
+  return cursor === 0 ? transform(input, tree) : output + transform(input.slice(cursor));
 }

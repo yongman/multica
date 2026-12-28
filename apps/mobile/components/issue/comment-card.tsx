@@ -21,7 +21,8 @@
  * when expanded the resolved indicator stays at the top of the body so the
  * user keeps the "this thread is resolved" signal even while reading.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRecyclingState } from "@shopify/flash-list";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -31,16 +32,15 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
-import type { Reaction, TimelineEntry } from "@multica/core/types";
+import type { Attachment, Reaction, TimelineEntry } from "@multica/core/types";
 import {
   commentLandingTarget,
   isDeletedComment,
 } from "@multica/core/issues/comment-deletion";
 import { Text } from "@/components/ui/text";
-import { ActorAvatar } from "@/components/ui/actor-avatar";
-import { useActorLookup } from "@/data/use-actor-name";
+import { ActorAvatar, useSharedActors } from "@/components/ui/actor-avatar";
 import { timeAgo } from "@/lib/time-ago";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Markdown } from "@/lib/markdown";
 import { CommentAttachmentList } from "@/components/issue/comment-attachment-list";
 import {
@@ -50,7 +50,6 @@ import {
 } from "@/data/mutations/issues";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { issueAttachmentsOptions } from "@/data/queries/issues";
 import { useFailedCommentsStore } from "@/data/stores/failed-comments-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
@@ -65,7 +64,8 @@ interface Props {
   entry: TimelineEntry;
   /** Flattened descendant replies. Rendered inline below the parent inside
    *  the same bubble, separated by a hairline divider. */
-  replies?: TimelineEntry[];
+  replies: TimelineEntry[];
+  attachments?: Attachment[];
   /** Plumbed through so each CommentBody can wire its reaction toggle to
    *  the correct issue's mutation key. */
   issueId: string;
@@ -80,9 +80,10 @@ interface Props {
   highlightedCommentId?: string | null;
 }
 
-export function CommentCard({
+export const CommentCard = memo(function CommentCard({
   entry,
-  replies = [],
+  replies,
+  attachments,
   issueId,
   issueIdentifier,
   highlightedCommentId,
@@ -93,19 +94,19 @@ export function CommentCard({
   // themselves be resolved (server enforces root-only), so the resolved flag
   // on the root is the single source of truth for this card.
   const resolved = !!entry.resolved_at;
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useRecyclingState(false, [entry.id]);
   // Highlight ring while a long-press action sheet is on screen — child
   // CommentBody flips this via onPressChange so the outer bubble shell can
   // visually bind the sheet to the targeted entry.
-  const [pressedEntryId, setPressedEntryId] = useState<string | null>(null);
+  const [pressedEntryId, setPressedEntryId] = useRecyclingState<string | null>(null, [entry.id]);
   const handlePressChange = useCallback(
     (entryId: string, pressed: boolean) => {
       setPressedEntryId((cur) => {
         if (pressed) return entryId;
         return cur === entryId ? null : cur;
-      });
+      }, true); // Only the border changes. Skip a parent list layout pass.
     },
-    [],
+    [setPressedEntryId],
   );
   const isHighlighted =
     pressedEntryId === entry.id ||
@@ -113,9 +114,9 @@ export function CommentCard({
   // Translucent primary-tinted background while ANY body inside this card
   // is in text-selection mode. Subtle visual cue that replaces the prior
   // Done pill — exit is via scroll / tab switch / selecting another body.
-  const selectingId = useCommentSelectStore((s) => s.selectingId);
-  const isSelectingHere =
-    selectingId === entry.id || replies.some((r) => r.id === selectingId);
+  const isSelectingHere = useCommentSelectStore((s) =>
+    !!s.selectingId && (s.selectingId === entry.id || replies.some((r) => r.id === s.selectingId)),
+  );
 
   // Inbox deep-link target inside a resolved thread expands automatically —
   // otherwise tapping a notification would just reveal a bar with no content
@@ -128,7 +129,7 @@ export function CommentCard({
   const [previousExpandTarget, setPreviousExpandTarget] = useState<typeof autoExpandTarget>(null);
   if (previousExpandTarget !== autoExpandTarget) {
     setPreviousExpandTarget(autoExpandTarget);
-    if (autoExpandTarget) setExpanded(true);
+    if (autoExpandTarget) setExpanded(true, true);
   }
 
   const visibleReplies = replies.filter((reply) => !isDeletedComment(reply));
@@ -169,7 +170,7 @@ export function CommentCard({
          *  body — mirrors web's muted resolved card visual. */}
         <View
           className={cn(
-            "min-w-0 max-w-full bg-surface-1 rounded-xl px-4 py-3 gap-3 border-2 border-transparent transition-colors",
+            "min-w-0 max-w-full bg-surface-1 rounded-xl px-4 py-3 gap-3 border-2 border-transparent",
             resolved && "opacity-70",
             isHighlighted && "border-primary/30",
             isSelectingHere && "bg-primary/5 border-primary/30",
@@ -184,6 +185,7 @@ export function CommentCard({
           ) : null}
           <CommentBody
             entry={entry}
+            attachments={attachments}
             issueId={issueId}
             issueIdentifier={issueIdentifier}
             onPressChange={handlePressChange}
@@ -197,21 +199,27 @@ export function CommentCard({
             <View key={reply.id} className="min-w-0 max-w-full border-t border-border/60 pt-3">
               <CommentBody
                 entry={reply}
+                attachments={attachments}
                 issueId={issueId}
                 issueIdentifier={issueIdentifier}
                 onPressChange={handlePressChange}
               />
-              <ReplyHighlightOverlay
-                active={highlightId === reply.id}
-              />
+              {highlightId === reply.id && <ReplyHighlightOverlay />}
             </View>
           ))}
         </View>
-        <RootHighlightOverlay active={highlightId === entry.id} />
+        {highlightId === entry.id && <RootHighlightOverlay />}
       </View>
     </View>
   );
-}
+}, (prev, next) =>
+  // Thread grouping creates new reply arrays even for untouched rows on append.
+  prev.entry === next.entry && prev.issueId === next.issueId &&
+  prev.issueIdentifier === next.issueIdentifier && prev.attachments === next.attachments &&
+  prev.highlightedCommentId === next.highlightedCommentId &&
+  prev.replies.length === next.replies.length &&
+  prev.replies.every((reply, index) => reply === next.replies[index]),
+);
 
 /**
  * Compact "thread is resolved" bar — substitutes the full card when a
@@ -232,7 +240,7 @@ function ResolvedThreadBar({
   replies: TimelineEntry[];
   onExpand: () => void;
 }) {
-  const { getName } = useActorLookup();
+  const { getName } = useSharedActors();
   const { t } = useT("issues");
   const { colorScheme } = useColorScheme();
   const mutedFg = THEME[colorScheme].mutedForeground;
@@ -313,7 +321,7 @@ function ResolvedIndicator({
   entry: TimelineEntry;
   onCollapse: () => void;
 }) {
-  const { getName } = useActorLookup();
+  const { getName } = useSharedActors();
   const { t } = useT("issues");
   const { colorScheme } = useColorScheme();
   const mutedFg = THEME[colorScheme].mutedForeground;
@@ -351,18 +359,17 @@ function ResolvedIndicator({
  * so we keep it constant at 2 and animate `opacity` 0→1→0. Same trick
  * for the wash. Single shared value, one animated style.
  */
-function RootHighlightOverlay({ active }: { active: boolean }) {
+function RootHighlightOverlay() {
   const progress = useSharedValue(0);
 
   useEffect(() => {
-    if (!active) return;
     // 700ms fade-in → 1800ms hold → 700ms fade-out. Matches web's
     // `transition-colors duration-700` + `setTimeout(2500)` timing.
     progress.value = withSequence(
       withTiming(1, { duration: 700 }),
       withDelay(1800, withTiming(0, { duration: 700 })),
     );
-  }, [active, progress]);
+  }, [progress]);
 
   const style = useAnimatedStyle(() => ({ opacity: progress.value }));
 
@@ -384,16 +391,15 @@ function RootHighlightOverlay({ active }: { active: boolean }) {
  * border — mirrors web's reply branch which applies only `bg-brand/5`
  * (packages/views/issues/components/comment-card.tsx:682).
  */
-function ReplyHighlightOverlay({ active }: { active: boolean }) {
+function ReplyHighlightOverlay() {
   const progress = useSharedValue(0);
 
   useEffect(() => {
-    if (!active) return;
     progress.value = withSequence(
       withTiming(1, { duration: 700 }),
       withDelay(1800, withTiming(0, { duration: 700 })),
     );
-  }, [active, progress]);
+  }, [progress]);
 
   const style = useAnimatedStyle(() => ({ opacity: progress.value }));
 
@@ -406,13 +412,15 @@ function ReplyHighlightOverlay({ active }: { active: boolean }) {
   );
 }
 
-function CommentBody({
+const CommentBody = memo(function CommentBody({
   entry,
+  attachments,
   issueId,
   issueIdentifier,
   onPressChange,
 }: {
   entry: TimelineEntry;
+  attachments?: Attachment[];
   issueId: string;
   issueIdentifier: string | undefined;
   onPressChange?: (entryId: string, pressed: boolean) => void;
@@ -425,23 +433,15 @@ function CommentBody({
   const isSelecting = useCommentSelectStore(
     (s) => s.selectingId === entry.id,
   );
-  const { getName } = useActorLookup();
+  const { getName } = useSharedActors();
   const userId = useAuthStore((s) => s.user?.id);
-  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const toggle = useToggleCommentReaction(issueId);
-  const qc = useQueryClient();
-  const createComment = useCreateComment(issueId);
   // Failed-comment state for THIS entry — undefined when the entry is a
   // normal server-backed comment OR an in-flight optimistic. Only set when
   // the matching `useCreateComment` mutation errored and the entry was
   // intentionally left in the cache to surface inline retry.
   const { t } = useT("issues");
   const failed = useFailedCommentsStore((s) => s.failed[entry.id]);
-  // Same query as IssueDescription — TanStack dedupes so this fires once
-  // per issue regardless of how many comments need to resolve attachments.
-  const { data: attachments } = useQuery(
-    issueAttachmentsOptions(wsId, issueId),
-  );
 
   const name =
     entry.actor_name ||
@@ -474,24 +474,6 @@ function CommentBody({
     [reactions, userId, toggle, entry.id],
   );
 
-  const handleRetry = useCallback(() => {
-    if (!failed || !wsId) return;
-    // Remove the stale optimistic + failed marker BEFORE re-firing so the
-    // mutation's own optimistic insert lands on a clean slate instead of
-    // creating a duplicate row. The new attempt mints a fresh optimistic id.
-    discardFailedComment(qc, wsId, issueId, entry.id);
-    createComment.mutate({
-      content: failed.content,
-      parentId: failed.parentId,
-      attachmentIds: failed.attachmentIds,
-    });
-  }, [failed, qc, wsId, issueId, entry.id, createComment]);
-
-  const handleDiscard = useCallback(() => {
-    if (!wsId) return;
-    discardFailedComment(qc, wsId, issueId, entry.id);
-  }, [qc, wsId, issueId, entry.id]);
-
   // Per-comment attachments render in two complementary places:
   //   - inline via the markdown renderer when the content references
   //     them with `![](url)` (typical for web/desktop comments authored
@@ -511,7 +493,7 @@ function CommentBody({
   // + handles + Copy/Look Up callout. The outer bubble shell carries a
   // translucent primary-tint background as the mode cue (no Done pill).
   // Exit: scroll the timeline, leave the issue, or long-press another body.
-  const longPress = useCommentLongPress(entry, issueId, issueIdentifier);
+  const longPress = useCommentLongPress(entry, issueId, issueIdentifier, name, toggle);
   const { colorScheme } = useColorScheme();
 
   useEffect(() => {
@@ -571,11 +553,7 @@ function CommentBody({
         content={entry.content}
       />
       {failed ? (
-        <FailedActions
-          error={failed.error}
-          onRetry={handleRetry}
-          onDiscard={handleDiscard}
-        />
+        <FailedActions issueId={issueId} commentId={entry.id} />
       ) : (
         <ReactionBar
           reactions={reactions}
@@ -593,7 +571,7 @@ function CommentBody({
       {body}
     </Pressable>
   );
-}
+});
 
 /**
  * Inline retry strip shown beneath a failed optimistic comment body. Sits
@@ -602,18 +580,29 @@ function CommentBody({
  * error surface (no parallel toast), so the user always lands on the row
  * they typed if they come back later.
  */
-function FailedActions({
-  error,
-  onRetry,
-  onDiscard,
-}: {
-  error: string;
-  onRetry: () => void;
-  onDiscard: () => void;
-}) {
+function FailedActions({ issueId, commentId }: { issueId: string; commentId: string }) {
   const { colorScheme } = useColorScheme();
   const { t } = useT("issues");
   const destructive = THEME[colorScheme].destructive;
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const qc = useQueryClient();
+  const createComment = useCreateComment(issueId);
+  const failed = useFailedCommentsStore((s) => s.failed[commentId]);
+  if (!failed) return null;
+
+  const onDiscard = () => {
+    if (wsId) discardFailedComment(qc, wsId, issueId, commentId);
+  };
+  const onRetry = () => {
+    if (!wsId) return;
+    // Remove the failed optimistic row before the new attempt inserts its own.
+    onDiscard();
+    createComment.mutate({
+      content: failed.content,
+      parentId: failed.parentId,
+      attachmentIds: failed.attachmentIds,
+    });
+  };
   return (
     <View className="flex-row items-center gap-2 mt-0.5">
       <Ionicons name="alert-circle" size={14} color={destructive} />
@@ -621,7 +610,7 @@ function FailedActions({
         className="flex-1 text-xs text-destructive"
         numberOfLines={1}
       >
-        {error || t("failed.send")}
+        {failed.error || t("failed.send")}
       </Text>
       <Pressable
         onPress={onRetry}

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   IssueWakeupSchema,
-  SearchIssuesResponseSchema,
   WakeupConditionSchema,
 } from "@multica/core/api/schemas";
 import type { IssueWakeupInput } from "@multica/core/types";
@@ -12,7 +11,7 @@ import { api } from "@/data/api";
 import { followupEvent, type FollowupActor } from "@/data/automation";
 import { agentListOptions } from "@/data/queries/agents";
 import { memberListOptions } from "@/data/queries/members";
-import { automationOptions } from "@/data/queries/automation";
+import { automationOptions, wakeupIssueSearchOptions } from "@/data/queries/automation";
 import { useT } from "@/lib/i18n";
 import {
   canShowAutomationData,
@@ -164,12 +163,7 @@ export function CreateFollowup({
   const members = useQuery(memberListOptions(ws));
   const sourceAgents = (sources.data ?? []).filter((row) => !row.archived_at);
   const agentOptions = sourceAgents.map((row): [string, string] => [row.id, row.name]);
-  const params = new URLSearchParams({ q: search, include_closed: "false", limit: "20" });
-  const results = useQuery({
-    ...automationOptions(ws, `/api/issues/search?${params}`, SearchIssuesResponseSchema),
-    enabled: !!search,
-    refetchInterval: false,
-  });
+  const results = useQuery(wakeupIssueSearchOptions(ws, search));
   const issues =
     results.data?.issues.filter(
       (row) => row.workspace_id === ws && !["done", "cancelled"].includes(row.status),

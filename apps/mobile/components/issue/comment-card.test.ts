@@ -25,8 +25,15 @@ const selection = vi.hoisted(() => ({
   params: { id: "issue", commentId: "nested" },
   timeline: { data: [] } as { data?: TimelineEntry[]; isPending?: boolean; isError?: boolean },
 }));
+type CardProps = React.ComponentProps<typeof CommentCard>;
+const memo = vi.hoisted(() => ({ compare: undefined as ((a: CardProps, b: CardProps) => boolean) | undefined }));
+vi.mock("@shopify/flash-list", () => ({ useRecyclingState: (initial: unknown) => [initial, vi.fn()] }));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
+  memo: (component: unknown, compare: typeof memo.compare) => {
+    if (compare) memo.compare = compare;
+    return component;
+  },
   useState: (initial: unknown) => [initial, vi.fn()],
   useEffect: vi.fn(),
   useLayoutEffect: (effect: () => void) => effect(),
@@ -73,8 +80,7 @@ vi.mock("@tanstack/react-query", () => ({
   }),
 }));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
-vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: "ActorAvatar" }));
-vi.mock("@/data/use-actor-name", () => ({ useActorLookup: () => ({ getName: () => "Author" }) }));
+vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: "ActorAvatar", useSharedActors: () => ({ getName: () => "Author" }) }));
 vi.mock("@/lib/markdown", () => ({ Markdown: "Markdown" }));
 vi.mock("@/components/issue/comment-attachment-list", () => ({ CommentAttachmentList: "CommentAttachmentList" }));
 vi.mock("@/data/mutations/issues", () => ({
@@ -145,6 +151,24 @@ function renderBody(id: string, parent = root) {
   const body = find(card, (node) => node.props.entry?.id === id)!;
   return (body.type as (props: unknown) => Element)(body.props);
 }
+
+it("skips untouched threads on append and refreshes changed replies, selections and attachments", () => {
+  const props = { entry: root, replies, issueId: "issue", issueIdentifier: undefined };
+  expect(memo.compare!(props, { ...props, replies: [...replies] })).toBe(true);
+  expect(memo.compare!(props, { ...props, replies: [replies[0]!, { ...replies[1]!, content: "edited" }] })).toBe(false);
+  expect(memo.compare!(props, { ...props, highlightedCommentId: "nested" })).toBe(false);
+  expect(memo.compare!(props, { ...props, attachments: [] })).toBe(false);
+  expect(memo.compare!(props, { ...props, issueId: "other" })).toBe(false);
+});
+
+it("only mounts an animated overlay for the targeted reply", () => {
+  const props = { entry: root, replies, issueId: "issue", issueIdentifier: undefined };
+  const overlay = (node: Element) => typeof node.type === "function" && node.type.name.endsWith("HighlightOverlay");
+  expect(find(CommentCard(props) as Element, overlay)).toBeUndefined();
+  const highlighted = CommentCard({ ...props, highlightedCommentId: "nested" }) as Element;
+  const type = find(highlighted, overlay)?.type;
+  expect(typeof type === "function" && type.name).toBe("ReplyHighlightOverlay");
+});
 
 describe("comment long-press actions", () => {
   beforeEach(() => {

@@ -19,16 +19,16 @@
  *   5. Coalesce ×N chip when `coalesced_count > 1`, except `task_completed` /
  *      `task_failed` which already bake the count into their phrase.
  */
+import { memo } from "react";
 import { View } from "react-native";
 import Svg, { Line, Rect } from "react-native-svg";
 import type { IssuePriority, TimelineEntry } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { StatusIcon } from "@/components/ui/status-icon";
 import { PriorityIcon } from "@/components/ui/priority-icon";
-import { ActorAvatar } from "@/components/ui/actor-avatar";
+import { ActorAvatar, useSharedActors } from "@/components/ui/actor-avatar";
 import { formatActivity } from "@/lib/format-activity";
 import { timeAgo } from "@/lib/time-ago";
-import { useActorLookup } from "@/data/use-actor-name";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
 import type { IssueStatusCatalog } from "@/lib/issue-status";
 import { useColorScheme } from "@/lib/use-color-scheme";
@@ -117,8 +117,8 @@ function LeadIcon({
   );
 }
 
-export function ActivityRow({ entry }: { entry: TimelineEntry }) {
-  const { getName } = useActorLookup();
+export const ActivityRow = memo(function ActivityRow({ entry }: { entry: TimelineEntry }) {
+  const { getName } = useSharedActors();
   const catalog = useIssueStatuses();
   const { colorScheme } = useColorScheme();
   const mutedFg = THEME[colorScheme].mutedForeground;
@@ -163,4 +163,4 @@ export function ActivityRow({ entry }: { entry: TimelineEntry }) {
       </Text>
     </View>
   );
-}
+});

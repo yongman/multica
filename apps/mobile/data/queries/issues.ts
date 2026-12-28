@@ -6,10 +6,13 @@
  * sit under the `issues/<wsId>` prefix — WS handlers can invalidate the
  * whole subtree with one call when needed.
  */
-import { queryOptions } from "@tanstack/react-query";
+import type { Issue } from "@multica/core/types";
+import { queryOptions, replaceEqualDeep, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/data/api";
+import { hasPendingLabels } from "@/data/issue-edit";
+import { recordIssueDetailRead } from "@/data/realtime/issue-ws-updaters";
 import { issueKeys } from "./issue-keys";
-import { fetchAllIssues } from "./all-issues";
+import { fetchAllIssues, fetchIssuePage } from "./all-issues";
 
 export { issueKeys } from "./issue-keys";
 
@@ -25,14 +28,44 @@ export { issueKeys } from "./issue-keys";
 export const issueListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: issueKeys.list(wsId),
-    queryFn: ({ signal }) => fetchAllIssues(wsId, {}, signal),
+    queryFn: ({ client, signal }) => fetchAllIssues(client, wsId, {}, signal),
     enabled: !!wsId,
   });
+
+export function searchIssues(
+  client: QueryClient,
+  wsId: string | null,
+  params: Parameters<typeof api.searchIssues>[0],
+  signal: AbortSignal,
+) {
+  return fetchIssuePage(client, wsId, signal, () => api.searchIssues(params, { signal }));
+}
 
 export const issueDetailOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.detail(wsId, id),
-    queryFn: ({ signal }) => api.getIssue(id, { signal }),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const issue = await api.getIssue(id, { signal });
+      if (!signal.aborted) recordIssueDetailRead(client, queryKey, issue);
+      return issue;
+    },
+    // Compare at cache commit time. A realtime update can overtake a pull,
+    // and a GET at the same revision can still supply detail-only fields.
+    structuralSharing: (previous, incoming) => {
+      const current = previous as Issue | undefined;
+      const next = incoming as Issue;
+      if (current?.revision !== undefined && next.revision !== undefined &&
+          current.workspace_id === next.workspace_id && current.id === next.id &&
+          next.revision < current.revision) {
+        return current;
+      }
+      const shared = replaceEqualDeep(previous, next);
+      // An identical server snapshot still confirms optimistic membership.
+      if (current?.labels !== next.labels && hasPendingLabels(current?.labels)) {
+        return { ...shared, labels: next.labels };
+      }
+      return shared;
+    },
     enabled: !!wsId && !!id,
   });
 
@@ -40,7 +73,10 @@ export const issueDetailOptions = (wsId: string | null, id: string) =>
 export const childIssuesOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.children(wsId, id),
-    queryFn: async ({ signal }) => (await api.listChildIssues(id, { signal })).issues,
+    queryFn: async ({ client, signal }) => {
+      const page = await fetchIssuePage(client, wsId, signal, () => api.listChildIssues(id, { signal }));
+      return page.issues;
+    },
     enabled: !!wsId && !!id,
     refetchOnMount: "always",
   });
@@ -87,10 +123,6 @@ export const issueTasksOptions = (wsId: string | null, id: string) =>
  * mobile markdown renderer reads this list to resolve `mc://file/<id>`
  * URIs in image markdown to a real HTTPS `download_url` that iOS can
  * actually load — see `lib/markdown/markdown-image.tsx`.
- *
- * TanStack Query dedupes the request across concurrent callers, so it's
- * safe for both IssueDescription and CommentCard to fetch the same
- * issue's attachments — only one network request fires.
  */
 export const issueAttachmentsOptions = (wsId: string | null, id: string) =>
   queryOptions({

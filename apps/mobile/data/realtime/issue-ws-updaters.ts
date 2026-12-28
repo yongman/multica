@@ -5,7 +5,14 @@
  * My Issues stores one Issue array per scope/filter and patches all matching keys;
  * the workspace list stores a single client-filtered Issue array.
  */
-import type { QueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type Query,
+  type QueryCache,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import type {
   Comment,
   Issue,
@@ -15,6 +22,7 @@ import type {
   TimelineEntry,
 } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { shouldAcceptServerRevision } from "@/data/revision";
 import { patchGroupedIssueLabels } from "./issue-group-refresh";
 import { refreshQuery } from "./query-refresh";
 
@@ -106,19 +114,111 @@ function acceptsRevision(current: number | undefined, incoming: number | undefin
 
 // Issue detail cache (single Issue per id)
 
+// The cached revision is enough until a row reveals a newer snapshot. Keep
+// that requirement on the exact query, even if the source page goes away.
+type PendingDetail = { maxObservedRevision: number; readRevision?: number };
+const pendingDetails = new WeakMap<Query<Issue>, PendingDetail>();
+const watchedCaches = new WeakSet<QueryCache>();
+
+// Structural sharing may retain a newer WS patch in place of an older GET.
+// Compare the actual response at commit, before retiring the requirement.
+export function recordIssueDetailRead(qc: QueryClient, key: QueryKey, issue: Issue) {
+  const query = qc.getQueryCache().get<Issue>(hashKey(key));
+  if (!query) return;
+  const pending = pendingDetails.get(query);
+  if (!pending) return;
+  const current = query.state.data;
+  pending.readRevision = current?.id === issue.id && current.workspace_id === issue.workspace_id
+    ? issue.revision
+    : undefined;
+}
+
+function preservePendingDetailRefresh(event: QueryCacheNotifyEvent) {
+  if (event.type !== "updated") return;
+  const { query, action } = event;
+  if (action.type !== "success" && action.type !== "setState") return;
+  const pending = pendingDetails.get(query);
+  if (!pending) return;
+
+  // Manual patches reset invalidation, as can restoring a cancelled fetch.
+  // Only a completed detail read can supply all the missing fields.
+  if (action.type === "success" && !action.manual &&
+      acceptsRevision(pending.maxObservedRevision, pending.readRevision)) {
+    pendingDetails.delete(query);
+  } else {
+    query.invalidate();
+  }
+}
+
+/** Return whether an active detail needs a new read for this revision. */
+export function requireIssueDetailRevision(qc: QueryClient, query: Query<Issue>, revision: number) {
+  const pending = pendingDetails.get(query);
+  if (pending && pending.maxObservedRevision >= revision) {
+    return pending.maxObservedRevision === revision && query.state.fetchStatus === "idle";
+  }
+  pendingDetails.set(query, { maxObservedRevision: revision });
+  const cache = qc.getQueryCache();
+  if (!watchedCaches.has(cache)) {
+    watchedCaches.add(cache);
+    cache.subscribe(preservePendingDetailRefresh);
+  }
+  query.invalidate();
+  return true;
+}
+
+/** A partial WS or PUT snapshot can raise a pending revision, never lower it. */
+export function acceptIssueDetailPatch(query: Query<Issue> | undefined, revision: number | undefined) {
+  const pending = query && pendingDetails.get(query);
+  if (!pending) return true;
+  if (revision === undefined || revision < pending.maxObservedRevision) return false;
+  pending.maxObservedRevision = revision;
+  return true;
+}
+
+/** A list row can prove detail is stale, but cannot replace detail-only fields. */
+export function refreshStaleIssueDetail(
+  qc: QueryClient,
+  wsId: string | null,
+  row: Pick<Issue, "id" | "workspace_id" | "revision">,
+) {
+  if (!wsId || row.workspace_id !== wsId || row.revision === undefined) return;
+  const key = issueKeys.detail(wsId, row.id);
+  const query = qc.getQueryCache().get<Issue>(hashKey(key));
+  const detail = query?.state.data;
+  if (!query || !detail || detail.id !== row.id || detail.workspace_id !== wsId ||
+      !shouldAcceptServerRevision(detail.revision, row.revision)) return;
+
+  const revision = row.revision;
+  if (!query.isActive() && query.state.fetchStatus === "idle") {
+    requireIssueDetailRevision(qc, query, revision);
+    return;
+  }
+  // The screen's listener can still apply this same event synchronously.
+  // Only replace an overlapping read if the detail is still behind.
+  void Promise.resolve().then(() => {
+    if (qc.getQueryCache().get(query.queryHash) === query &&
+        shouldAcceptServerRevision(query.state.data?.revision, revision) &&
+        requireIssueDetailRevision(qc, query, revision)) {
+      void refreshQuery(qc, key);
+    }
+  });
+}
+
 export function patchIssueDetail(
   qc: QueryClient,
   wsId: string,
   partial: Partial<Issue> & { id: string },
 ) {
+  const key = issueKeys.detail(wsId, partial.id);
+  const query = qc.getQueryCache().get<Issue>(hashKey(key));
   if (partial.revision === undefined) {
-    qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, partial.id) });
+    qc.invalidateQueries({ queryKey: key });
   }
-  qc.setQueryData<Issue>(issueKeys.detail(wsId, partial.id), (old) =>
-    old && acceptsRevision(old.revision, partial.revision)
-      ? { ...old, ...partial }
-      : old,
-  );
+  const current = query?.state.data;
+  if (current && acceptsRevision(current.revision, partial.revision) &&
+      acceptIssueDetailPatch(query, partial.revision)) {
+    qc.setQueryData<Issue>(key, { ...current, ...partial });
+  }
   reconcileIssueFullSnapshotRevision(qc, wsId, partial.id, partial.revision);
 }
 
@@ -600,9 +700,12 @@ export function patchIssueLabels(
     issue.id === issueId && acceptsRevision(issue.revision, issueRevision)
       ? { ...issue, labels }
       : issue;
-  qc.setQueryData<Issue>(issueKeys.detail(wsId, issueId), (old) =>
-    old ? applyLabels(old) : old,
-  );
+  const key = issueKeys.detail(wsId, issueId);
+  const detail = qc.getQueryCache().get<Issue>(hashKey(key));
+  const invalidated = detail?.state.isInvalidated;
+  qc.setQueryData<Issue>(key, (old) => old && applyLabels(old));
+  // A labels-only patch cannot satisfy a pending detail refresh.
+  if (invalidated) detail.invalidate();
   qc.setQueriesData<Issue[]>({ queryKey: issueKeys.myAll(wsId) }, (old) =>
     old?.map(applyLabels),
   );

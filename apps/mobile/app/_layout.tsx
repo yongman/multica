@@ -18,7 +18,7 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { SessionActivityBoundary } from "@/components/auth/session-activity-boundary";
 import { LightboxProvider, prewarmHighlighter } from "@/lib/markdown";
 import { NAV_THEME } from "@/lib/theme";
-import { useColorScheme } from "@/lib/use-color-scheme";
+import { hydrateThemePreference, useColorScheme } from "@/lib/use-color-scheme";
 import { MobileI18nProvider } from "@/lib/i18n";
 import { useServerConfigStore } from "@/data/server-config-store";
 import { ServerSettings } from "@/components/auth/server-settings";
@@ -92,6 +92,7 @@ function AuthInitializer({ children }: { children: React.ReactNode }) {
 
 export default function RootLayout() {
   const { colorScheme, isDarkColorScheme } = useColorScheme();
+  useEffect(() => { void hydrateThemePreference(); }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <MobileI18nProvider>

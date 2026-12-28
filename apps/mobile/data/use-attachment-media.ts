@@ -8,10 +8,10 @@ export function useAttachmentMedia(source: string) {
     queryKey: ["attachment-media", id],
     queryFn: ({ signal }) => freshAttachmentUrl(source, false, signal),
     enabled: !!id,
-    // Proxy capabilities expire after 60s. Refresh on reuse and foreground;
+    // Proxy capabilities expire after 60s. Refresh stale entries and on foreground;
     // already-decoded images do not need a timer or another byte download.
     staleTime: 30_000,
-    refetchOnMount: "always",
+    refetchOnMount: true,
     refetchOnWindowFocus: "always",
   });
   return { uri: id ? query.data : source, refetch: query.refetch };

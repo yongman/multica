@@ -35,6 +35,7 @@ vi.mock("@/data/workspace-store", () => ({
 vi.mock("@tanstack/react-query", () => ({
   queryOptions: (options: unknown) => options,
   useQuery: () => ({ data: [] }),
+  useQueryClient: vi.fn(),
 }));
 vi.mock("@/data/stores/mention-draft-store", async (original) => {
   const { useMentionDraftStore: store, mentionsFor } = await original<typeof import("@/data/stores/mention-draft-store")>();

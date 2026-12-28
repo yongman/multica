@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment } from "@multica/core/types";
-import { Alert } from "react-native";
+import { useEffect } from "react";
+import { Alert, Image } from "react-native";
 import { freshAttachmentUrl } from "@/data/attachment-media";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 
@@ -43,6 +44,7 @@ vi.mock("@/data/use-attachment-media", () => ({
 }));
 
 import { preprocessMobileMarkdown } from "./preprocess";
+import * as preprocess from "./preprocess";
 import { splitMarkdown } from "./split-markdown";
 import { ImageSequenceProvider } from "./image-sequence";
 import { MarkdownImage } from "./markdown-image";
@@ -69,6 +71,38 @@ beforeEach(() => {
 // Follow real parsing, provider values and press/open callbacks. Native leaves
 // and hooks are stubbed; this does not render React Native or simulate swipes.
 describe("mobile Markdown image sequence wiring", () => {
+  it("skips HTML preprocessing for code without image references", () => {
+    const strip = vi.spyOn(preprocess, "stripHtml");
+    const blocks = [{ content: "```ts\nconst smaller = a < b;\n```" }];
+    expect(ImageSequenceProvider({ blocks, children: null }).props.value).toEqual([]);
+    expect(strip).not.toHaveBeenCalled();
+    strip.mockRestore();
+  });
+
+  it("reuses measured dimensions when a cell comes back and isolates the next source", () => {
+    const lightbox = LightboxProvider({ children: null });
+    state.contexts.set(lightbox.type, lightbox.props.value);
+    const uri = "https://cdn.example/measured.png";
+    vi.mocked(useEffect).mockImplementationOnce((effect) => { effect(); });
+    MarkdownImage({ uri });
+    const success = vi.mocked(Image.getSize).mock.calls[0]![1]!;
+    success(400, 200);
+    vi.mocked(useEffect).mockImplementationOnce((effect) => { effect(); });
+    const measured = MarkdownImage({ uri });
+    expect(measured.props.children.props.children.props.style.aspectRatio).toBe(2);
+    expect(Image.getSize).toHaveBeenCalledOnce();
+    const fresh = MarkdownImage({ uri: "https://cdn.example/other.png" });
+    expect(fresh.props.children.props.children.props.style.aspectRatio).toBe(16 / 9);
+  });
+
+  it("reclassifies a file card after attachment metadata arrives", () => {
+    const source = `!file[report](${attachment.markdown_url})`;
+    const parse = (attachments: Attachment[]) => splitMarkdown(preprocessMobileMarkdown(source, attachments));
+    expect(parse([])[0]?.type).toBe("prose");
+    expect(parse([attachment])[0]?.type).toBe("image");
+    expect(parse([])[0]?.type).toBe("prose");
+  });
+
   it.each([
     ["Unicode", "![middle](https://cdn.example/图.png)", "https://cdn.example/%E5%9B%BE.png", []],
     ["angle URL with space", "![middle](<https://cdn.example/a b.png>)", "https://cdn.example/a%20b.png", []],

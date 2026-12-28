@@ -46,6 +46,7 @@ import {
   CODE_BLOCK_TEXT_CLASS,
 } from "./tokens";
 import {
+  cachedHighlight,
   highlight,
   resolveLang,
   SHIKI_THEME_DARK,
@@ -84,20 +85,24 @@ export function CodeBlock({ code, lang, selectable = true, showHeader = true }: 
     highlighted.lang === resolvedLang &&
     highlighted.theme === theme
       ? highlighted.lines
-      : null;
+      : resolvedLang && cachedHighlight(code, resolvedLang, theme);
 
   useEffect(() => {
-    if (!resolvedLang) return;
+    if (!resolvedLang || lines) return;
     let cancelled = false;
-    void highlight(code, resolvedLang, theme).then((result) => {
-      if (!cancelled && result) {
-        setHighlighted({ code, lang: resolvedLang, theme, lines: result });
-      }
-    });
+    // A cell recycled during a fling can disappear before tokenization starts.
+    const idle = requestIdleCallback(() => {
+      void highlight(code, resolvedLang, theme).then((result) => {
+        if (!cancelled && result) {
+          setHighlighted({ code, lang: resolvedLang, theme, lines: result });
+        }
+      });
+    }, { timeout: 500 });
     return () => {
       cancelled = true;
+      cancelIdleCallback(idle);
     };
-  }, [code, resolvedLang, theme]);
+  }, [code, resolvedLang, theme, lines]);
 
   return (
     <View className={CODE_BLOCK_CONTAINER_CLASS}>

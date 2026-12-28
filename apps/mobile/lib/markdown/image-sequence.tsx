@@ -51,9 +51,14 @@ export function ImageSequenceProvider({
   const uris = useMemo(
     () =>
       collectImageSequence(
-        blocks.map((block) =>
-          block?.content ? { ...block, content: stripHtml(block.content) } : block,
-        ),
+        blocks.map((block) => {
+          const text = block?.content;
+          if (!text || !text.includes("<")) return block;
+          // Plain technical comments can contain code and angle brackets.
+          // Only strip HTML when it could affect a reference or attachment.
+          if (!block.attachments?.length && !text.includes("!") && !/<img\b/i.test(text)) return block;
+          return { ...block, content: stripHtml(text) };
+        }),
       ).map((item) => {
         // An unmatched image file card renders as a Markdown image, whose
         // destination is normalized like any other.

@@ -32,6 +32,9 @@ import { useLightbox } from "./lightbox-provider";
 import { useImageSequence } from "./image-sequence";
 import { attachmentSource } from "@/lib/attachment-source";
 import { useAttachmentMedia } from "@/data/use-attachment-media";
+import { RenderCache } from "./render-cache";
+
+const aspectRatios = new RenderCache<number>(256, 64_000);
 
 interface Props {
   uri: string;
@@ -42,37 +45,39 @@ interface Props {
 export function MarkdownImage({ uri, attachments }: Props) {
   const { open } = useLightbox();
   const sequence = useImageSequence();
-  const [aspect, setAspect] = useState<number | null>(null);
+  const [measured, setMeasured] = useState<{ source: string; ratio: number } | null>(null);
 
   const source = useMemo(() => attachmentSource(uri, attachments), [uri, attachments]);
   const { uri: resolvedUri, refetch } = useAttachmentMedia(source);
+  const aspect = measured?.source === source ? measured.ratio : aspectRatios.get(source);
   const retried = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!resolvedUri) return;
+    if (!resolvedUri || aspect !== undefined) return;
     let cancelled = false;
     RNImage.getSize(
       resolvedUri,
       (w, h) => {
         if (cancelled || !w || !h) return;
-        setAspect(w / h);
+        aspectRatios.set(source, w / h);
+        setMeasured({ source, ratio: w / h });
       },
       () => {
         // Network failure / decode failure / 404 / unknown URI scheme
         // (e.g. unresolved mc://) — keep the 16:9 fallback so the slot
         // still shows the muted background instead of collapsing.
-        if (!cancelled) setAspect(16 / 9);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [resolvedUri]);
+  }, [source, resolvedUri, aspect]);
 
   return (
     <Pressable className="min-w-0 max-w-full" onPress={() => open(source, sequence)}>
       <View className="rounded-lg overflow-hidden bg-muted">
         <ExpoImage
+          recyclingKey={source}
           source={resolvedUri ? { uri: resolvedUri } : undefined}
           style={{ width: "100%", aspectRatio: aspect ?? 16 / 9 }}
           contentFit="contain"

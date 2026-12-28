@@ -24,7 +24,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type {
@@ -45,7 +45,7 @@ import {
   selectViewedIssueIds,
   useViewedIssuesStore,
 } from "@/data/viewed-issues-store";
-import { issueDetailOptions } from "@/data/queries/issues";
+import { issueDetailOptions, searchIssues } from "@/data/queries/issues";
 import { issueColumnCategory } from "@/lib/issue-status";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
 import { projectStatusLabel } from "@/lib/project-status";
@@ -310,6 +310,7 @@ interface SearchResultsState {
 const EMPTY_RESULTS: SearchResultsState = { issues: [], projects: [] };
 
 export default function SearchModal() {
+  const client = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const slug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useT("issues");
@@ -338,15 +339,13 @@ export default function SearchModal() {
     [recentQueries],
   );
 
-  // Cleanup pending debounce + abort on unmount. Without this, navigating
-  // away mid-request leaves a dangling timeout + an in-flight fetch whose
-  // setState would warn against an unmounted component.
+  // Discard pending work when leaving this workspace or closing the modal.
   useEffect(() => {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (abortRef.current) abortRef.current.abort();
     };
-  }, []);
+  }, [wsId]);
 
   const runSearch = useCallback((q: string) => {
     // Race-correctness: clear the pending debounce AND abort any in-flight
@@ -369,9 +368,11 @@ export default function SearchModal() {
       abortRef.current = controller;
       try {
         const [issueRes, projectRes] = await Promise.all([
-          api.searchIssues(
+          searchIssues(
+            client,
+            wsId,
             { q: q.trim(), limit: ISSUE_LIMIT, include_closed: true },
-            { signal: controller.signal },
+            controller.signal,
           ),
           api.searchProjects(
             { q: q.trim(), limit: PROJECT_LIMIT, include_closed: true },
@@ -389,7 +390,7 @@ export default function SearchModal() {
         if (!controller.signal.aborted) setIsLoading(false);
       }
     }, DEBOUNCE_MS);
-  }, []);
+  }, [client, wsId]);
 
   const handleChange = useCallback(
     (value: string) => {
