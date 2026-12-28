@@ -1,24 +1,10 @@
 import { getServerConfig } from "@/data/server-config-store";
-/**
- * Project detail screen. Single column, scrolling:
- *
- *   Header card (icon + title + description, tap → edit)
- *   Properties section (Status / Priority / Lead — tap chip → picker)
- *   Resources section (read-only by default, "Add" button → resource form)
- *   Related issues (collapsible workflow-ordered status groups)
- *
- * Per-record realtime: `useProjectRealtime(id, onDeleted=back)` subscribes
- * to `project:updated` (full replace) and `project:deleted` (pop back).
- *
- * Right-top "…" menu (ActionSheetIOS) → Edit / Delete. Delete asks for
- * confirmation via `Alert.alert` per iOS HIG (destructive actions need
- * a second tap).
- */
 import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Linking,
+  Platform,
   RefreshControl,
   ScrollView,
   View,
@@ -32,6 +18,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProjectChat } from "@/components/project/project-chat";
 import { ProjectHeaderCard } from "@/components/project/project-header-card";
+import { ProjectInfo } from "@/components/project/project-info";
 import { ProjectPropertiesSection } from "@/components/project/project-properties-section";
 import { ProjectRelatedIssues } from "@/components/project/project-related-issues";
 import { ProjectResourcesSection } from "@/components/project/project-resources-section";
@@ -237,6 +224,7 @@ export default function ProjectDetail() {
         />
       ) : (
         <ScrollView
+          key={Platform.OS === "android" ? `${wsId}:${id}` : undefined}
           contentContainerClassName="pb-10"
           refreshControl={
             <RefreshControl
@@ -246,47 +234,49 @@ export default function ProjectDetail() {
           }
           keyboardDismissMode="on-drag"
         >
-          <ProjectHeaderCard
-            project={project}
-            onEdit={() => {
-              if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
-            }}
-          />
-          <ProjectPropertiesSection
-            project={project}
-            onPressStatus={() => {
-              if (wsSlug)
-                router.push({
-                  pathname: "/[workspace]/project/[id]/picker/status",
-                  params: { workspace: wsSlug, id },
-                });
-            }}
-            onPressPriority={() => {
-              if (wsSlug)
-                router.push({
-                  pathname: "/[workspace]/project/[id]/picker/priority",
-                  params: { workspace: wsSlug, id },
-                });
-            }}
-            onPressLead={() => {
-              if (wsSlug)
-                router.push({
-                  pathname: "/[workspace]/project/[id]/picker/lead",
-                  params: { workspace: wsSlug, id },
-                });
-            }}
-          />
-          <ProjectResourcesSection
-            projectId={id}
-            onAdd={() => {
-              if (wsSlug)
-                router.push({
-                  pathname: "/[workspace]/project/[id]/add-resource",
-                  params: { workspace: wsSlug, id },
-                });
-            }}
-          />
-          <View className="h-3" />
+          <ProjectInfo>
+            <ProjectHeaderCard
+              project={project}
+              onEdit={() => {
+                if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
+              }}
+            />
+            <ProjectPropertiesSection
+              project={project}
+              onPressStatus={() => {
+                if (wsSlug)
+                  router.push({
+                    pathname: "/[workspace]/project/[id]/picker/status",
+                    params: { workspace: wsSlug, id },
+                  });
+              }}
+              onPressPriority={() => {
+                if (wsSlug)
+                  router.push({
+                    pathname: "/[workspace]/project/[id]/picker/priority",
+                    params: { workspace: wsSlug, id },
+                  });
+              }}
+              onPressLead={() => {
+                if (wsSlug)
+                  router.push({
+                    pathname: "/[workspace]/project/[id]/picker/lead",
+                    params: { workspace: wsSlug, id },
+                  });
+              }}
+            />
+            <ProjectResourcesSection
+              projectId={id}
+              onAdd={() => {
+                if (wsSlug)
+                  router.push({
+                    pathname: "/[workspace]/project/[id]/add-resource",
+                    params: { workspace: wsSlug, id },
+                  });
+              }}
+            />
+            <View className="h-3" />
+          </ProjectInfo>
           <ProjectRelatedIssues projectId={id} onCreateIssue={onCreateIssue} />
         </ScrollView>
       )}

@@ -43,6 +43,7 @@
     "none": "No priority"
   },
   "detail": {
+    "info": "Project info",
     "properties": "Properties",
     "related_issues": "Related issues",
     "resources": "Resources",
