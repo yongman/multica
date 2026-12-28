@@ -43,6 +43,7 @@
     "none": "無優先順序"
   },
   "detail": {
+    "info": "專案資訊",
     "properties": "屬性",
     "related_issues": "相關任務",
     "resources": "資源",

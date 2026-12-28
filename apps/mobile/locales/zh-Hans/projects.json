@@ -43,6 +43,7 @@
     "none": "无优先级"
   },
   "detail": {
+    "info": "项目信息",
     "properties": "属性",
     "related_issues": "相关任务",
     "resources": "资源",
