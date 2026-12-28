@@ -25,6 +25,11 @@ export function ProjectInfo({ children }: { children: ReactNode }) {
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ expanded }}
+        accessibilityActions={[{ name: expanded ? "collapse" : "expand" }]}
+        onAccessibilityAction={({ nativeEvent }) => {
+          if (nativeEvent.actionName === "expand") setExpanded(true);
+          if (nativeEvent.actionName === "collapse") setExpanded(false);
+        }}
         className="min-h-12 flex-row items-center gap-2 px-4 py-3 active:bg-secondary"
       >
         <Ionicons

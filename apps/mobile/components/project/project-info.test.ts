@@ -149,6 +149,41 @@ describe("project details", () => {
     expect(renderDetails().info.props.open).toBe(false);
   });
 
+  function expectDisclosure(expanded: boolean) {
+    const { info, issues } = renderDetails();
+    const [trigger] = info.props.children;
+    expect(info.props.open).toBe(expanded);
+    expect(trigger.props.accessibilityLabel).toBe("detail.info");
+    expect(trigger.props.accessibilityState.expanded).toBe(expanded);
+    expect(trigger.props.accessibilityActions).toEqual([{ name: expanded ? "collapse" : "expand" }]);
+    expect(trigger.props.children[0].props.name).toBe(expanded ? "chevron-down" : "chevron-forward");
+    expect(issues.find((node) => node.type === "IssueRow")?.props.issue.id).toBe("issue");
+  }
+
+  function performAction(actionName: "expand" | "collapse") {
+    const [trigger] = renderDetails().info.props.children;
+    trigger.props.onAccessibilityAction({ nativeEvent: { actionName } });
+    expectDisclosure(actionName === "expand");
+  }
+
+  it("handles repeated accessibility requests without toggling back", () => {
+    expectDisclosure(false);
+    performAction("expand");
+    performAction("expand");
+    performAction("collapse");
+    performAction("collapse");
+  });
+
+  it("updates the available accessibility action after ordinary presses", () => {
+    renderDetails().info.props.onOpenChange(true);
+    expectDisclosure(true);
+    performAction("collapse");
+    performAction("expand");
+    renderDetails().info.props.onOpenChange(false);
+    expectDisclosure(false);
+    performAction("expand");
+  });
+
   it("keys the scroll view by project so the disclosure resets on a switch", () => {
     const first = renderDetails();
     first.info.props.onOpenChange(true);
