@@ -9,12 +9,14 @@
  * conversations use projectChatScope.
  */
 import { create } from "zustand";
-import type { ChatPendingTask } from "@multica/core/types";
+import type { ChatPendingTask, Issue } from "@multica/core/types";
 import type { ComposerAttachmentItem } from "@/components/issue/composer-attachment-row";
 import { useMentionDraftStore } from "./mention-draft-store";
 
 export const DRAFT_NEW_SESSION = "__new__";
 let newDraftSequence = 0;
+
+export type ChatIssue = Pick<Issue, "id" | "workspace_id" | "identifier">;
 
 export interface ProjectSendIntent {
   content: string;
@@ -36,6 +38,8 @@ interface ChatDraftsState {
   drafts: Record<string, string>;
   setDraft: (sessionId: string, text: string) => void;
   directScopes: Record<string, string>;
+  pendingIssues: Record<string, ChatIssue>;
+  setPendingIssue: (sessionId: string, issue: ChatIssue | null) => void;
   nextNewScope: string;
   openDirectDraft: (owner: string, scope: string) => void;
   promoteNewDraft: (owner: string, sessionId: string) => void;
@@ -96,6 +100,19 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
     set({ drafts: { ...current, [sessionId]: text } });
   },
   directScopes: {},
+  // A created session can outlive its composer, even if Back discarded
+  // the draft before creation finished. Keep only the first-send context.
+  pendingIssues: {},
+  setPendingIssue: (sessionId, issue) => {
+    const pendingIssues = { ...get().pendingIssues };
+    if (issue) {
+      const { id, workspace_id, identifier } = issue;
+      pendingIssues[sessionId] = { id, workspace_id, identifier };
+    } else {
+      delete pendingIssues[sessionId];
+    }
+    set({ pendingIssues });
+  },
   nextNewScope: DRAFT_NEW_SESSION,
   openDirectDraft: (owner, scope) => {
     const { directScopes, nextNewScope } = get();
@@ -115,6 +132,9 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
     set({ directScopes });
   },
   discardDirectDrafts: (sessionId) => {
+    // Switching workspaces drops drafts, but the session still exists.
+    // A specific deletion (including an empty session) removes its link.
+    if (sessionId && get().pendingIssues[sessionId]) get().setPendingIssue(sessionId, null);
     const { directScopes, drafts, attachments } = get();
     const next = {
       directScopes: { ...directScopes },

@@ -51,7 +51,6 @@ import type {
   ChatMessage,
   ChatPendingTask,
   ChatQuickAction,
-  Issue,
 } from "@multica/core/types";
 import {
   enqueuePendingChatTask,
@@ -78,7 +77,7 @@ import {
   useDeleteChatSession,
   useMarkChatSessionRead,
 } from "@/data/mutations/chat";
-import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
+import { useChatDraftsStore, type ChatIssue } from "@/data/stores/chat-drafts-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
 import { useChatSessionRealtime } from "@/data/realtime/use-chat-session-realtime";
 import {
@@ -106,8 +105,6 @@ import { OfflineBanner } from "@/components/chat/offline-banner";
 import { RuntimeRequiredBanner } from "@/components/chat/runtime-required-banner";
 import { useChatSelectStore } from "@/data/chat-select-store";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-
-type ChatIssue = Pick<Issue, "id" | "workspace_id" | "identifier">;
 
 export function DirectChat({ issue }: { issue?: ChatIssue }) {
   const insets = useSafeAreaInsets();
@@ -152,12 +149,19 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     setActiveSessionId(sessions[0]?.id ?? null);
     setSelectedAgentId(null);
   }
-  const { data: messages = [], isLoading: messagesLoading } = useQuery(
-    chatMessagesOptions(activeSessionId),
-  );
-  const { data: pendingTask } = useQuery(
-    pendingChatTaskOptions(activeSessionId),
-  );
+  // Record subscriptions stop when we leave. Backfill on both automatic
+  // and manual selection, but don't overwrite a first send before its POST
+  // settles. The send reconciles both optimistic entries on acceptance.
+  const transcript = useQuery({
+    ...chatMessagesOptions(activeSessionId),
+    staleTime: (query) => query.state.data?.at(-1)?.id.startsWith("optimistic-") ? Infinity : 0,
+  });
+  const pending = useQuery({
+    ...pendingChatTaskOptions(activeSessionId),
+    staleTime: (query) => query.state.data?.task_id?.startsWith("optimistic-") ? Infinity : 0,
+  });
+  const { data: messages = [], isLoading: messagesLoading } = transcript;
+  const { data: pendingTask } = pending;
   const visibleMessages = hideQueuedChatMessages(messages, pendingTask);
   const queuedMessages = queuedChatMessages(pendingTask, messages);
   // Live execution trace for the in-flight task. `task:message` WS events
@@ -261,11 +265,21 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
   }, [activeSessionId, currentAgent?.id, draftOwner, draftKey]);
   const draft = useChatDraftsStore((s) => s.drafts[draftKey] ?? "");
   const setDraft = useChatDraftsStore((s) => s.setDraft);
+  const pendingIssue = useChatDraftsStore((s) =>
+    activeSessionId ? s.pendingIssues[activeSessionId] : undefined,
+  );
+  useEffect(() => {
+    // A lost POST response can leave the draft pending even though the
+    // server already has the first message. A local bubble isn't proof.
+    if (activeSessionId && pendingIssue && messages.some((message) =>
+      message.role === "user" && !message.id.startsWith("optimistic-"),
+    )) {
+      useChatDraftsStore.getState().setPendingIssue(activeSessionId, null);
+    }
+  }, [activeSessionId, pendingIssue, messages]);
 
   // ── Realtime ───────────────────────────────────────────────────────────
-  const linkedSession = useRef<string | null>(null);
   useChatSessionRealtime(activeSessionId, () => {
-    linkedSession.current = null;
     setActiveSessionId(null);
   });
 
@@ -280,12 +294,14 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
   // ── Auto markRead while viewing a session with unread state ──────────
   const isFocused = useIsFocused();
   const markRead = useMarkChatSessionRead();
+  const detailsReady = transcript.isFetchedAfterMount && transcript.isSuccess &&
+    transcript.fetchStatus === "idle" && pending.isSuccess && pending.fetchStatus === "idle";
   useEffect(() => {
-    if (!isFocused) return;
-    if (!activeSessionId) return;
-    if (!activeSession?.has_unread) return;
+    if (!isFocused || !activeSessionId || !activeSession?.has_unread || !detailsReady) return;
+    if (markRead.isPending && markRead.variables === activeSessionId) return;
+    if (!messages.some((message) => message.role === "assistant")) return;
     markRead.mutate(activeSessionId);
-  }, [isFocused, activeSessionId, activeSession?.has_unread, markRead]);
+  }, [isFocused, activeSessionId, activeSession?.has_unread, detailsReady, messages, markRead]);
 
   // ── Mutations ──────────────────────────────────────────────────────────
   const { mutateAsync: createSession, isPending: creating } = useCreateChatSession(!!issue);
@@ -364,15 +380,18 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         Alert.alert(t("alerts.not_sent"), sendFailureMessage(err, t));
         throw err;
       }
-      const store = useChatDraftsStore.getState();
       if (!sessionId) return;
+      // Bind even a late create to its validated session. Back still
+      // cancels dispatch when the originating draft has been discarded.
+      if (isNewSession && issue) useChatDraftsStore.getState().setPendingIssue(sessionId, issue);
+      const store = useChatDraftsStore.getState();
       // A concurrent first send may already have promoted this draft.
       if (store.directScopes[draftOwner] !== draftKey && store.directScopes[sessionId] !== draftKey) return;
 
-      // Only the first accepted message needs the reference. A failed POST
-      // retries in the already-created session, including the same link.
-      if (issue && linkedSession.current !== sessionId) {
-        const reference = serializeMentions([{ type: "issue", id: issue.id, name: issue.identifier }]);
+      const openingIssue = store.pendingIssues[sessionId];
+      if (openingIssue) {
+        if (openingIssue.workspace_id !== useWorkspaceStore.getState().currentWorkspaceId) return;
+        const reference = serializeMentions([{ type: "issue", id: openingIssue.id, name: openingIssue.identifier }]);
         if (!content.startsWith(reference)) content = `${reference}\n\n${content}`;
       }
       const sentAt = new Date().toISOString();
@@ -414,10 +433,10 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
           queue: options.queue,
-          workspaceId: issue?.workspace_id,
+          workspaceId: openingIssue?.workspace_id ?? issue?.workspace_id,
         });
         assertCurrentSession(epoch);
-        if (issue) linkedSession.current = sessionId;
+        if (openingIssue) store.setPendingIssue(sessionId, null);
         // Replace the local bubble before reconciling pending state. When the
         // server says this is a follow-up, its real message id lets the shared
         // queue filter hide it immediately instead of waiting for the refetch.
@@ -465,14 +484,15 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
   );
 
   // Composer and quick actions can submit before the pending UI commits.
-  const issueSend = useRef<ReturnType<typeof handleSend> | null>(null);
+  const issueSends = useRef(new Map<string, ReturnType<typeof handleSend>>());
   const submit = useCallback((...args: Parameters<typeof handleSend>) => {
-    if (!issue || linkedSession.current) return handleSend(...args);
-    if (issueSend.current) return issueSend.current;
-    const request = handleSend(...args).finally(() => { issueSend.current = null; });
-    issueSend.current = request;
+    if (!(activeSessionId ? pendingIssue : issue)) return handleSend(...args);
+    const inFlight = issueSends.current.get(draftKey);
+    if (inFlight) return inFlight;
+    const request = handleSend(...args).finally(() => { issueSends.current.delete(draftKey); });
+    issueSends.current.set(draftKey, request);
     return request;
-  }, [handleSend, issue]);
+  }, [activeSessionId, draftKey, handleSend, issue, pendingIssue]);
 
   const handleQuickAction = useCallback(
     (action: ChatQuickAction) => submit(action.prompt),
@@ -625,6 +645,14 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         />
       )}
       {availability === "none" ? <NoAgentBanner /> : null}
+      {activeSessionId && (transcript.isError || pending.isError) && (
+        <Button variant="ghost" onPress={() => {
+          void transcript.refetch();
+          void pending.refetch();
+        }}>
+          <Text>{t("projects:chat.refresh")}</Text>
+        </Button>
+      )}
       <KeyboardAvoidingView
         style={issue ? { paddingBottom: insets.bottom } : undefined}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
