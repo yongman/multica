@@ -167,6 +167,7 @@
     "members": "No issues assigned to a member."
   },
   "menu": {
+    "chat": "Chat about this issue",
     "pin": "Pin",
     "unpin": "Unpin",
     "edit_details": "Edit details",

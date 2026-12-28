@@ -166,6 +166,7 @@ export default function WorkspaceLayout() {
             headerBackTitle: t("back"),
           }}
         />
+        <Stack.Screen name="issue/[id]/chat" options={{ title: t("issues:menu.chat") }} />
         <Stack.Screen
           name="project/[id]"
           options={{

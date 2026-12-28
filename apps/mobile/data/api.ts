@@ -1247,12 +1247,14 @@ class ApiClient {
 
   async createChatSession(
     data: { agent_id: string; title?: string },
+    workspaceId?: string,
   ): Promise<ChatSession> {
     // Strict parse — a malformed create response derails the optimistic
     // burst (we need the new session id to seed caches). Fallback would
     // be worse than the throw.
     const raw = await this.fetch<unknown>("/api/chat/sessions", {
       method: "POST",
+      headers: workspaceId ? { "X-Workspace-ID": workspaceId } : undefined,
       body: JSON.stringify(data),
     });
     const parsed = ChatSessionSchema.safeParse(raw);
@@ -1271,11 +1273,14 @@ class ApiClient {
 
   async listChatMessages(
     sessionId: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceId?: string },
   ): Promise<ChatMessage[]> {
     const raw = await this.fetch<unknown>(
       `/api/chat/sessions/${sessionId}/messages`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+      },
     );
     return parseWithFallback(
       raw,
@@ -1288,7 +1293,7 @@ class ApiClient {
   async sendChatMessage(
     sessionId: string,
     content: string,
-    opts?: { attachmentIds?: string[]; queue?: boolean; submissionId?: string },
+    opts?: { attachmentIds?: string[]; queue?: boolean; submissionId?: string; workspaceId?: string },
   ): Promise<SendChatMessageResponse> {
     // Strict parse — we need task_id + created_at to anchor the optimistic
     // StatusPill. Fallback would silently break the elapsed-time timer.
@@ -1315,6 +1320,7 @@ class ApiClient {
       `/api/chat/sessions/${sessionId}/messages`,
       {
         method: "POST",
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
         body: JSON.stringify(body),
       },
     );
@@ -1330,11 +1336,14 @@ class ApiClient {
 
   async getPendingChatTask(
     sessionId: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceId?: string },
   ): Promise<ChatPendingTask> {
     const raw = await this.fetch<unknown>(
       `/api/chat/sessions/${sessionId}/pending-task`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+      },
     );
     return parseWithFallback(
       raw,

@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { ActorAvatarProvider } from "@/components/ui/actor-avatar";
 import { IconButton } from "@/components/ui/icon-button";
 import { TimelineList, type TimelineHandle } from "@/components/issue/timeline-list";
+import { useIssueChatAction } from "@/components/issue/use-issue-chat-action";
 import { AgentHeaderBadge } from "@/components/issue/agent-header-badge";
 import { InlineCommentComposer } from "@/components/issue/inline-comment-composer";
 import {
@@ -137,36 +138,30 @@ export default function IssueDetail() {
   const { t } = useT("issues");
   // A guest (MUL-9420) reads and comments: no editing, deleting, or agent runs.
   const guest = useIsGuest();
+  const openChat = useIssueChatAction(issue);
 
-  // Three-dot menu: Pin/Unpin / Copy link / Open on web (if web URL set) /
-  // Delete. Mirrors apps/mobile/app/(app)/[workspace]/project/[id].tsx — same
-  // ActionSheetIOS + Alert.alert confirm pattern. Property edits (status,
-  // priority, assignee, due_date) live on the IssueHeaderCard chips inside
-  // the timeline list, not in this menu — one entry per action.
+  // Keep property edits on the IssueHeaderCard chips in the timeline.
   const onPressMore = useCallback(() => {
     if (!issue || !wsSlug) return;
     const issueLink = issueWebUrl(wsSlug, issue.identifier);
     const actions = ["cancel", "pin"];
     if (isPinned) actions[1] = "unpin";
+    if (openChat) actions.push("chat");
     if (!guest) actions.push("edit");
     if (issueLink) actions.push("copy_link");
     if (issueLink) actions.push("open_web");
     if (!guest) actions.push("delete");
-    const options = actions.map((action) =>
-      action === "cancel"
-        ? t("common:actions.cancel")
-        : action === "pin"
-          ? t("menu.pin")
-          : action === "unpin"
-            ? t("menu.unpin")
-            : action === "edit"
-              ? t("menu.edit_details")
-              : action === "copy_link"
-                ? t("menu.copy_link")
-                : action === "open_web"
-                  ? t("menu.open_web")
-                  : t("menu.delete_issue"),
-    );
+    const labels: Record<string, string> = {
+      cancel: t("common:actions.cancel"),
+      pin: t("menu.pin"),
+      unpin: t("menu.unpin"),
+      chat: t("menu.chat"),
+      edit: t("menu.edit_details"),
+      copy_link: t("menu.copy_link"),
+      open_web: t("menu.open_web"),
+      delete: t("menu.delete_issue"),
+    };
+    const options = actions.map((action) => labels[action]);
     const destructiveIndex = actions.indexOf("delete");
     showActionSheetWithOptions(
       {
@@ -181,6 +176,8 @@ export default function IssueDetail() {
           createPin.mutate({ item_type: "issue", item_id: issue.id });
         } else if (action === "unpin") {
           deletePin.mutate({ itemType: "issue", itemId: issue.id });
+        } else if (action === "chat") {
+          openChat?.();
         } else if (action === "edit") {
           if (wsSlug) router.push(`/${wsSlug}/issue/${issue.id}/edit`);
         } else if (action === "copy_link" && issueLink) {
@@ -202,7 +199,7 @@ export default function IssueDetail() {
         }
       },
     );
-  }, [issue, wsSlug, deleteIssue, isPinned, createPin, deletePin, guest, t, showActionSheetWithOptions]);
+  }, [issue, wsSlug, deleteIssue, isPinned, createPin, deletePin, guest, openChat, t, showActionSheetWithOptions]);
 
   // Mutation results change identity on each render. Keep the native toolbar
   // stable while its menu uses the latest committed issue and permissions.

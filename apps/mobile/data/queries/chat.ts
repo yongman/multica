@@ -14,7 +14,7 @@
  * overrides freshness to backfill whenever its selected task becomes active.
  * Reconnect invalidates are scoped to each owning realtime hook.
  */
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
 import type { ChatPendingTask, TaskMessagePayload } from "@multica/core/types";
 import { useChatDraftsStore, type ProjectSendIntent } from "@/data/stores/chat-drafts-store";
 import type { ChatCursor } from "@/data/schemas";
@@ -74,21 +74,43 @@ export const chatSessionsOptions = (wsId: string | null) =>
     staleTime: Infinity,
   });
 
-export const chatMessagesOptions = (sessionId: string | null) =>
+export const chatMessagesOptions = (sessionId: string | null, workspaceId?: string) =>
   queryOptions({
     queryKey: chatKeys.messages(sessionId ?? ""),
-    queryFn: ({ signal }) => api.listChatMessages(sessionId!, { signal }),
+    queryFn: ({ signal }) => api.listChatMessages(sessionId!, { signal, workspaceId }),
     enabled: !!sessionId,
     staleTime: Infinity,
   });
 
-export const pendingChatTaskOptions = (sessionId: string | null) =>
+export const pendingChatTaskOptions = (sessionId: string | null, workspaceId?: string) =>
   queryOptions({
     queryKey: chatKeys.pendingTask(sessionId ?? ""),
-    queryFn: ({ signal }) => api.getPendingChatTask(sessionId!, { signal }),
+    queryFn: ({ signal }) => api.getPendingChatTask(sessionId!, { signal, workspaceId }),
     enabled: !!sessionId,
     staleTime: Infinity,
   });
+
+// A lost receipt can outlive the screen. Check both endpoints even without
+// an observer, and leave failures on their queries for the retry button.
+export async function refreshChatAfterLostReceipt(
+  qc: QueryClient,
+  sessionId: string,
+  workspaceId: string,
+  ownsDraft: () => boolean,
+) {
+  const messages = chatMessagesOptions(sessionId, workspaceId);
+  const pending = pendingChatTaskOptions(sessionId, workspaceId);
+  // A read started before the send committed can still return an empty chat.
+  await Promise.all([messages, pending].map(({ queryKey }) =>
+    qc.cancelQueries({ queryKey, exact: true }, { revert: false, silent: true }),
+  ));
+  if (!ownsDraft()) return;
+  const options = { staleTime: 0, retry: false, networkMode: "always" } as const;
+  await Promise.allSettled([
+    qc.fetchQuery({ ...messages, ...options }),
+    qc.fetchQuery({ ...pending, ...options }),
+  ]);
+}
 
 export const taskMessagesOptions = (taskId: string | null | undefined) =>
   queryOptions({

@@ -16,7 +16,7 @@ import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { StatusIcon } from "@/components/ui/status-icon";
 import { InboxDetailLabel } from "@/components/inbox/detail-label";
-import { useCompleteIssueAction } from "@/components/issue/use-complete-issue-action";
+import { useIssueRowActions } from "@/components/issue/use-issue-row-actions";
 import { getInboxDisplayTitle } from "@/lib/inbox-display";
 import { issueStatusCategory } from "@/lib/issue-status";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
@@ -31,7 +31,7 @@ interface Props {
 export function InboxRow({ item, onPress }: Props) {
   const isUnread = !item.read;
   const { categoryOf, colorOf, iconOf, entryOf } = useIssueStatuses();
-  const onLongPress = useCompleteIssueAction(
+  const onLongPress = useIssueRowActions(
     item.issue_id,
     item.issue_status ? issueStatusCategory({
       status: item.issue_status,

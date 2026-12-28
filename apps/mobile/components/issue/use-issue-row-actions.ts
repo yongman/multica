@@ -7,22 +7,18 @@ import { useActionSheet } from "@/lib/use-action-sheet";
 import { useT } from "@/lib/i18n";
 import { isOpenIssueCategory } from "@/lib/issue-status";
 
-export function useCompleteIssueAction(
+export function useIssueRowActions(
   issueId: string | null,
   category: IssueStatusCategory | null,
+  openChat?: () => void,
 ): (() => void) | undefined {
   const { showActionSheetWithOptions } = useActionSheet();
   const { t } = useT("issues");
   const wsId = useWorkspaceStore((state) => state.currentWorkspaceId);
   const update = useUpdateIssue(issueId ?? "", { requireOpen: true });
 
-  if (
-    Platform.OS !== "android" ||
-    !wsId ||
-    !issueId ||
-    update.isPending ||
-    !isOpenIssueCategory(category)
-  ) {
+  const canComplete = !update.isPending && isOpenIssueCategory(category);
+  if (Platform.OS !== "android" || !wsId || !issueId || (!canComplete && !openChat)) {
     return undefined;
   }
 
@@ -30,13 +26,16 @@ export function useCompleteIssueAction(
     const epoch = currentSessionEpoch();
     const isCurrent = () =>
       !sessionEpochChanged(epoch) && useWorkspaceStore.getState().currentWorkspaceId === wsId;
+    const actions: string[] = [];
+    if (canComplete) actions.push("common:actions.done");
+    if (openChat) actions.push("menu.chat");
+    actions.push("common:actions.cancel");
     showActionSheetWithOptions(
-      {
-        options: [t("common:actions.done"), t("common:actions.cancel")],
-        cancelButtonIndex: 1,
-      },
+      { options: actions.map((action) => t(action)), cancelButtonIndex: actions.length - 1 },
       async (index) => {
-        if (index !== 0 || !isCurrent()) return;
+        if (!isCurrent()) return;
+        if (actions[index] === "menu.chat") return openChat?.();
+        if (actions[index] !== "common:actions.done") return;
         try {
           await update.mutateAsync({ status: "done" });
         } catch (error) {
