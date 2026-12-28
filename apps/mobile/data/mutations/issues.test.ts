@@ -16,7 +16,14 @@ import {
   patchIssuesList,
   patchMyIssuesList,
 } from "@/data/realtime/issue-ws-updaters";
-import { useCancelTask, useDeleteComment, useDeleteIssue, useUpdateIssue } from "./issues";
+import {
+  useAttachLabel,
+  useCancelTask,
+  useDeleteComment,
+  useDeleteIssue,
+  useDetachLabel,
+  useUpdateIssue,
+} from "./issues";
 
 const state = vi.hoisted(() => ({
   qc: undefined as unknown as QueryClient,
@@ -55,6 +62,8 @@ vi.mock("@/data/api", () => ({
     getIssue: vi.fn(),
     listIssues: vi.fn(),
     updateIssue: vi.fn(async () => ({} as Issue)),
+    attachLabel: vi.fn(),
+    detachLabel: vi.fn(),
   },
 }));
 
@@ -76,6 +85,8 @@ beforeEach(() => {
   vi.mocked(api.getIssue).mockReset();
   vi.mocked(api.listIssues).mockReset();
   vi.mocked(api.updateIssue).mockReset();
+  vi.mocked(api.attachLabel).mockReset();
+  vi.mocked(api.detachLabel).mockReset();
 });
 
 it("refreshes issue lists and inbox projections after completing an issue", async () => {
@@ -333,6 +344,14 @@ describe("issue status picker writes", () => {
     expect(state.qc.getQueryData(list)).toEqual([{ ...done, labels }]);
   });
 
+  it("restores a detached label in a seeded detail cache without an observer", async () => {
+    const original = { ...previous, labels };
+    state.qc.setQueryData(detail, original);
+    vi.mocked(api.detachLabel).mockRejectedValueOnce(new Error("offline"));
+    await expect(useDetachLabel(issueId).mutateAsync({ labelId: labels[0].id })).rejects.toThrow("offline");
+    expect(state.qc.getQueryData(detail)).toEqual(original);
+  });
+
   it("refetches detail and list after a gap in revisions", async () => {
     vi.mocked(api.updateIssue).mockResolvedValueOnce({ ...done, revision: 4 });
     await useUpdateIssue(issueId).mutateAsync({ status: "done" });
@@ -505,6 +524,69 @@ describe("issue status picker writes", () => {
       write.reject(new Error("offline"));
       await expect(write.saving).rejects.toThrow("offline");
       expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels });
+    });
+
+    function useLabelWrite(action: "attach" | "detach", label = labels[0]) {
+      const attach = useAttachLabel(issueId);
+      const detach = useDetachLabel(issueId);
+      const write = Promise.withResolvers<Awaited<ReturnType<typeof api.attachLabel>>>();
+      const started = Promise.withResolvers<void>();
+      const request = action === "attach" ? api.attachLabel : api.detachLabel;
+      vi.mocked(request).mockImplementationOnce(() => {
+        started.resolve();
+        return write.promise;
+      });
+      const saving = action === "attach"
+        ? attach.mutateAsync({ label })
+        : detach.mutateAsync({ labelId: label.id });
+      return {
+        started: started.promise,
+        async fail() {
+          write.reject(new Error("offline"));
+          await expect(saving).rejects.toThrow("offline");
+        },
+      };
+    }
+
+    it.each(["attach", "detach"] as const)("keeps a rolled-back status when label %s also fails", async (action) => {
+      const original = action === "attach" ? previous : { ...previous, labels };
+      state.qc.setQueryData(detail, original);
+      const write = await startWrite(useUpdateIssue(issueId), { status: "done" });
+      const label = useLabelWrite(action);
+      await label.started;
+      const optimistic = action === "attach" ? labels : [];
+      expect(state.qc.getQueryData(detail)).toMatchObject({ status: "done", labels: optimistic });
+      onlineManager.setOnline(false);
+      write.reject(new Error("offline"));
+      await expect(write.saving).rejects.toThrow("offline");
+      expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels: optimistic });
+      await label.fail();
+      expect(state.qc.getQueryData(detail)).toEqual(original);
+    });
+
+    it("undoes just the failed label while keeping a newer status and another local label", async () => {
+      const other = { ...labels[0], id: "other" };
+      const first = useLabelWrite("attach");
+      await first.started;
+      const second = useLabelWrite("attach", other);
+      await second.started;
+      broadcast(done);
+      onlineManager.setOnline(false);
+      await first.fail();
+      expect(state.qc.getQueryData(detail)).toEqual({ ...done, labels: [other] });
+      await second.fail();
+      expect(state.qc.getQueryData(detail)).toEqual(done);
+    });
+
+    it.each(["attach", "detach"] as const)("keeps a matching server label snapshot after %s fails", async (action) => {
+      if (action === "detach") state.qc.setQueryData(detail, { ...previous, labels });
+      const label = useLabelWrite(action);
+      await label.started;
+      onlineManager.setOnline(false);
+      const confirmed = action === "attach" ? structuredClone(labels) : [];
+      patchIssueLabels(state.qc, wsId, issueId, confirmed, 2);
+      await label.fail();
+      expect(state.qc.getQueryData(detail)).toEqual({ ...previous, labels: confirmed });
     });
 
     it("retains a newer authoritative revision even when it has the same status", async () => {

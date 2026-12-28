@@ -9,6 +9,7 @@
 import type { Issue } from "@multica/core/types";
 import { queryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { api } from "@/data/api";
+import { hasPendingLabels } from "@/data/issue-edit";
 import { issueKeys } from "./issue-keys";
 import { fetchAllIssues } from "./all-issues";
 
@@ -44,7 +45,12 @@ export const issueDetailOptions = (wsId: string | null, id: string) =>
           next.revision < current.revision) {
         return current;
       }
-      return replaceEqualDeep(previous, incoming);
+      const shared = replaceEqualDeep(previous, next);
+      // An identical server snapshot still confirms optimistic membership.
+      if (current?.labels !== next.labels && hasPendingLabels(current?.labels)) {
+        return { ...shared, labels: next.labels };
+      }
+      return shared;
     },
     enabled: !!wsId && !!id,
   });

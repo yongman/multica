@@ -31,6 +31,7 @@ import {
   removeCommentSubtree,
 } from "@multica/core/issues/comment-deletion";
 import { api, type QuickCreateIssueRequest } from "@/data/api";
+import { updateIssueLabels, type IssueLabelEdit } from "@/data/issue-edit";
 import { isBuiltInIssueStatus, isOpenIssueCategory, issueStatusCategory, statusCategoryOfKey } from "@/lib/issue-status";
 import { refreshQuery } from "@/data/realtime/query-refresh";
 import { issueKeys } from "@/data/queries/issues";
@@ -756,42 +757,28 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
   });
 }
 
-/**
- * Attach a label to the issue. Caller already has the full Label object
- * from the picker, so we don't need to fetch it. Optimistic append to
- * `issue.labels[]`; on success, replace with server-returned full array
- * (handles ordering / dup safety).
- */
-export function useAttachLabel(issueId: string) {
+function useIssueLabelMutation<T extends IssueLabelEdit>(
+  issueId: string,
+  action: "attachLabel" | "detachLabel",
+) {
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const key = issueKeys.detail(wsId, issueId);
 
   return useSessionMutation({
-    mutationKey: ["attachLabel", issueId] as const,
-    mutationFn: ({ label }: { label: Label }) =>
-      api.attachLabel(issueId, label.id),
-    onMutate: async ({ label }, session) => {
-      const key = issueKeys.detail(wsId, issueId);
+    mutationKey: [action, wsId, issueId] as const,
+    mutationFn: (edit: T) => "label" in edit
+      ? api.attachLabel(issueId, edit.label.id)
+      : api.detachLabel(issueId, edit.labelId),
+    onMutate: async (variables, session) => {
       await qc.cancelQueries({ queryKey: key });
       session.assertCurrentSession();
-      const prev = qc.getQueryData<Issue>(key);
-      if (prev) {
-        const existing = prev.labels ?? [];
-        // Skip dup append — the optimistic case must be idempotent because
-        // the picker can fire twice on rapid taps before the request lands.
-        if (!existing.some((l) => l.id === label.id)) {
-          qc.setQueryData<Issue>(key, {
-            ...prev,
-            labels: [...existing, label],
-          });
-        }
-      }
-      return { prev, key };
+      const edit = { ...variables };
+      updateIssueLabels(qc, key, edit, "apply");
+      return { key, edit };
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.prev !== undefined && ctx.key) {
-        qc.setQueryData(ctx.key, ctx.prev);
-      }
+      if (ctx) updateIssueLabels(qc, ctx.key, ctx.edit, "rollback");
     },
     onSuccess: (server) => {
       if (wsId) {
@@ -799,48 +786,17 @@ export function useAttachLabel(issueId: string) {
       }
     },
     onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+      qc.invalidateQueries({ queryKey: key });
     },
   });
 }
 
-/** Detach a label. Mirror of useAttachLabel — same invalidation surface. */
-export function useDetachLabel(issueId: string) {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+export function useAttachLabel(issueId: string) {
+  return useIssueLabelMutation<{ label: Label }>(issueId, "attachLabel");
+}
 
-  return useSessionMutation({
-    mutationKey: ["detachLabel", issueId] as const,
-    mutationFn: ({ labelId }: { labelId: string }) =>
-      api.detachLabel(issueId, labelId),
-    onMutate: async ({ labelId }, session) => {
-      const key = issueKeys.detail(wsId, issueId);
-      await qc.cancelQueries({ queryKey: key });
-      session.assertCurrentSession();
-      const prev = qc.getQueryData<Issue>(key);
-      if (prev) {
-        const existing = prev.labels ?? [];
-        qc.setQueryData<Issue>(key, {
-          ...prev,
-          labels: existing.filter((l) => l.id !== labelId),
-        });
-      }
-      return { prev, key };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev !== undefined && ctx.key) {
-        qc.setQueryData(ctx.key, ctx.prev);
-      }
-    },
-    onSuccess: (server) => {
-      if (wsId) {
-        patchIssueLabels(qc, wsId, issueId, server.labels, server.issue_revision);
-      }
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
-    },
-  });
+export function useDetachLabel(issueId: string) {
+  return useIssueLabelMutation<{ labelId: string }>(issueId, "detachLabel");
 }
 
 /**
