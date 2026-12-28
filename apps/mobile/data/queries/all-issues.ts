@@ -1,11 +1,15 @@
 import type { Issue, ListIssuesParams } from "@multica/core/types";
+import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@/data/api";
+import { refreshStaleIssueDetail } from "@/data/realtime/issue-ws-updaters";
 import { assertCurrentSession, currentSessionEpoch } from "@/data/session-epoch";
 import { i18n } from "@/lib/i18n/singleton";
+import { issueKeys } from "./issue-keys";
 
 /** Keep the flat Issue[] cache used by mutations and realtime, but drain the
  * server's 100-row pages before publishing a complete result. */
 export async function fetchAllIssues(
+  client: QueryClient,
   wsId: string | null,
   filter: Omit<ListIssuesParams, "limit" | "offset" | "sort_by" | "sort_direction">,
   signal?: AbortSignal,
@@ -41,6 +45,12 @@ export async function fetchAllIssues(
     total = page.total;
   } while (offset < total);
   if (issues.size < total) throw incomplete();
+  // Pulls and reconnects can discover revisions missed by the socket.
+  // Walk only cached details and reuse the completed list's id index.
+  for (const [, detail] of client.getQueriesData<Issue>({ queryKey: issueKeys.details(wsId) })) {
+    const row = detail && issues.get(detail.id);
+    if (row) refreshStaleIssueDetail(client, wsId, row);
+  }
   // Preserve the list's existing manual order after traversing stable pages.
   return [...issues.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
 }

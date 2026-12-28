@@ -27,7 +27,7 @@ export { issueKeys } from "./issue-keys";
 export const issueListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: issueKeys.list(wsId),
-    queryFn: ({ signal }) => fetchAllIssues(wsId, {}, signal),
+    queryFn: ({ client, signal }) => fetchAllIssues(client, wsId, {}, signal),
     enabled: !!wsId,
   });
 

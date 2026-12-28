@@ -66,7 +66,7 @@ export const projectResourcesOptions = (wsId: string | null, id: string) =>
 export const projectIssuesOptions = (wsId: string | null, projectId: string) =>
   queryOptions({
     queryKey: issueKeys.projectList(wsId, projectId),
-    queryFn: ({ signal }) => fetchAllIssues(wsId, { project_id: projectId }, signal),
+    queryFn: ({ client, signal }) => fetchAllIssues(client, wsId, { project_id: projectId }, signal),
     enabled: !!wsId && !!projectId,
   });
 

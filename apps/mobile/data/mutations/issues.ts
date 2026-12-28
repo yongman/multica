@@ -600,35 +600,44 @@ function sameListPosition(a: Issue, b: Issue) {
 }
 
 function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { previous: Issue; server: Issue }) {
-  for (const queryKey of [issueKeys.myAll(wsId), issueKeys.list(wsId)]) {
-    for (const query of qc.getQueryCache().findAll({ queryKey })) {
-      const { fetchStatus, isInvalidated } = query.state;
-      if (fetchStatus !== "idle") {
-        // Invalidation alone can reuse a first load that predates the write.
-        void refreshQuery(qc, query.queryKey);
-        continue;
-      }
-      if (!confirmed || isInvalidated) {
-        void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
-        continue;
-      }
-      const { previous, server } = confirmed;
-      const issues = qc.getQueryData<Issue[]>(query.queryKey);
-      const index = issues?.findIndex((issue) => issue.id === server.id) ?? -1;
-      const row = issues?.[index];
-      if (!issues || !row ||
-          !sameListPosition(previous, server) || !sameListPosition(row, server) ||
-          (row.revision !== previous.revision && row.revision !== server.revision)) {
-        void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
-        continue;
-      }
-      // The matching WebSocket snapshot may have arrived before the HTTP reply.
-      if (row.revision === server.revision && row.status === server.status) continue;
-      const next = issues.slice();
-      next[index] = { ...row, ...server };
-      qc.setQueryData(query.queryKey, next);
+  // Inspect each list once before applying the PUT to any of them. Even a
+  // list awaiting refresh may have seen a newer revision while detail was closed.
+  const lists = [issueKeys.myAll(wsId), issueKeys.list(wsId)]
+    .flatMap((queryKey) => qc.getQueryCache().findAll({ queryKey }))
+    .map((query) => {
+      const issues = confirmed ? qc.getQueryData<Issue[]>(query.queryKey) : undefined;
+      const index = issues?.findIndex((issue) =>
+        issue.id === confirmed?.server.id && issue.workspace_id === wsId,
+      ) ?? -1;
+      return { query, issues, index, row: issues?.[index] };
+    });
+  const hasNewerRow = !!confirmed && lists.some(({ row }) =>
+    row && shouldAcceptServerRevision(confirmed.server.revision, row.revision),
+  );
+
+  for (const { query, issues, index, row } of lists) {
+    if (query.state.fetchStatus !== "idle") {
+      // Invalidation alone can reuse a first load that predates the write.
+      void refreshQuery(qc, query.queryKey);
+      continue;
     }
+    if (!confirmed || hasNewerRow || query.state.isInvalidated || !issues || !row) {
+      void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      continue;
+    }
+    const { previous, server } = confirmed;
+    if (!sameListPosition(previous, server) || !sameListPosition(row, server) ||
+        (row.revision !== previous.revision && row.revision !== server.revision)) {
+      void qc.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      continue;
+    }
+    // The matching WebSocket snapshot may have arrived before the HTTP reply.
+    if (row.revision === server.revision && row.status === server.status) continue;
+    const next = issues.slice();
+    next[index] = { ...row, ...server };
+    qc.setQueryData(query.queryKey, next);
   }
+  return hasNewerRow;
 }
 
 /** Merge predictable edits optimistically. Only the server resolves description
@@ -747,12 +756,13 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
         ? { previous, server }
         : undefined;
 
-      if (detail && (detail.fetchStatus !== "idle" || detail.isInvalidated || context?.refreshDetail)) {
+      const hasNewerRow = syncIssueLists(qc, wsId, confirmed);
+      const refreshDetail = hasNewerRow || detail?.isInvalidated || context?.refreshDetail;
+      if (query && (query.state.fetchStatus !== "idle" || (refreshDetail && query.isActive()))) {
         void refreshQuery(qc, key);
-      } else if (!confirmed) {
+      } else if (!confirmed || refreshDetail) {
         void qc.invalidateQueries({ queryKey: key, exact: true });
       }
-      syncIssueLists(qc, wsId, confirmed);
     },
   });
 }

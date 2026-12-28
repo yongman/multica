@@ -5,7 +5,7 @@
  * My Issues stores one Issue array per scope/filter and patches all matching keys;
  * the workspace list stores a single client-filtered Issue array.
  */
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type {
   Comment,
   Issue,
@@ -15,6 +15,7 @@ import type {
   TimelineEntry,
 } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { shouldAcceptServerRevision } from "@/data/revision";
 import { patchGroupedIssueLabels } from "./issue-group-refresh";
 import { refreshQuery } from "./query-refresh";
 
@@ -105,6 +106,29 @@ function acceptsRevision(current: number | undefined, incoming: number | undefin
 }
 
 // Issue detail cache (single Issue per id)
+
+/** A list row can prove detail is stale, but cannot replace detail-only fields. */
+export function refreshStaleIssueDetail(qc: QueryClient, wsId: string | null, row: Issue) {
+  if (!wsId || row.workspace_id !== wsId || row.revision === undefined) return;
+  const key = issueKeys.detail(wsId, row.id);
+  const query = qc.getQueryCache().get<Issue>(hashKey(key));
+  const detail = query?.state.data;
+  if (!query || !detail || detail.id !== row.id || detail.workspace_id !== wsId ||
+      !shouldAcceptServerRevision(detail.revision, row.revision)) return;
+
+  if (!query.isActive() && query.state.fetchStatus === "idle") {
+    query.invalidate();
+    return;
+  }
+  // The screen's listener can still apply this same event synchronously.
+  // Only replace an overlapping read if the detail is still behind.
+  void Promise.resolve().then(() => {
+    if (qc.getQueryCache().get(query.queryHash) === query &&
+        shouldAcceptServerRevision(query.state.data?.revision, row.revision)) {
+      void refreshQuery(qc, key);
+    }
+  });
+}
 
 export function patchIssueDetail(
   qc: QueryClient,
@@ -600,9 +624,12 @@ export function patchIssueLabels(
     issue.id === issueId && acceptsRevision(issue.revision, issueRevision)
       ? { ...issue, labels }
       : issue;
-  qc.setQueryData<Issue>(issueKeys.detail(wsId, issueId), (old) =>
-    old ? applyLabels(old) : old,
-  );
+  const key = issueKeys.detail(wsId, issueId);
+  const detail = qc.getQueryCache().get<Issue>(hashKey(key));
+  const invalidated = detail?.state.isInvalidated;
+  qc.setQueryData<Issue>(key, (old) => old && applyLabels(old));
+  // A labels-only patch cannot satisfy a pending detail refresh.
+  if (invalidated) detail.invalidate();
   qc.setQueriesData<Issue[]>({ queryKey: issueKeys.myAll(wsId) }, (old) =>
     old?.map(applyLabels),
   );

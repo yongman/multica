@@ -28,8 +28,9 @@ export const issueKeys = {
     scope: MyIssuesScope,
     filter: MyIssuesFilter,
   ) => [...issueKeys.myAll(wsId), scope, filter] as const,
+  details: (wsId: string | null) => [...issueKeys.all(wsId), "detail"] as const,
   detail: (wsId: string | null, id: string) =>
-    [...issueKeys.all(wsId), "detail", id] as const,
+    [...issueKeys.details(wsId), id] as const,
   children: (wsId: string | null, id: string) =>
     [...issueKeys.all(wsId), "children", id] as const,
   timeline: (wsId: string | null, id: string) =>
