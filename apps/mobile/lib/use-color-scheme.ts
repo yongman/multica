@@ -1,62 +1,47 @@
-/**
- * Wraps NativeWind's useColorScheme with persistence in expo-secure-store.
- *
- * RNR's template uses NativeWind's hook directly (no persistence) — we extend
- * it so the user's Settings → Appearance choice survives app restarts.
- *
- * - `colorScheme` — the resolved scheme ('light' | 'dark'). Tracks either the
- *   saved preference or the OS appearance when preference is 'system'.
- * - `preference` — what the user explicitly picked ('light' | 'dark' | 'system').
- *   'system' is the default for a fresh install.
- * - `setPreference(p)` — switches the scheme and persists in one step.
- *
- * On first mount we async-read the saved preference; before the read
- * completes NativeWind's default behaviour applies (follow OS). This means
- * a kill-and-relaunch on a user who picked 'dark' on a light OS may briefly
- * flash light before the saved preference applies. Acceptable for now —
- * the alternative is a synchronous storage backend, which secure-store isn't.
- */
-import { useColorScheme as useNativewindColorScheme } from "nativewind";
-import { useEffect, useState } from "react";
 import * as SecureStore from "expo-secure-store";
+import { colorScheme as nativeScheme, useColorScheme as useNativewindColorScheme } from "nativewind";
+import { create } from "zustand";
 
 const STORAGE_KEY = "theme-preference";
-
 export type ThemePreference = "light" | "dark" | "system";
 
+// Null until either the initial read or an explicit Settings choice wins.
+const usePreference = create<ThemePreference | null>(() => null);
+let hydration: Promise<void> | undefined;
+let pendingWrite = Promise.resolve();
+
+function applyPreference(next: ThemePreference) {
+  const current = usePreference.getState();
+  if ((current ?? "system") !== next) nativeScheme.set(next);
+  usePreference.setState(next);
+}
+
+/** Called by the app root. Recycled cells only read the resolved scheme. */
+export function hydrateThemePreference() {
+  hydration ??= SecureStore.getItemAsync(STORAGE_KEY).then((saved) => {
+    if (usePreference.getState() !== null) return;
+    if (saved === "light" || saved === "dark" || saved === "system") applyPreference(saved);
+  }).catch(() => {
+    // Storage can be unavailable at launch. Keep following the OS.
+  });
+  return hydration;
+}
+
+function setPreference(next: ThemePreference) {
+  applyPreference(next);
+  // Serialize fast successive changes so the last tap is persisted last.
+  pendingWrite = pendingWrite.then(() => SecureStore.setItemAsync(STORAGE_KEY, next))
+    .catch(() => { /* Keep the in-memory preference. */ });
+}
+
+export function useThemePreference() {
+  return { preference: usePreference() ?? "system", setPreference };
+}
+
 export function useColorScheme() {
-  const { colorScheme, setColorScheme: applyScheme } =
-    useNativewindColorScheme();
-  const [preference, setPreferenceState] = useState<ThemePreference>("system");
-
-  useEffect(() => {
-    let cancelled = false;
-    SecureStore.getItemAsync(STORAGE_KEY)
-      .then((saved) => {
-        if (cancelled) return;
-        if (saved === "light" || saved === "dark" || saved === "system") {
-          setPreferenceState(saved);
-          applyScheme(saved);
-        }
-      })
-      .catch(() => {
-        // Read failures are non-fatal; keep default 'system'.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [applyScheme]);
-
-  const setPreference = (p: ThemePreference) => {
-    setPreferenceState(p);
-    applyScheme(p);
-    void SecureStore.setItemAsync(STORAGE_KEY, p);
-  };
-
+  const { colorScheme } = useNativewindColorScheme();
   return {
     colorScheme: colorScheme ?? "light",
-    preference,
-    setPreference,
     isDarkColorScheme: colorScheme === "dark",
   };
 }

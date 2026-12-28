@@ -27,6 +27,7 @@ import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   useColorScheme,
+  useThemePreference,
   type ThemePreference,
 } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
@@ -61,7 +62,8 @@ export default function SettingsPage() {
   const setCurrentWorkspace = useWorkspaceStore((s) => s.setCurrentWorkspace);
   const clearWorkspace = useWorkspaceStore((s) => s.clear);
   const { data, isLoading, error } = useQuery(workspaceListOptions());
-  const { preference, setPreference, colorScheme } = useColorScheme();
+  const { colorScheme } = useColorScheme();
+  const { preference, setPreference } = useThemePreference();
   const {
     preference: localePreference,
     setPreference: setLocalePreference,
