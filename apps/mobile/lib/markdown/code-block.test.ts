@@ -19,6 +19,7 @@ vi.mock("@/lib/use-color-scheme", () => ({ useColorScheme: () => ({ isDarkColorS
 vi.mock("@/lib/theme", () => ({ THEME: { light: {}, dark: {} } }));
 vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
 vi.mock("./shiki", () => ({
+  cachedHighlight: vi.fn(),
   highlight: vi.fn(),
   resolveLang: () => "text",
   SHIKI_THEME_LIGHT: "light",

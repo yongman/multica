@@ -10,6 +10,7 @@ import { marked, type Tokens } from "marked";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import { isClosedFence, parseFenceTitle, richFenceLanguage } from "@multica/core/markdown/fence";
+import { RenderCache } from "./render-cache";
 
 function imageUrisBySource(input: string): Map<string, string> {
   // Marked's href has already lost backslash escapes. Read destinations from
@@ -53,8 +54,12 @@ export type MarkdownSegment =
   | { type: "preview"; kind: "html" | "mermaid"; code: string; title: string | null }
   | { type: "image"; uri: string; alt: string };
 
+const segments = new RenderCache<MarkdownSegment[]>(128, 256_000);
+
 export function splitMarkdown(input: string): MarkdownSegment[] {
   if (!input) return [];
+  const cached = segments.get(input);
+  if (cached) return cached;
 
   const tokens = marked.lexer(input);
   const out: MarkdownSegment[] = [];
@@ -140,5 +145,6 @@ export function splitMarkdown(input: string): MarkdownSegment[] {
   }
 
   flushProse();
+  segments.set(input, out);
   return out;
 }

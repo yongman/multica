@@ -30,6 +30,7 @@ import {
   createNativeEngine,
   isNativeEngineAvailable,
 } from "react-native-shiki-engine";
+import { RenderCache } from "./render-cache";
 
 // Themes — same JSON as web's packages/ui/markdown/CodeBlock.tsx so the
 // resulting palette is byte-identical.
@@ -130,6 +131,12 @@ export interface HighlightedLine {
   tokens: HighlightedToken[];
 }
 
+const highlights = new RenderCache<HighlightedLine[]>(48, 64_000);
+
+export function cachedHighlight(code: string, lang: string, theme: string) {
+  return highlights.get(`${theme}\n${lang}\n${code}`);
+}
+
 /** Highlight `code` and return token runs grouped by line. Returns null
  *  when the engine is unavailable, the language is unknown, or any error
  *  occurs — caller is expected to fall back to plain monospace. */
@@ -141,11 +148,15 @@ export async function highlight(
   highlighterPromise ??= initHighlighter();
   const hl = await highlighterPromise;
   if (!hl) return null;
+  const cached = cachedHighlight(code, lang, theme);
+  if (cached) return cached;
   try {
     const tokens = hl.codeToTokensBase(code, { lang, theme });
-    return tokens.map((line: ThemedToken[]) => ({
+    const lines = tokens.map((line: ThemedToken[]) => ({
       tokens: line.map((t) => ({ content: t.content, color: t.color })),
     }));
+    highlights.set(`${theme}\n${lang}\n${code}`, lines);
+    return lines;
   } catch (err) {
     console.warn(`[shiki] highlight failed for lang=${lang}:`, err);
     return null;
