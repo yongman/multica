@@ -17,13 +17,14 @@
  * subscribing to that.
  */
 import { Image, View } from "react-native";
+import { createContext, use, type ReactNode } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import { useActorLookup, getInitials } from "@/data/use-actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useAgentPresence } from "@/lib/use-agent-presence";
+import { useAgentPresence, useWorkspacePresenceMap } from "@/lib/use-agent-presence";
 import { PresenceDot } from "@/components/ui/presence-dot";
 import { THEME } from "@/lib/theme";
 
@@ -48,47 +49,49 @@ interface Props {
   showPresence?: boolean;
 }
 
-export function ActorAvatar({
-  type,
-  id,
-  name,
-  avatarUrl,
-  size = 32,
-  showPresence,
-}: Props) {
-  const avatar = (
-    <BareAvatar
-      type={type}
-      id={id}
-      name={name}
-      avatarUrl={avatarUrl}
-      size={size}
-    />
-  );
+type Actors = ReturnType<typeof useActorLookup>;
+type Presence = ReturnType<typeof useWorkspacePresenceMap>;
+const ActorContext = createContext<Actors | null>(null);
+const PresenceContext = createContext<Presence | null>(null);
 
-  if (!showPresence || type !== "agent" || !id) {
-    return avatar;
-  }
-  return <AgentAvatarWithPresence id={id} size={size}>{avatar}</AgentAvatarWithPresence>;
+/** Lists can share directory and presence observers across recycled cells. */
+export function ActorAvatarProvider({ children }: { children: ReactNode }) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const actors = useActorLookup();
+  const presence = useWorkspacePresenceMap(wsId);
+  return (
+    <ActorContext.Provider value={actors}>
+      <PresenceContext.Provider value={presence}>{children}</PresenceContext.Provider>
+    </ActorContext.Provider>
+  );
 }
 
-// Pure avatar render — no presence subscription, no workspace lookup. Kept
-// separate so non-agent avatars and `showPresence=false` agent avatars do
-// zero presence work.
-function BareAvatar({
-  type,
-  id,
-  name,
-  avatarUrl,
-  size,
-}: {
-  type: Props["type"];
-  id: Props["id"];
-  name: Props["name"];
-  avatarUrl: Props["avatarUrl"];
-  size: number;
-}) {
-  const { getName, getAvatarUrl } = useActorLookup();
+export function useSharedActors() {
+  const actors = use(ActorContext);
+  if (!actors) throw new Error("Missing ActorAvatarProvider");
+  return actors;
+}
+
+export function ActorAvatar(props: Props) {
+  const actors = use(ActorContext);
+  const { type, id, size = 32, showPresence } = props;
+  const avatar = actors
+    ? <BareAvatar {...props} actors={actors} />
+    : <StandaloneAvatar {...props} />;
+  if (!showPresence || type !== "agent" || !id) return avatar;
+  const presence = use(PresenceContext);
+  if (!presence) return <AgentAvatarWithPresence id={id} size={size}>{avatar}</AgentAvatarWithPresence>;
+  const availability = presence.loading ? undefined : presence.byAgent.get(id)?.availability ?? "offline";
+  return <AvatarWithDot availability={availability} size={size}>{avatar}</AvatarWithDot>;
+}
+
+function StandaloneAvatar(props: Props) {
+  const actors = useActorLookup();
+  return <BareAvatar {...props} actors={actors} />;
+}
+
+function BareAvatar({ type, id, name, avatarUrl, size = 32, actors }: Props & { actors: Actors }) {
+  const { getName, getAvatarUrl } = actors;
   const { colorScheme } = useColorScheme();
   // Ionicons takes a hex string, not a className — go through THEME so the
   // glyph follows light/dark instead of locking to a single hardcoded zinc.
@@ -209,6 +212,18 @@ function AgentAvatarWithPresence({
 }) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const detail = useAgentPresence(wsId, id);
+  return (
+    <AvatarWithDot size={size} availability={detail === "loading" ? undefined : detail.availability}>
+      {children}
+    </AvatarWithDot>
+  );
+}
+
+function AvatarWithDot({ availability, size, children }: {
+  availability?: React.ComponentProps<typeof PresenceDot>["availability"];
+  size: number;
+  children: ReactNode;
+}) {
   // Match web's size threshold (packages/views/common/actor-avatar.tsx:194).
   const dotSize = size >= 24 ? 8 : 6;
 
@@ -218,12 +233,12 @@ function AgentAvatarWithPresence({
       className="relative"
     >
       {children}
-      {detail !== "loading" && (
+      {availability && (
         <View
           style={{ position: "absolute", bottom: -1, right: -1 }}
           pointerEvents="none"
         >
-          <PresenceDot availability={detail.availability} size={dotSize} />
+          <PresenceDot availability={availability} size={dotSize} />
         </View>
       )}
     </View>

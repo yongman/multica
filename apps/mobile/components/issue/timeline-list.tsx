@@ -8,7 +8,7 @@
  * user scrolling. New replies use the explicit jump-to-new chip instead of
  * automatically following appends. Item separators provide spacing between rows.
  */
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { IssueChildren } from "./issue-children";
 import {
   ActivityIndicator,
@@ -20,7 +20,7 @@ import {
   type NativeSyntheticEvent,
   type ViewToken,
 } from "react-native";
-import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import { FlashList, useRecyclingState, type FlashListRef } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import type { Issue, TimelineEntry } from "@multica/core/types";
@@ -85,7 +85,28 @@ type TimelineItem = TimelineRow | { kind: "divider" } | { kind: "expand"; count:
 const FIRST_THREADS = 2;
 const RECENT_THREADS = 3;
 
-export function TimelineList({
+const headerStyle = { marginBottom: 4 };
+const contentStyle = { paddingBottom: 16 };
+
+function itemKey(item: TimelineItem) {
+  return "kind" in item ? item.kind : item.entry.id;
+}
+
+function itemType(item: TimelineItem) {
+  if ("kind" in item) return item.kind;
+  if (item.entry.type !== "comment") return "activity";
+  return item.entry.resolved_at ? "resolved_comment" : "comment";
+}
+
+function clearSelection() {
+  useCommentSelectStore.getState().clear();
+}
+
+function middleThreads(rows: TimelineRow[]) {
+  return rows.filter((row) => row.entry.type === "comment").slice(FIRST_THREADS, -RECENT_THREADS);
+}
+
+export const TimelineList = memo(function TimelineList({
   ref,
   issue,
   entries,
@@ -99,7 +120,7 @@ export function TimelineList({
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to comment cards / chip rows / reactions normally.
-  const selectingId = useCommentSelectStore((s) => s.selectingId);
+  const selecting = useCommentSelectStore((s) => !!s.selectingId);
 
   // Group replies before counting threads so a fold never splits a conversation.
   const data = useMemo<TimelineRow[]>(() => {
@@ -111,8 +132,7 @@ export function TimelineList({
   // each comment row with its replies (MUL-5752). Tapping any of them opens
   // the lightbox at its real position so a swipe walks to the next.
   //
-  // The description's attachments come from the same query IssueDescription
-  // uses — TanStack Query dedupes it, so this adds no request.
+  // Share a single attachment observer across the description and every reply.
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { data: issueAttachments } = useQuery(
     issueAttachmentsOptions(wsId, issue.id),
@@ -175,21 +195,20 @@ export function TimelineList({
   );
   // Only fold threads from the opening snapshot. Appending a new root must
   // not remove a recent thread from under the reader.
-  const [foldedIds, setFoldedIds] = useState<ReadonlySet<string> | null>(null);
+  // Capture both cached and cold openings without a second render. Reuse the
+  // fold for later timeline appends and reset it only for a new data set.
+  const [foldedIds, setFoldedIds] = useRecyclingState(() => {
+    if (Platform.OS !== "android" || !entries) return new Set<string>();
+    const ids = new Set(middleThreads(data).map((row) => row.entry.id));
+    if (targetRow && ids.has(targetRow.entry.id)) ids.clear();
+    return ids;
+  }, [wsId, issue.id, !!entries]);
   const hiddenThreads = useMemo(() => {
-    if (Platform.OS !== "android" || foldedIds?.size === 0) return new Set<TimelineRow>();
-    const threads = data.filter((row) => row.entry.type === "comment");
-    const middle = new Set(
-      threads.slice(FIRST_THREADS, -RECENT_THREADS)
-        .filter((row) => !foldedIds || foldedIds.has(row.entry.id)),
-    );
+    if (!foldedIds.size) return new Set<TimelineRow>();
+    const middle = new Set(middleThreads(data).filter((row) => foldedIds.has(row.entry.id)));
     if (targetRow && middle.has(targetRow)) middle.clear();
     return middle;
   }, [data, foldedIds, targetRow]);
-
-  if (Platform.OS === "android" && entries && !foldedIds) {
-    setFoldedIds(new Set(Array.from(hiddenThreads, (row) => row.entry.id)));
-  }
 
   useEffect(() => {
     if (!highlightCommentId || !highlightTarget) return;
@@ -241,7 +260,7 @@ export function TimelineList({
     const caughtUp = isAtBottomRef.current && !unreadReplyIds.current.size;
     if (caughtUp) seenIds.current = live;
     setNewCount(caughtUp ? 0 : unread);
-  }, [entries, hiddenThreads]);
+  }, [entries, hiddenThreads, setFoldedIds]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -252,12 +271,12 @@ export function TimelineList({
       isAtBottomRef.current = distFromBottom < AT_BOTTOM_SLACK_PX;
       // Reaching the bottom clears the unread-new chip — same iMessage /
       // chat-app semantic: "I've caught up".
-      if (!wasAtBottom && isAtBottomRef.current && newCount > 0 && !unreadReplyIds.current.size) {
+      if (!wasAtBottom && isAtBottomRef.current && !unreadReplyIds.current.size) {
         seenIds.current = liveIds.current;
         setNewCount(0);
       }
     },
-    [newCount],
+    [],
   );
 
   const jumpToBottom = useCallback(() => {
@@ -318,27 +337,27 @@ export function TimelineList({
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
+  const dividerIndex = useMemo(
+    () => items.findIndex((item) => "kind" in item && item.kind === "divider"),
+    [items],
+  );
   const viewabilityConfig = useMemo(
     () => ({ itemVisiblePercentThreshold: 1 }),
     [],
   );
   const handleViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
-      if (!dividerAnchor || !viewableItems.length) return;
+      if (dividerIndex < 0 || !viewableItems.length) return;
       if (dividerScrolledPastRef.current) return;
-      const dividerIdx = items.findIndex(
-        (item) => "kind" in item && item.kind === "divider",
-      );
-      if (dividerIdx < 0) return;
       const minVisibleIdx = viewableItems.reduce(
         (acc, v) => (v.index != null && v.index < acc ? v.index : acc),
         Number.POSITIVE_INFINITY,
       );
-      if (minVisibleIdx > dividerIdx) {
+      if (minVisibleIdx > dividerIndex) {
         dividerScrolledPastRef.current = true;
       }
     },
-    [dividerAnchor, items],
+    [dividerIndex],
   );
   // FlashList v2 captures `viewabilityConfigCallbackPairs` at mount —
   // "Changing viewabilityConfig on the fly is not supported." So we wrap
@@ -378,13 +397,18 @@ export function TimelineList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue.id]);
 
-  const ListHeader = (
+  const children = useMemo(() => <IssueChildren issueId={issue.id} />, [issue.id]);
+  const description = useMemo(() => (
+    <IssueDescription description={issue.description} attachments={issueAttachments} />
+  ), [issue.description, issueAttachments]);
+  const showLoading = timelineLoading && !entries?.length;
+  const listHeader = useMemo(() => (
     <View>
       <IssueHeaderCard issue={issue} />
-      {Platform.OS === "android" && <IssueChildren issueId={issue.id} />}
-      <IssueDescription issueId={issue.id} description={issue.description} />
+      {Platform.OS === "android" && children}
+      {description}
       <IssueReactionRow issue={issue} />
-      {Platform.OS !== "android" && <IssueChildren issueId={issue.id} />}
+      {Platform.OS !== "android" && children}
       <View
         className={`pt-4 pb-2 border-t border-border ${Platform.OS === "android" ? "mx-4" : "px-4"}`}
       >
@@ -392,13 +416,45 @@ export function TimelineList({
           {t("detail.activity")}
         </Text>
       </View>
-      {timelineLoading && (!entries || entries.length === 0) ? (
-        <View className="py-6 items-center">
+      {showLoading && (
+        <View className="py-6 items-center justify-center">
           <ActivityIndicator />
         </View>
-      ) : null}
+      )}
     </View>
-  );
+  ), [issue, children, description, showLoading, t]);
+  const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
+    if ("kind" in item) {
+      if (item.kind === "divider") return <UnreadDivider />;
+      return (
+        <Button
+          variant="outline"
+          className="mx-4 min-h-11 h-auto rounded-xl"
+          onPress={() => setFoldedIds(new Set())}
+        >
+          <Text>{t("detail.expand_threads", { count: item.count })}</Text>
+        </Button>
+      );
+    }
+    if (item.entry.type !== "comment") return <ActivityRow entry={item.entry} />;
+    const highlighted = highlightedId && (item.entry.id === highlightedId ||
+      item.replies.some((reply) => reply.id === highlightedId));
+    return (
+      <CommentCard
+        entry={item.entry}
+        replies={item.replies}
+        issueId={issue.id}
+        issueIdentifier={issue.identifier}
+        attachments={issueAttachments}
+        highlightedCommentId={highlighted ? highlightedId : null}
+      />
+    );
+  }, [t, issue.id, issue.identifier, issueAttachments, highlightedId, setFoldedIds]);
+  const fromBottom = !!highlightCommentId && !targetRow;
+  const positioning = useMemo(() => ({ startRenderingFromBottom: fromBottom }), [fromBottom]);
+  const refreshControl = useMemo(() => (
+    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+  ), [refreshing, onRefresh]);
 
   // FlashList applies its initial position once. Re-arm it if a refresh
   // resolves an inbox target that was missing from the cached timeline.
@@ -420,20 +476,17 @@ export function TimelineList({
           comment dismiss too, matching iOS Notes / iMessage. Scroll
           gestures are unaffected. */}
       <Pressable
-        onPress={
-          selectingId
-            ? () => useCommentSelectStore.getState().clear()
-            : undefined
-        }
-        disabled={!selectingId}
+        onPress={selecting ? clearSelection : undefined}
+        disabled={!selecting}
         style={{ flex: 1 }}
       >
       <FlashList
         key={flashListKey}
         ref={listRef}
         data={items}
-        keyExtractor={(item) => "kind" in item ? item.kind : item.entry.id}
-        ListHeaderComponent={ListHeader}
+        keyExtractor={itemKey}
+        getItemType={itemType}
+        ListHeaderComponent={listHeader}
         // Drag-to-dismiss keyboard — when the user scrolls the timeline
         // while the composer keyboard is up, the keyboard slides down
         // interactively (iMessage / WhatsApp / Slack idiom). Pairs with the
@@ -444,56 +497,25 @@ export function TimelineList({
         // reaction) should still register even when the keyboard is up.
         keyboardShouldPersistTaps="handled"
         initialScrollIndex={targetRow ? items.indexOf(targetRow) : undefined}
-        maintainVisibleContentPosition={{
-          startRenderingFromBottom: !!highlightCommentId && !targetRow,
-        }}
+        maintainVisibleContentPosition={positioning}
         // "Activity" is a section heading, not a sibling row — it should
         // hug the first entry the way iOS Settings / Linear sections do.
         // 4 px is just enough breathing room without making the heading
         // float above the list. (12 px = row-to-row gap, wrong here.)
-        ListHeaderComponentStyle={{ marginBottom: 4 }}
+        ListHeaderComponentStyle={headerStyle}
         ItemSeparatorComponent={RowSeparator}
-        renderItem={({ item }) => {
-          if ("kind" in item) {
-            if (item.kind === "divider") return <UnreadDivider />;
-            return (
-              <Button
-                variant="outline"
-                className="mx-4 min-h-11 h-auto rounded-xl"
-                onPress={() => setFoldedIds(new Set())}
-              >
-                <Text>{t("detail.expand_threads", { count: item.count })}</Text>
-              </Button>
-            );
-          }
-          return item.entry.type === "comment" ? (
-            <CommentCard
-              entry={item.entry}
-              replies={item.replies}
-              issueId={issue.id}
-              issueIdentifier={issue.identifier}
-              highlightedCommentId={highlightedId}
-            />
-          ) : (
-            <ActivityRow entry={item.entry} />
-          );
-        }}
+        renderItem={renderItem}
         onScroll={handleScroll}
+        scrollEventThrottle={16}
         // Any user-initiated scroll exits comment text-selection mode —
         // matches iMessage's behavior where scrolling implicitly commits /
         // dismisses the selection caret. Hooks both drag-start and the
         // momentum kick after a flick so a fast scroll can't escape.
-        onScrollBeginDrag={() =>
-          useCommentSelectStore.getState().clear()
-        }
-        onMomentumScrollBegin={() =>
-          useCommentSelectStore.getState().clear()
-        }
+        onScrollBeginDrag={clearSelection}
+        onMomentumScrollBegin={clearSelection}
         viewabilityConfigCallbackPairs={viewabilityCallbackPairs}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-        }
-        contentContainerStyle={{ paddingBottom: 16 }}
+        refreshControl={refreshControl}
+        contentContainerStyle={contentStyle}
       />
       </Pressable>
       {newCount > 0 ? (
@@ -502,7 +524,7 @@ export function TimelineList({
     </View>
     </ImageSequenceProvider>
   );
-}
+});
 
 /**
  * 12 px vertical gap between every timeline row. FlashList ignores

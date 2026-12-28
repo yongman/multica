@@ -40,46 +40,45 @@ const PRESENCE_TICK_MS = 30_000;
 // inactive: timer torn down. Return to foreground: force one immediate
 // recompute (not waiting on the next tick) so the user never sees a stale
 // dot the moment they reopen the app.
+const listeners = new Set<(now: number) => void>();
+let stopClock: (() => void) | undefined;
+
+function startClock() {
+  let interval: ReturnType<typeof setInterval> | undefined;
+  const tick = () => {
+    const now = Date.now();
+    for (const listener of listeners) listener(now);
+  };
+  const stop = () => {
+    clearInterval(interval);
+    interval = undefined;
+  };
+  const start = () => { interval ??= setInterval(tick, PRESENCE_TICK_MS); };
+  if (AppState.currentState === "active") start();
+  const sub = AppState.addEventListener("change", (next: AppStateStatus) => {
+    if (next !== "active") return stop();
+    tick();
+    start();
+  });
+  return () => {
+    stop();
+    sub.remove();
+  };
+}
+
 function usePresenceTick(): number {
   const [now, setNow] = useState(Date.now);
-
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | null = null;
-
-    const start = () => {
-      if (interval) return;
-      interval = setInterval(() => setNow(Date.now()), PRESENCE_TICK_MS);
-    };
-    const stop = () => {
-      if (!interval) return;
-      clearInterval(interval);
-      interval = null;
-    };
-
-    // Initial state: AppState.currentState is "active" on app launch; on
-    // a launched-into-background cold start it's "background" and we
-    // correctly defer the interval until the user opens the app.
-    if (AppState.currentState === "active") start();
-
-    const sub = AppState.addEventListener("change", (next: AppStateStatus) => {
-      if (next === "active") {
-        // Force one recompute before scheduling the next interval — the
-        // wall clock has moved while we were backgrounded, so e.g. a
-        // runtime that was "unstable" 4 min ago is now "offline" and we
-        // want that visible on the very first frame after resume.
-        setNow(Date.now());
-        start();
-      } else {
-        stop();
-      }
-    });
-
+    listeners.add(setNow);
+    stopClock ??= startClock();
     return () => {
-      stop();
-      sub.remove();
+      listeners.delete(setNow);
+      if (!listeners.size) {
+        stopClock?.();
+        stopClock = undefined;
+      }
     };
   }, []);
-
   return now;
 }
 
@@ -126,13 +125,10 @@ export function useWorkspacePresenceMap(wsId: string | null | undefined): {
     });
   }, [agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, now]);
 
-  return {
-    byAgent,
-    loading:
-      (agentsPending && !agentsErr) ||
-      (runtimesPending && !runtimesErr) ||
-      (snapshotPending && !snapshotErr),
-  };
+  const loading = (agentsPending && !agentsErr) ||
+    (runtimesPending && !runtimesErr) ||
+    (snapshotPending && !snapshotErr);
+  return useMemo(() => ({ byAgent, loading }), [byAgent, loading]);
 }
 
 // Fallback for agents we know about by id but can't resolve in the active

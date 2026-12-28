@@ -22,12 +22,11 @@ import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
-import { useActorLookup } from "@/data/use-actor-name";
 import {
   commentDeleteKeepsReplies,
   useDeleteComment,
   useResolveComment,
-  useToggleCommentReaction,
+  type useToggleCommentReaction,
 } from "@/data/mutations/issues";
 import { appConfigOptions } from "@/data/queries/billing";
 import { issueKeys } from "@/data/queries/issue-keys";
@@ -47,14 +46,14 @@ export function useCommentLongPress(
   entry: TimelineEntry,
   issueId: string,
   issueIdentifier: string | undefined,
+  actorName: string,
+  toggleReaction: ReturnType<typeof useToggleCommentReaction>,
 ): { onLongPress: () => void; isPressed: boolean } {
   const [isPressed, setIsPressed] = useState(false);
   const { showActionSheetWithOptions } = useActionSheet();
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const userId = useAuthStore((s) => s.user?.id);
-  const toggleReaction = useToggleCommentReaction(issueId);
   const resolveComment = useResolveComment(issueId);
-  const { getName } = useActorLookup();
   const { t } = useT("issues");
   const getDeleteAction = useCommentDeleteAction(entry, issueId, userId);
 
@@ -123,12 +122,6 @@ export function useCommentLongPress(
             // Set the reply target — the InlineCommentComposer subscribes
             // to this store, auto-expands, and threads the next submit
             // under entry.id via useCreateComment's `parentId`.
-            const actorName =
-              entry.actor_name ||
-              getName(
-                entry.actor_type as "member" | "agent" | null | undefined,
-                entry.actor_id,
-              );
             useReplyTargetStore.getState().setTarget({
               commentId: entry.id,
               actorName: actorName || t("comments.fallback_actor"),
@@ -187,9 +180,7 @@ export function useCommentLongPress(
             });
             return;
           case "delete":
-            deleteAction?.(entry.actor_name || getName(
-              entry.actor_type as "member" | "agent", entry.actor_id,
-            ) || t("comments.fallback_actor"));
+            deleteAction?.(actorName || t("comments.fallback_actor"));
             return;
         }
       },
@@ -203,7 +194,7 @@ export function useCommentLongPress(
     toggleReaction,
     getDeleteAction,
     resolveComment,
-    getName,
+    actorName,
     t,
     showActionSheetWithOptions,
   ]);

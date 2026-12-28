@@ -1,8 +1,30 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
 import { squadListOptions } from "@/data/queries/squads";
+
+type Actor = { name?: string | null; avatar_url?: string | null };
+type ActorType = "member" | "agent" | "squad";
+
+// Query data is immutable and shared by all observers. Index each list once,
+// and release its index with the query result on refresh or workspace change.
+function actorIndex<T extends Actor>(id: (actor: T) => string) {
+  const indexes = new WeakMap<T[], Map<string, Actor>>();
+  return (actors: T[]) => {
+    let index = indexes.get(actors);
+    if (!index) {
+      index = new Map(actors.map((actor) => [id(actor), actor]));
+      indexes.set(actors, index);
+    }
+    return index;
+  };
+}
+
+const indexMembers = actorIndex((member: Actor & { user_id: string }) => member.user_id);
+const indexActors = actorIndex((actor: Actor & { id: string }) => actor.id);
+const unknownNames = { member: "Unknown", agent: "Unknown Agent", squad: "Squad" };
 
 /**
  * Resolve actor (member / agent / squad) name + avatar URL from the
@@ -14,41 +36,23 @@ import { squadListOptions } from "@/data/queries/squads";
  */
 export function useActorLookup() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { data: members = [] } = useQuery(memberListOptions(wsId));
-  const { data: agents = [] } = useQuery(agentListOptions(wsId));
-  const { data: squads = [] } = useQuery(squadListOptions(wsId));
+  const { data: members } = useQuery({ ...memberListOptions(wsId), select: indexMembers });
+  const { data: agents } = useQuery({ ...agentListOptions(wsId), select: indexActors });
+  const { data: squads } = useQuery({ ...squadListOptions(wsId), select: indexActors });
 
-  const getName = (
-    type: "member" | "agent" | "squad" | null | undefined,
-    id: string | null | undefined,
-  ): string => {
-    if (!type || !id) return "System";
-    if (type === "member") {
-      const m = members.find((m) => m.user_id === id);
-      return m?.name ?? "Unknown";
-    }
-    if (type === "agent") {
-      const a = agents.find((a) => a.id === id);
-      return a?.name ?? "Unknown Agent";
-    }
-    return squads.find((s) => s.id === id)?.name ?? "Squad";
-  };
-
-  const getAvatarUrl = (
-    type: "member" | "agent" | "squad" | null | undefined,
-    id: string | null | undefined,
-  ): string | null => {
-    if (!type || !id) return null;
-    if (type === "member") {
-      return members.find((m) => m.user_id === id)?.avatar_url ?? null;
-    }
-    if (type === "agent") {
-      return agents.find((a) => a.id === id)?.avatar_url ?? null;
-    }
-    return squads.find((s) => s.id === id)?.avatar_url ?? null;
-  };
-
-  return { getName, getAvatarUrl };
+  return useMemo(() => {
+    const directory = { member: members, agent: agents, squad: squads };
+    return {
+      getName(type: ActorType | null | undefined, id: string | null | undefined): string {
+        if (!type || !id) return "System";
+        return directory[type]?.get(id)?.name ?? unknownNames[type] ?? "System";
+      },
+      getAvatarUrl(type: ActorType | null | undefined, id: string | null | undefined): string | null {
+        if (!type || !id) return null;
+        return directory[type]?.get(id)?.avatar_url ?? null;
+      },
+    };
+  }, [members, agents, squads]);
 }
 
 export function getInitials(name: string): string {

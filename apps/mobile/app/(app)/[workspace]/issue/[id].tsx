@@ -11,7 +11,7 @@ import { issueWebUrl } from "@/lib/issue-web-url";
  * Stack.Screen with title "Issue". We override that here once the data
  * lands so the navigation bar shows `MUL-123` (Linear-style).
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -25,6 +25,7 @@ import * as Clipboard from "expo-clipboard";
 import type { Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
+import { ActorAvatarProvider } from "@/components/ui/actor-avatar";
 import { IconButton } from "@/components/ui/icon-button";
 import { TimelineList, type TimelineHandle } from "@/components/issue/timeline-list";
 import { AgentHeaderBadge } from "@/components/issue/agent-header-badge";
@@ -91,7 +92,8 @@ export default function IssueDetail() {
   // Mounted with `id` — cleans up automatically on navigate-away.
   // If another client deletes the issue we're viewing, pop back so the
   // user isn't stranded on a 404 detail page.
-  useIssueRealtime(id, () => router.back());
+  const onDeleted = useCallback(() => router.back(), []);
+  useIssueRealtime(id, onDeleted);
 
   // Track viewed issues so the chat composer's `@` suggestion bar can
   // surface "Recent" — the user just looked at MUL-123, likely wants to
@@ -112,15 +114,16 @@ export default function IssueDetail() {
       useCommentSelectStore.getState().clear();
       useReplyTargetStore.getState().clear();
     };
-  }, []);
+  }, [id, wsId]);
 
+  const refetchDetail = detail.refetch;
   const onRefresh = useCallback(async () => {
     await Promise.all([
-      detail.refetch(),
+      refetchDetail(),
       qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, id) }),
       qc.invalidateQueries({ queryKey: issueKeys.children(wsId, id) }),
     ]);
-  }, [detail, qc, wsId, id]);
+  }, [refetchDetail, qc, wsId, id]);
 
   const issue = detail.data;
   const deleteIssue = useDeleteIssue();
@@ -201,45 +204,51 @@ export default function IssueDetail() {
     );
   }, [issue, wsSlug, deleteIssue, isPinned, createPin, deletePin, guest, t, showActionSheetWithOptions]);
 
+  // Mutation results change identity on each render. Keep the native toolbar
+  // stable while its menu uses the latest committed issue and permissions.
+  const moreAction = useRef(onPressMore);
+  useLayoutEffect(() => { moreAction.current = onPressMore; }, [onPressMore]);
+  const identifier = issue?.identifier;
+  const hasIssue = !!issue;
+  const screenOptions = useMemo(() => ({
+    title: identifier ?? t("navigation:routes.issue"),
+    headerBackTitle: t("common:actions.back"),
+    headerRight: hasIssue
+      ? () => (
+          <View className="flex-row items-center gap-2">
+            {/* Ambient agent-working badge — renders null when no
+             *  active tasks, so it doesn't crowd the header in the
+             *  common case. See agent-header-badge.tsx. */}
+            {!guest && <AgentHeaderBadge issueId={id} />}
+            {Platform.OS === "android" && (
+              <View className="flex-row">
+                <IconButton
+                  name="arrow-up"
+                  className="size-11"
+                  accessibilityLabel={t("detail.jump_top")}
+                  onPress={() => timelineRef.current?.jumpToTop()}
+                />
+                <IconButton
+                  name="arrow-down"
+                  className="size-11"
+                  accessibilityLabel={t("detail.jump_bottom")}
+                  onPress={() => timelineRef.current?.jumpToBottom()}
+                />
+              </View>
+            )}
+            <IconButton
+              name="ellipsis-horizontal"
+              onPress={() => moreAction.current()}
+              accessibilityLabel={t("menu.issue_actions")}
+            />
+          </View>
+        )
+      : undefined,
+  }), [identifier, hasIssue, id, guest, t]);
+
   return (
     <View className="flex-1 bg-background">
-      <Stack.Screen
-        options={{
-          title: issue?.identifier ?? t("navigation:routes.issue"),
-          headerBackTitle: t("common:actions.back"),
-          headerRight: issue
-            ? () => (
-                <View className="flex-row items-center gap-2">
-                  {/* Ambient agent-working badge — renders null when no
-                   *  active tasks, so it doesn't crowd the header in the
-                   *  common case. See agent-header-badge.tsx. */}
-                  {!guest && <AgentHeaderBadge issueId={id} />}
-                  {Platform.OS === "android" && (
-                    <View className="flex-row">
-                      <IconButton
-                        name="arrow-up"
-                        className="size-11"
-                        accessibilityLabel={t("detail.jump_top")}
-                        onPress={() => timelineRef.current?.jumpToTop()}
-                      />
-                      <IconButton
-                        name="arrow-down"
-                        className="size-11"
-                        accessibilityLabel={t("detail.jump_bottom")}
-                        onPress={() => timelineRef.current?.jumpToBottom()}
-                      />
-                    </View>
-                  )}
-                  <IconButton
-                    name="ellipsis-horizontal"
-                    onPress={onPressMore}
-                    accessibilityLabel={t("menu.issue_actions")}
-                  />
-                </View>
-              )
-            : undefined,
-        }}
-      />
+      <Stack.Screen options={screenOptions} />
       {detail.isLoading ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
@@ -260,17 +269,18 @@ export default function IssueDetail() {
         </View>
       ) : (
         <View className="flex-1">
-          <TimelineList
-            key={issue.id}
-            ref={timelineRef}
-            issue={issue}
-            entries={timeline.data}
-            timelineLoading={timeline.isLoading}
-            refreshing={detail.isRefetching || timeline.isRefetching}
-            onRefresh={onRefresh}
-            highlightCommentId={highlight}
-            highlightNonce={h}
-          />
+          <ActorAvatarProvider key={`${wsId}:${issue.id}`}>
+            <TimelineList
+              ref={timelineRef}
+              issue={issue}
+              entries={timeline.data}
+              timelineLoading={timeline.isLoading}
+              refreshing={detail.isRefetching || timeline.isRefetching}
+              onRefresh={onRefresh}
+              highlightCommentId={highlight}
+              highlightNonce={h}
+            />
+          </ActorAvatarProvider>
           <InlineCommentComposer issueId={id} />
         </View>
       )}
