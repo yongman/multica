@@ -67,6 +67,12 @@ const wsId = "workspace-1";
 const issueId = "issue-1";
 const timelineKey = issueKeys.timeline(wsId, issueId);
 
+beforeEach(() => {
+  vi.mocked(api.getIssue).mockReset();
+  vi.mocked(api.listIssues).mockReset();
+  vi.mocked(api.updateIssue).mockReset();
+});
+
 it("refreshes issue lists and inbox projections after completing an issue", async () => {
   state.qc = new QueryClient();
   const previous = { id: issueId, status: "todo", revision: 1 } as Issue;
@@ -100,7 +106,6 @@ it("refreshes issue lists and inbox projections after completing an issue", asyn
 
 it("does not update a task closed after the completion sheet opened", async () => {
   state.qc = new QueryClient();
-  vi.mocked(api.updateIssue).mockClear();
   const detailKey = issueKeys.detail(wsId, issueId);
   const prior = { id: issueId, status: "todo", revision: 1 } as Issue;
   const closed = { ...prior, status: "shipped", status_category: "done", revision: 2 } as Issue;
@@ -271,7 +276,6 @@ describe("issue status picker writes", () => {
     state.qc.mount();
     state.qc.setQueryData(detail, previous);
     state.qc.setQueryData(list, [previous]);
-    vi.mocked(api.updateIssue).mockReset();
   });
 
   afterEach(() => {
@@ -367,8 +371,8 @@ describe("issue status picker writes", () => {
     let stopAssigned: () => void;
 
     beforeEach(() => {
-      vi.mocked(api.getIssue).mockReset().mockResolvedValue(done);
-      vi.mocked(api.listIssues).mockReset().mockResolvedValue({ issues: [done], total: 1 });
+      vi.mocked(api.getIssue).mockResolvedValue(done);
+      vi.mocked(api.listIssues).mockResolvedValue({ issues: [done], total: 1 });
       observer = new QueryObserver(state.qc, issueDetailOptions(wsId, issueId));
       stopDetail = observer.subscribe(() => {});
       stopAssigned = new QueryObserver(state.qc, assigned).subscribe(() => {});
