@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {
   MutationObserver,
+  onlineManager,
   QueryObserver,
   type FetchQueryOptions,
   type QueryKey,
@@ -129,6 +130,8 @@ afterEach(() => {
   cleanup.splice(0).forEach((stop) => stop());
   client.unmount();
   client.clear();
+  onlineManager.setOnline(true);
+  vi.useRealTimers();
   expect(listeners.size).toBe(0);
 });
 
@@ -185,6 +188,71 @@ it.each([false, true])("reuses confirmed detail and both lists on return (echo=%
   expect(client.getQueryData(all.queryKey)).toEqual([done]);
   expect(api.getIssue).not.toHaveBeenCalled();
   expect(api.listIssues).not.toHaveBeenCalled();
+});
+
+describe.each([false, true])("offline status selection (evicted=%s)", (evicted) => {
+  it.each(["no reopen", "children", "workspace WS"])("restores status and labels after %s", async (source) => {
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    const labels = [{
+      id: "label-1", workspace_id: workspace, name: "Mobile", color: "#12ab34",
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+    }];
+    // Only the child list or the workspace subscription can see the reopening.
+    client.setQueryData(assigned.queryKey, []);
+    client.setQueryData(all.queryKey, []);
+    vi.mocked(api.listIssues).mockResolvedValue({ issues: [], total: 0 });
+    client.setQueryData(detail.queryKey, { ...initial, labels });
+    const leave = useIssueScreen();
+    const write = Promise.withResolvers<Issue>();
+    vi.mocked(api.updateIssue).mockReturnValueOnce(write.promise);
+    const full = { ...(source === "no reopen" ? done : reopened), labels };
+    vi.mocked(api.getIssue).mockResolvedValue(full);
+
+    onlineManager.setOnline(false);
+    const saving = useUpdateIssue(initial.id).mutateAsync({ status: "done" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getQueryData(detail.queryKey)).toMatchObject({ status: "done", revision: 1 });
+    expect(api.updateIssue).not.toHaveBeenCalled();
+    leave();
+    await vi.advanceTimersByTimeAsync(evicted ? 10 * 60_000 + 1 : 30_000);
+    expect(client.getQueryState(detail.queryKey) === undefined).toBe(evicted);
+    expect(client.isMutating()).toBe(1);
+
+    onlineManager.setOnline(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.updateIssue).toHaveBeenCalledOnce();
+    if (source === "children") expect(await children(reopened)).toEqual(reopened);
+    if (source === "workspace WS") broadcast(reopened);
+    write.resolve(done);
+    await saving;
+    expect(api.getIssue).not.toHaveBeenCalled();
+    if (evicted) expect(client.getQueryState(detail.queryKey)).toBeUndefined();
+
+    const leaveAgain = useIssueScreen();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getQueryData(detail.queryKey)).toEqual(full);
+    leaveAgain();
+    useIssueScreen();
+    expect(api.getIssue).toHaveBeenCalledTimes(evicted || source !== "no reopen" ? 1 : 0);
+  });
+});
+
+it.each([
+  { active: false, replacement: initial },
+  { active: true, replacement: done },
+])("refreshes a replacement detail even if the PUT matches it (active=$active)", async ({ active, replacement }) => {
+  const finish = await startCompletion();
+  client.removeQueries({ queryKey: detail.queryKey, exact: true });
+  client.setQueryData(detail.queryKey, replacement);
+  if (active) useIssueScreen();
+  await finish();
+  if (!active) {
+    expect(client.getQueryState(detail.queryKey)).toMatchObject({ data: replacement, isInvalidated: true });
+    expect(api.getIssue).not.toHaveBeenCalled();
+    useIssueScreen();
+  }
+  await vi.waitFor(() => expect(client.getQueryData(detail.queryKey)).toEqual(reopened));
+  expect(api.getIssue).toHaveBeenCalledOnce();
 });
 
 it("ignores older and matching events while the detail screen is closed", async () => {

@@ -591,6 +591,7 @@ function settleIssueEdit(qc: QueryClient, query: Query<Issue>, edit: IssueEdit, 
   pending.splice(index, 1);
   if (!pending.length) pendingIssueEdits.delete(query);
   if (failed) rollbackIssueEdit(qc, query, edit, pending.slice(index));
+  return edit.prev;
 }
 
 // Flat lists are sorted by position and scoped by workspace, project or
@@ -722,7 +723,10 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
       // A partial PUT response cannot satisfy an outstanding detail invalidation.
       if (context && query?.state.isInvalidated) context.refreshDetail = true;
       qc.setQueryData<Issue>(key, (current) => {
-        if (!current) return server;
+        // An offline write can outlive its detail. Never seed a missing detail
+        // or apply the old edit to a replacement query with the same key.
+        if (!query || !current) return undefined;
+        if (context && !pendingIssueEdits.get(query)?.includes(context)) return undefined;
         // Returning the cached object would clear a pending invalidation.
         if (!shouldAcceptServerRevision(current.revision, server.revision) ||
             !acceptIssueDetailPatch(query, server.revision)) return undefined;
@@ -746,7 +750,8 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
     onSettled: (server, _error, patch, context) => {
       const key = issueKeys.detail(wsId, issueId);
       const query = qc.getQueryCache().get<Issue>(hashKey(key));
-      if (query && context) settleIssueEdit(qc, query, context, !server);
+      // Only the query that held this edit can confirm it without a full read.
+      const previous = query && context && settleIssueEdit(qc, query, context, !server);
       if (useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
         void qc.invalidateQueries({ queryKey: issueKeys.all(wsId), refetchType: "none" });
         return;
@@ -754,7 +759,6 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
       // The last pending write will reconcile the detail. An earlier failure's
       // refetch could otherwise replace a selection still being saved.
       if (!server && query && pendingIssueEdits.has(query)) return;
-      const previous = context?.prev;
       const detail = query?.state;
       const current = detail?.data;
       const confirmed = wsId && patch.status !== undefined && Object.keys(patch).length === 1 &&
