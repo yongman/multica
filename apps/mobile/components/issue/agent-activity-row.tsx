@@ -3,16 +3,13 @@
  * `issue/[id]/runs` formSheet route — the Stack-header
  * `<AgentHeaderBadge>` pushes the same route.
  *
- *   ≥1 active task        → [agent avatars] (pulse) Working           ›
+ *   active on Android     → null (AgentHeaderBadge opens runs)
+ *   active elsewhere      → [agent avatars] (pulse) Working           ›
  *   0 active, ≥1 past     → 🕓 Runs · N                                ›
  *   never run             → null (zero space)
- *
- * This row is the "discovery" surface (visible only when timeline isn't
- * scrolled). The badge is the "ambient" surface (always visible during
- * active tasks). One route, two entry points.
  */
 import { useMemo } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
@@ -57,6 +54,10 @@ export function AgentActivityRow({ issueId }: Props) {
       ).length,
     [allTasks],
   );
+
+  if (Platform.OS === "android" && activeCount > 0) {
+    return null;
+  }
 
   if (activeCount === 0 && pastCount === 0) {
     return null;

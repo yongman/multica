@@ -2,17 +2,8 @@
  * Ambient status badge for the issue detail Stack header (right side).
  * Renders only when ≥1 agent task is active on this issue; otherwise null.
  *
- * Why this exists: the in-card `<AgentActivityRow>` is the first-time-
- * discovery surface (full "Working" text + larger avatars), but it scrolls
- * away with the timeline. Agent tasks run for minutes to tens of minutes;
- * users actively scroll during that window to read past comments. The
- * "is anything still working" signal needs a consistent location — see
- * Apple HIG "Progress Indicators" + the agent-UX "ambient status badge"
- * pattern (https://www.aiuxdesign.guide/patterns/agent-status-monitoring).
- *
- * Tap pushes the `issue/[id]/runs` formSheet route — the in-card
- * AgentActivityRow does the same. One route, two entry points, no
- * duplicate sheet state.
+ * Stays visible while scrolling the timeline. On Android this badge is
+ * the only entry point to Agent runs while any task is active.
  */
 import { Pressable } from "react-native";
 import { router } from "expo-router";

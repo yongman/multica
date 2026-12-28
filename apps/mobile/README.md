@@ -58,8 +58,11 @@ picker closes automatically and the input regains focus so you can continue
 typing. Tap `@` again to choose another target; earlier mention chips remain
 in the draft. Tapping an already selected target toggles it off.
 
-The issue header shows a live execution card for each active agent. Expand a
-card to inspect its latest six steps, including command/file summaries, tool
+On Android, tap the active agent avatars in the top toolbar to open
+**Agent runs** and see each run's live execution card. When all runs finish,
+tap the run count below the title to view their history. On iOS, the issue
+header also shows active runs inline. Expand a card
+to inspect its latest six steps, including command/file summaries, tool
 parameters and results, thinking, output and errors. **Open full execution
 record** shows all saved steps; active and past rows in **Agent Runs** open the
 same screen. Cancelling a run remains a separate action. Records backfill when
