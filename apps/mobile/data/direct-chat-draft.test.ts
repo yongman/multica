@@ -4,6 +4,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import IssueChat from "@/app/(app)/[workspace]/issue/[id]/chat";
 import ChatTab from "@/app/(app)/[workspace]/(tabs)/chat";
 import { useChatDraftsStore, DRAFT_NEW_SESSION } from "@/data/stores/chat-drafts-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
@@ -14,6 +15,10 @@ const fixture = vi.hoisted(() => {
   process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
   return {
     existing: true,
+    role: "member",
+    issueId: "00000000-0000-4000-8000-000000000011",
+    issueWorkspace: "test",
+    requests: [] as { path: string; workspace: string | null }[],
     id: "00000000-0000-4000-8000-000000000719",
     calls: [] as { session: string; content: string; attachment_ids?: string[] }[],
     nextUpload: vi.fn(),
@@ -30,7 +35,7 @@ function Button({ accessibilityLabel, onPress, disabled }: ButtonProps) {
 }
 function Container({ children }: { children: ReactNode }) { return children; }
 vi.mock("react-native", () => ({
-  View: Container, Pressable: Button, Platform: { OS: "android" },
+  View: Container, ActivityIndicator: Container, Pressable: Button, Platform: { OS: "android" },
   TextInput: ({ onChangeText }: { onChangeText: (text: string) => void }) => {
     fixture.typeText.mockImplementation(onChangeText);
     return null;
@@ -41,7 +46,11 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-reanimated", () => ({}));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: Container }));
-vi.mock("expo-router", () => ({ router: {}, useFocusEffect: vi.fn(), useIsFocused: () => true }));
+vi.mock("expo-router", () => ({
+  router: {}, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
+  useLocalSearchParams: () => ({ workspace: "test", id: fixture.issueId }),
+}));
+vi.mock("@/components/ui/button", () => ({ Button }));
 vi.mock("expo-haptics", () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: {} }));
 vi.mock("expo-image-picker", () => ({}));
 vi.mock("expo-document-picker", () => ({
@@ -74,16 +83,15 @@ vi.mock("@/lib/workspace-agent-availability", () => ({ useWorkspaceAgentAvailabi
 vi.mock("@/lib/use-agent-presence", () => ({ useAgentPresence: () => "loading" }));
 vi.mock("@/data/auth-store", () => ({ useAuthStore: () => "owner" }));
 vi.mock("@/data/realtime/use-chat-session-realtime", () => ({ useChatSessionRealtime: vi.fn() }));
-vi.mock("@/data/mutations/chat", () => ({
-  useCreateChatSession: () => ({ mutateAsync: fixture.createSession }),
-  useDeleteChatSession: () => ({}), useMarkChatSessionRead: () => ({}),
-}));
 vi.mock("@tanstack/react-query", async (original) => ({
   ...await original<typeof import("@tanstack/react-query")>(),
   useQuery: ({ queryKey }: { queryKey: string[] }) => {
     const agents = ["a", "b"].map(id => ({ id, runtime_id: "runtime", owner_id: "owner" }));
+    if (queryKey[0] === "issues" && queryKey[2] === "detail") {
+      return { data: { id: queryKey[3], workspace_id: fixture.issueWorkspace, identifier: "OPS7-0042" } };
+    }
     if (queryKey[0] === "agents") return { data: agents };
-    if (queryKey[0] === "members") return { data: [{ user_id: "owner", role: "member" }] };
+    if (queryKey[0] === "members") return { data: [{ user_id: "owner", role: fixture.role }] };
     if (queryKey[1] === "test" && queryKey[2] === "sessions" && fixture.existing) {
       return { data: agents.map(agent => ({ id: agent.id, agent_id: agent.id, status: "active" })) };
     }
@@ -101,12 +109,19 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("FormData", class { append() {} });
   fixture.calls = [];
+  fixture.role = "member";
+  fixture.issueWorkspace = "test";
+  fixture.requests = [];
   fixture.nextUpload.mockReset();
   fixture.nextSend.mockReset();
   fixture.createSession.mockReset().mockResolvedValue({ id: "created" });
   fixture.typeText.mockReset();
   fixture.pickAgent.mockReset();
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    fixture.requests.push({ path: new URL(url).pathname, workspace: new Headers(init.headers).get("X-Workspace-ID") });
+    if (url.endsWith("/api/chat/sessions")) {
+      return Response.json(await fixture.createSession(JSON.parse(String(init.body))));
+    }
     if (url.endsWith("/upload-file")) {
       const id = await fixture.nextUpload() ?? fixture.id;
       return Response.json({ id, filename: "a.txt", url: "storage" });
@@ -314,4 +329,97 @@ it.each(["delete", "workspace", "reopen"])("discards inactive drafts and ignores
   expect(drafts.getState().drafts).toEqual({});
   expect(drafts.getState().attachments).toEqual({});
   expect(mentions.getState().scoped).toEqual({});
+});
+
+const sideSession = { id: "side", workspace_id: "test", creator_id: "owner", agent_id: "b" };
+
+async function openIssueChat() {
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(IssueChat))));
+}
+
+async function composeIssueMessage() {
+  await openIssueChat();
+  await act(async () => fixture.pickAgent({ id: "b" }));
+  await press("message");
+  await act(async () => fixture.typeText("Why did this happen?"));
+}
+
+it("posts the real issue link once, then continues in the new chat without issue writes", async () => {
+  fixture.createSession.mockResolvedValue(sideSession);
+  picker.getState().setActiveSessionId("a");
+  drafts.getState().setDraft("a", "unrelated chat");
+  mentions.getState().toggle(issue);
+  await composeIssueMessage();
+  expect(fixture.requests).toEqual([]);
+  await press("send");
+  expect(fixture.createSession.mock.calls).toEqual([[{ agent_id: "b", title: "OPS7-0042" }]]);
+  await press("message");
+  await act(async () => fixture.typeText("Please elaborate"));
+  await press("send");
+  expect(fixture.calls).toMatchObject([
+    { session: "side", content: `[OPS7-0042](mention://issue/${fixture.issueId})\n\nWhy did this happen?` },
+    { session: "side", content: "Please elaborate" },
+  ]);
+  expect(fixture.requests).toEqual([
+    { path: "/api/chat/sessions", workspace: "test" },
+    { path: "/api/chat/sessions/side/messages", workspace: "test" },
+    { path: "/api/chat/sessions/side/messages", workspace: "test" },
+  ]);
+  expect(picker.getState().activeSessionId).toBe("a");
+  expect(drafts.getState().drafts.a).toBe("unrelated chat");
+  expect(mentions.getState().mentions).toEqual([issue]);
+});
+
+it("recovers from a create failure and retries a failed first message in the same linked chat", async () => {
+  fixture.createSession.mockRejectedValueOnce(Error("offline")).mockResolvedValue(sideSession);
+  fixture.nextSend.mockRejectedValueOnce(Error("failed POST"));
+  await composeIssueMessage();
+  await press("send");
+  expect(fixture.calls).toEqual([]);
+  await press("send");
+  await press("send");
+  expect(fixture.createSession).toHaveBeenCalledTimes(2);
+  expect(fixture.calls).toHaveLength(2);
+  expect(fixture.calls[0].content).toContain(`(mention://issue/${fixture.issueId})`);
+  expect(fixture.calls[1]).toEqual(fixture.calls[0]);
+});
+
+it("ignores rapid resubmission and a late create after switching issues", async () => {
+  let finish!: (session: typeof sideSession) => void;
+  fixture.createSession.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await composeIssueMessage();
+  const send = document.getElementById("composer.send")!;
+  await act(async () => { send.click(); send.click(); });
+  const original = fixture.issueId;
+  fixture.issueId = "00000000-0000-4000-8000-000000000012";
+  await openIssueChat();
+  await act(async () => finish(sideSession));
+  expect(fixture.createSession).toHaveBeenCalledTimes(1);
+  expect(fixture.calls).toEqual([]);
+  await expectEmptyDraft();
+  fixture.issueId = original;
+});
+
+it.each(["guest", "other workspace"])("blocks an unavailable issue chat for %s", async reason => {
+  if (reason === "guest") fixture.role = "guest";
+  else fixture.issueWorkspace = "other";
+  await openIssueChat();
+  expect(document.getElementById("composer.message")).toBeNull();
+  expect(fixture.requests).toEqual([]);
+});
+
+it("drops only the unsent issue draft on Back", async () => {
+  drafts.getState().setDraft(DRAFT_NEW_SESSION, "ordinary draft");
+  await composeIssueMessage();
+  await act(async () => root.render(null));
+  expect(drafts.getState().drafts).toEqual({ [DRAFT_NEW_SESSION]: "ordinary draft" });
+  expect(fixture.requests).toEqual([]);
+});
+
+it.each(["workspace_id", "agent_id", "creator_id"])("rejects a mismatched %s on the new session", async field => {
+  fixture.createSession.mockResolvedValue({ ...sideSession, [field]: "other" });
+  await composeIssueMessage();
+  await press("send");
+  expect(fixture.calls).toEqual([]);
+  expect(Object.values(drafts.getState().drafts)).toContain("Why did this happen?");
 });

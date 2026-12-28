@@ -1,5 +1,5 @@
 /**
- * Chat tab — single-screen IA.
+ * Direct conversation shared by the Chat tab and Android issue chats.
  *
  * Layout:
  *   View ─ Header(center: ChatTitleButton, right: ChatSessionActions)
@@ -35,20 +35,23 @@
  * turn. The server decides whether steering applies; an accepted steer keeps
  * the running head instead of seeding a new turn.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
-import { router, useFocusEffect, useIsFocused } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack, router, useFocusEffect, useIsFocused } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   Agent,
   ChatMessage,
   ChatPendingTask,
   ChatQuickAction,
+  Issue,
 } from "@multica/core/types";
 import {
   enqueuePendingChatTask,
@@ -88,6 +91,10 @@ import { chatSessionDisplayTitle } from "@/lib/chat-session-title";
 import { sendFailureMessage } from "@/lib/dispatch-reason";
 import { useT } from "@/lib/i18n";
 import { useAgentPresence } from "@/lib/use-agent-presence";
+import { Text } from "@/components/ui/text";
+import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
+import { serializeMentions } from "@/components/composer/message-composer";
 import { Header } from "@/components/ui/header";
 import { ChatTitleButton } from "@/components/chat/chat-title-button";
 import { ChatSessionActions } from "@/components/chat/chat-session-actions";
@@ -100,7 +107,10 @@ import { RuntimeRequiredBanner } from "@/components/chat/runtime-required-banner
 import { useChatSelectStore } from "@/data/chat-select-store";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
 
-export function DirectChat() {
+type ChatIssue = Pick<Issue, "id" | "workspace_id" | "identifier">;
+
+export function DirectChat({ issue }: { issue?: ChatIssue }) {
+  const insets = useSafeAreaInsets();
   const qc = useQueryClient();
   const { t } = useT("chat");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -118,16 +128,18 @@ export function DirectChat() {
   const setStoreActiveSessionId = useChatSessionPickerStore(
     (s) => s.setActiveSessionId,
   );
-  const selectRequest = useChatSessionPickerStore((s) => s.selectRequest);
+  const selectRequest = useChatSessionPickerStore((s) => issue ? null : s.selectRequest);
   const consumeSelect = useChatSessionPickerStore((s) => s.consumeSelect);
   useEffect(() => {
-    setStoreActiveSessionId(activeSessionId);
-  }, [activeSessionId, setStoreActiveSessionId]);
+    if (!issue) setStoreActiveSessionId(activeSessionId);
+  }, [activeSessionId, setStoreActiveSessionId, issue]);
 
   // ── Server state ───────────────────────────────────────────────────────
   const { data: sessions = [] } = useQuery(chatSessionsOptions(wsId));
-  const { data: agents = [] } = useQuery(agentListOptions(wsId));
-  const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const agentQuery = useQuery(agentListOptions(wsId));
+  const memberQuery = useQuery(memberListOptions(wsId));
+  const { data: agents = [] } = agentQuery;
+  const { data: members = [] } = memberQuery;
 
   // ── Auto-hydrate active session on first Chat tab entry ────────────────
   // Mobile-only deviation from web: web's chat-window opens to an empty
@@ -135,7 +147,7 @@ export function DirectChat() {
   // a session is 4 taps, so jump straight to the most recent session.
   // Hydration is one-shot per workspace.
   const [hydratedWs, setHydratedWs] = useState<string | null>(null);
-  if (wsId && hydratedWs !== wsId) {
+  if (!issue && wsId && hydratedWs !== wsId) {
     setHydratedWs(wsId);
     setActiveSessionId(sessions[0]?.id ?? null);
     setSelectedAgentId(null);
@@ -179,6 +191,16 @@ export function DirectChat() {
     [agents, userId, memberRole],
   );
 
+  // Pin the recipient before editing so a directory refresh cannot silently
+  // redirect the first message to a different agent.
+  if (issue && memberRole && !selectedAgentId) {
+    const first = availableAgents.find(isAgentRuntimeBound);
+    if (first) {
+      setSelectedAgentId(first.id);
+      setAgentPickerOpen(availableAgents.length > 1);
+    }
+  }
+
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
@@ -193,8 +215,8 @@ export function DirectChat() {
     if (activeSession) {
       return agents.find((a) => a.id === activeSession.agent_id) ?? null;
     }
-    return availableAgents[0] ?? null;
-  }, [selectedAgentId, availableAgents, activeSession, agents]);
+    return issue ? null : availableAgents[0] ?? null;
+  }, [selectedAgentId, availableAgents, activeSession, agents, issue]);
 
   // A session outlives the permission that created it: the agent can be flipped
   // to personal, change owner, or drop this member from its allow-list, and the
@@ -220,9 +242,15 @@ export function DirectChat() {
   const sending = !!pendingTask?.task_id;
 
   // ── Drafts ─────────────────────────────────────────────────────────────
-  const draftOwner = activeSessionId ?? `new:${wsId}:${currentAgent?.id}`;
+  // The tab and multiple issue screens may all have unsent text for one agent.
+  const screenId = useId();
+  const issueOwner = issue ? `issue:${issue.workspace_id}:${issue.id}:${screenId}` : null;
+  const draftOwner = activeSessionId ?? issueOwner ?? `new:${wsId}:${currentAgent?.id}`;
+  useLayoutEffect(() => () => {
+    if (issueOwner) useChatDraftsStore.getState().discardDirectDrafts(issueOwner);
+  }, [issueOwner]);
   const draftKey = useChatDraftsStore((s) =>
-    s.directScopes[draftOwner] ?? activeSessionId ?? s.nextNewScope,
+    s.directScopes[draftOwner] ?? activeSessionId ?? issueOwner ?? s.nextNewScope,
   );
   const visibleDraft = useRef(draftKey);
   useLayoutEffect(() => {
@@ -235,7 +263,9 @@ export function DirectChat() {
   const setDraft = useChatDraftsStore((s) => s.setDraft);
 
   // ── Realtime ───────────────────────────────────────────────────────────
+  const linkedSession = useRef<string | null>(null);
   useChatSessionRealtime(activeSessionId, () => {
+    linkedSession.current = null;
     setActiveSessionId(null);
   });
 
@@ -258,7 +288,7 @@ export function DirectChat() {
   }, [isFocused, activeSessionId, activeSession?.has_unread, markRead]);
 
   // ── Mutations ──────────────────────────────────────────────────────────
-  const { mutateAsync: createSession } = useCreateChatSession();
+  const { mutateAsync: createSession, isPending: creating } = useCreateChatSession(!!issue);
   const deleteSession = useDeleteChatSession();
 
   // ── Send burst ─────────────────────────────────────────────────────────
@@ -273,11 +303,15 @@ export function DirectChat() {
 
       const promise = (async () => {
         try {
-          // Untitled on purpose: the server derives the title from the first
-          // message it accepts, the same rule for every client and channel.
+          // Ordinary chats keep the server-derived title.
           const session = await createSession({
             agent_id: currentAgent.id,
+            ...(issue && { title: issue.identifier, workspaceId: issue.workspace_id }),
           });
+          if (issue && (!session.id || session.workspace_id !== issue.workspace_id ||
+            session.agent_id !== currentAgent.id || session.creator_id !== userId || session.is_project_main)) {
+            throw new Error("Unexpected issue chat session");
+          }
           return session.id;
         } finally {
           creatingSessions.current.delete(draftKey);
@@ -286,7 +320,7 @@ export function DirectChat() {
       creatingSessions.current.set(draftKey, promise);
       return promise;
     },
-    [activeSessionId, currentAgent, createSession, draftKey],
+    [activeSessionId, currentAgent, createSession, draftKey, issue, userId],
   );
 
   const handleSend = useCallback(
@@ -296,6 +330,7 @@ export function DirectChat() {
       options: { queue?: boolean } = {},
     ) => {
       if (!currentAgent) return;
+      if (issue && useWorkspaceStore.getState().currentWorkspaceId !== issue.workspace_id) return;
       const epoch = currentSessionEpoch();
       // Invoke permission was revoked while this session was open — the server
       // would refuse before persisting anything. The composer is disabled in
@@ -322,6 +357,7 @@ export function DirectChat() {
         assertCurrentSession(epoch);
       } catch (err) {
         if (sessionEpochChanged(epoch)) throw err;
+        if (issue && useChatDraftsStore.getState().directScopes[draftOwner] !== draftKey) return;
         // Session create runs the same invoke gate as a send, so a permission
         // change refuses here too — and this is the only layer that sees the
         // reason code (MUL-6380).
@@ -333,6 +369,12 @@ export function DirectChat() {
       // A concurrent first send may already have promoted this draft.
       if (store.directScopes[draftOwner] !== draftKey && store.directScopes[sessionId] !== draftKey) return;
 
+      // Only the first accepted message needs the reference. A failed POST
+      // retries in the already-created session, including the same link.
+      if (issue && linkedSession.current !== sessionId) {
+        const reference = serializeMentions([{ type: "issue", id: issue.id, name: issue.identifier }]);
+        if (!content.startsWith(reference)) content = `${reference}\n\n${content}`;
+      }
       const sentAt = new Date().toISOString();
       const optimistic: ChatMessage = {
         id: `optimistic-${Date.now()}`,
@@ -372,8 +414,10 @@ export function DirectChat() {
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
           queue: options.queue,
+          workspaceId: issue?.workspace_id,
         });
         assertCurrentSession(epoch);
+        if (issue) linkedSession.current = sessionId;
         // Replace the local bubble before reconciling pending state. When the
         // server says this is a follow-up, its real message id lets the shared
         // queue filter hide it immediately instead of waiting for the refetch.
@@ -407,6 +451,7 @@ export function DirectChat() {
     },
     [
       wsId,
+      issue,
       activeSessionId,
       currentAgent,
       accessRevoked,
@@ -419,9 +464,19 @@ export function DirectChat() {
     ],
   );
 
+  // Composer and quick actions can submit before the pending UI commits.
+  const issueSend = useRef<ReturnType<typeof handleSend> | null>(null);
+  const submit = useCallback((...args: Parameters<typeof handleSend>) => {
+    if (!issue || linkedSession.current) return handleSend(...args);
+    if (issueSend.current) return issueSend.current;
+    const request = handleSend(...args).finally(() => { issueSend.current = null; });
+    issueSend.current = request;
+    return request;
+  }, [handleSend, issue]);
+
   const handleQuickAction = useCallback(
-    (action: ChatQuickAction) => handleSend(action.prompt),
-    [handleSend],
+    (action: ChatQuickAction) => submit(action.prompt),
+    [submit],
   );
 
   // ── Cancel in-flight ───────────────────────────────────────────────────
@@ -493,6 +548,7 @@ export function DirectChat() {
 
   // ── Composer disabled-state ────────────────────────────────────────────
   const disabled =
+    (!!issue && creating) ||
     !currentAgent ||
     accessRevoked ||
     availability === "none" ||
@@ -510,32 +566,67 @@ export function DirectChat() {
             ? t("composer.runtime_required")
           : undefined;
 
+  if (issue && (memberQuery.isLoading || agentQuery.isLoading)) {
+    return <ActivityIndicator className="flex-1" />;
+  }
+  if (issue && (!memberRole || memberRole === "guest" || !availableAgents.some(isAgentRuntimeBound))) {
+    return (
+      <View className="flex-1 bg-background items-center justify-center gap-3">
+        <Text>{memberRole === "guest" ? t("alerts.no_permission_title") : t("picker.empty")}</Text>
+        <Button variant="outline" onPress={() => {
+          void memberQuery.refetch();
+          void agentQuery.refetch();
+        }}>
+          <Text>{t("common:actions.retry")}</Text>
+        </Button>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-background">
-      <Header
-        center={
-          <ChatTitleButton
-            currentSession={activeSession}
-            currentAgent={currentAgent}
-            onPress={() => {
-              if (!wsSlug) return;
-              router.push({
-                pathname: "/[workspace]/chat-sessions",
-                params: { workspace: wsSlug },
-              });
-            }}
-          />
-        }
-        right={
-          <ChatSessionActions
-            showMore={!!activeSession}
-            onMorePress={handleDeleteActive}
-            onNewPress={handleNewChat}
-          />
-        }
-      />
+      {issue ? (
+        <Stack.Screen options={{
+          title: [issue.identifier, currentAgent?.name].filter(Boolean).join(" · "),
+          headerRight: () => {
+            if (creating) return <ActivityIndicator />;
+            if (activeSessionId || (currentAgent && availableAgents.length === 1)) return null;
+            return (
+              <IconButton
+                name="people-outline"
+                accessibilityLabel={t("picker.title")}
+                onPress={() => setAgentPickerOpen(true)}
+              />
+            );
+          },
+        }} />
+      ) : (
+        <Header
+          center={
+            <ChatTitleButton
+              currentSession={activeSession}
+              currentAgent={currentAgent}
+              onPress={() => {
+                if (!wsSlug) return;
+                router.push({
+                  pathname: "/[workspace]/chat-sessions",
+                  params: { workspace: wsSlug },
+                });
+              }}
+            />
+          }
+          right={
+            <ChatSessionActions
+              showMore={!!activeSession}
+              onMorePress={handleDeleteActive}
+              onNewPress={handleNewChat}
+            />
+          }
+        />
+      )}
       {availability === "none" ? <NoAgentBanner /> : null}
       <KeyboardAvoidingView
+        style={issue ? { paddingBottom: insets.bottom } : undefined}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"
       >
@@ -567,7 +658,7 @@ export function DirectChat() {
           directChat
           value={draft}
           onChangeText={(next) => setDraft(draftKey, next)}
-          onSend={handleSend}
+          onSend={submit}
           onStop={handleStop}
           sending={sending}
           allowStop={pendingTask?.status !== "queued"}

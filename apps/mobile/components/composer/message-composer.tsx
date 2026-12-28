@@ -172,7 +172,7 @@ function makeLocalId(): string {
  *  outgoing content; mobile can't position mentions inline because the
  *  TextInput is plain. Acceptable semantic difference vs web/desktop's
  *  rich editor (web supports anywhere-in-text). */
-function serializeMentions(chips: MentionChip[]): string {
+export function serializeMentions(chips: MentionChip[]): string {
   return chips
     .map((m) => {
       const label =

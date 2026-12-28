@@ -17,13 +17,20 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { chatKeys } from "@/data/queries/chat";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 
-export function useCreateChatSession() {
+export function useCreateChatSession(fromIssue = false) {
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
 
   return useSessionMutation({
-    mutationFn: (data: { agent_id: string; title?: string }) =>
-      api.createChatSession(data),
+    // An issue screen can close while offline. Surface a failed create there
+    // instead of dispatching it later when connectivity returns.
+    networkMode: fromIssue ? "always" : "online",
+    mutationFn: ({ workspaceId, ...data }: { agent_id: string; title?: string; workspaceId?: string }) => {
+      if (workspaceId && workspaceId !== useWorkspaceStore.getState().currentWorkspaceId) {
+        throw new Error("Chat workspace changed");
+      }
+      return api.createChatSession(data, workspaceId);
+    },
     onSettled: () => {
       // Optimistic prepend isn't done here — the chat screen seeds caches
       // synchronously around its send burst and uses the returned session
