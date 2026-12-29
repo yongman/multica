@@ -40,6 +40,7 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  type LayoutChangeEvent,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
@@ -98,6 +99,7 @@ import { serializeMentions } from "@/components/composer/message-composer";
 import { Header } from "@/components/ui/header";
 import { ChatTitleButton } from "@/components/chat/chat-title-button";
 import { ChatSessionActions } from "@/components/chat/chat-session-actions";
+import { chatLayout } from "@/lib/chat-layout";
 import { ChatMessageList } from "@/components/chat/chat-message-list";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { AgentPickerSheet } from "@/components/chat/agent-picker-sheet";
@@ -114,6 +116,12 @@ function withIssueReference(content: string, issue: ChatIssue) {
 
 export function DirectChat({ issue }: { issue?: ChatIssue }) {
   const insets = useSafeAreaInsets();
+  const [layout, setLayout] = useState(() => chatLayout(Infinity));
+  const measureIssueChat = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    const next = chatLayout(nativeEvent.layout.height);
+    setLayout(previous => previous.composer === next.composer && previous.historyHeight === next.historyHeight
+      ? previous : next);
+  }, []);
   const qc = useQueryClient();
   const { t } = useT("chat");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -639,8 +647,62 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     );
   }
 
+  const history = (
+    <>
+      <ChatMessageList
+        key={activeSessionId}
+        scrollEmptyState={!!issue}
+        messages={visibleMessages}
+        loading={messagesLoading}
+        hasSessions={sessions.length > 0}
+        agent={currentAgent}
+        onPickPrompt={(text) => setDraft(draftKey, text)}
+        onQuickAction={handleQuickAction}
+        quickActionsDisabled={sending || disabled}
+        pendingTask={pendingTask}
+        liveTaskMessages={liveTaskMessages}
+        queuedMessages={queuedMessages}
+        availability={presenceAvailability}
+      />
+      {runtimeBound ? (
+        <OfflineBanner
+          agentName={currentAgent?.name}
+          availability={presenceAvailability}
+        />
+      ) : currentAgent ? (
+        <RuntimeRequiredBanner agentName={currentAgent.name} />
+      ) : null}
+    </>
+  );
+  const content = (
+    <>
+      {issue ? (
+        <View style={{ flex: 1, minHeight: layout.historyHeight, overflow: "hidden" }}>
+          {history}
+        </View>
+      ) : history}
+      <ChatComposer
+        layout={issue ? layout.composer : undefined}
+        key={`composer:${draftKey}`}
+        mentionScope={draftKey}
+        directChat
+        value={draft}
+        onChangeText={(next) => setDraft(draftKey, next)}
+        onSend={submit}
+        onStop={handleStop}
+        sending={sending}
+        allowStop={!checkingOpening && pendingTask?.status !== "queued"}
+        allowSendWhileSending={!checkingOpening && pendingTask?.supports_queue === true}
+        disabled={disabled}
+        disabledReason={disabledReason}
+      />
+    </>
+  );
+
+  // The native stack header is outside the issue screen. Keep its safe area
+  // outside the animated padding so the controller measures only the overlap.
   return (
-    <View className="flex-1 bg-background">
+    <View className="flex-1 bg-background" style={issue ? { paddingBottom: insets.bottom } : undefined}>
       {issue ? (
         <Stack.Screen options={{
           title: [issue.identifier, currentAgent?.name].filter(Boolean).join(" · "),
@@ -690,46 +752,11 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         </Button>
       )}
       <KeyboardAvoidingView
-        style={issue ? { paddingBottom: insets.bottom } : undefined}
+        automaticOffset={!!issue}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"
       >
-        <ChatMessageList
-          key={activeSessionId}
-          messages={visibleMessages}
-          loading={messagesLoading}
-          hasSessions={sessions.length > 0}
-          agent={currentAgent}
-          onPickPrompt={(text) => setDraft(draftKey, text)}
-          onQuickAction={handleQuickAction}
-          quickActionsDisabled={sending || disabled}
-          pendingTask={pendingTask}
-          liveTaskMessages={liveTaskMessages}
-          queuedMessages={queuedMessages}
-          availability={presenceAvailability}
-        />
-        {runtimeBound ? (
-          <OfflineBanner
-            agentName={currentAgent?.name}
-            availability={presenceAvailability}
-          />
-        ) : currentAgent ? (
-          <RuntimeRequiredBanner agentName={currentAgent.name} />
-        ) : null}
-        <ChatComposer
-          key={`composer:${draftKey}`}
-          mentionScope={draftKey}
-          directChat
-          value={draft}
-          onChangeText={(next) => setDraft(draftKey, next)}
-          onSend={submit}
-          onStop={handleStop}
-          sending={sending}
-          allowStop={!checkingOpening && pendingTask?.status !== "queued"}
-          allowSendWhileSending={!checkingOpening && pendingTask?.supports_queue === true}
-          disabled={disabled}
-          disabledReason={disabledReason}
-        />
+        {issue ? <View className="flex-1" onLayout={measureIssueChat}>{content}</View> : content}
       </KeyboardAvoidingView>
 
       <AgentPickerSheet

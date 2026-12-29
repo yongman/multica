@@ -15,7 +15,7 @@
  * established on the web side, so the migration is a literal
  * key-by-key swap.
  */
-import { View } from "react-native";
+import { ScrollView, View } from "react-native";
 import type { Agent, AgentConversationStarter } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -28,12 +28,13 @@ const FALLBACK_CONVERSATION_STARTER_KEYS = [
 ] as const;
 
 interface Props {
+  scrollable?: boolean;
   hasSessions: boolean;
   agent: Agent | null;
   onPickPrompt: (text: string) => void;
 }
 
-export function ChatEmptyState({ hasSessions, agent, onPickPrompt }: Props) {
+export function ChatEmptyState({ hasSessions, agent, onPickPrompt, scrollable }: Props) {
   const { t } = useT("chat");
   const title = agent
     ? t("empty.greeting", { name: agent.name })
@@ -48,8 +49,8 @@ export function ChatEmptyState({ hasSessions, agent, onPickPrompt }: Props) {
     }),
   );
   const starters = configured.length > 0 ? configured : fallbackStarters;
-  return (
-    <View className="flex-1 items-center justify-center px-6 py-8 gap-5">
+  const content = (
+    <View className="items-center justify-center px-6 py-8 gap-5" style={scrollable ? { flexGrow: 1 } : { flex: 1 }}>
       <View className="items-center gap-1">
         <Text className="text-base font-semibold text-foreground text-center">
           {title}
@@ -81,5 +82,11 @@ export function ChatEmptyState({ hasSessions, agent, onPickPrompt }: Props) {
         </View>
       ) : null}
     </View>
+  );
+  if (!scrollable) return content;
+  return (
+    <ScrollView contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled">
+      {content}
+    </ScrollView>
   );
 }

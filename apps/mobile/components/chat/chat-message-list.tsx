@@ -52,6 +52,7 @@ interface Props {
   messages: ChatMessage[];
   historyHeader?: ReactElement;
   emptyState?: ReactElement;
+  scrollEmptyState?: boolean;
   loading: boolean;
   /** Has the workspace ever started a chat? Drives empty-state copy. */
   hasSessions: boolean;
@@ -83,6 +84,7 @@ export function ChatMessageList({
   messages: allMessages,
   historyHeader,
   emptyState,
+  scrollEmptyState,
   loading,
   hasSessions,
   agent,
@@ -137,6 +139,7 @@ export function ChatMessageList({
       </View>
     ) : emptyState ?? (
       <ChatEmptyState
+        scrollable={scrollEmptyState}
         hasSessions={hasSessions}
         agent={agent}
         onPickPrompt={onPickPrompt}
