@@ -51,7 +51,9 @@ import { useLocale, useT } from "@/lib/i18n";
 interface Props {
   messages: ChatMessage[];
   historyHeader?: ReactElement;
+  historyFooter?: ReactElement | null;
   emptyState?: ReactElement;
+  scrollEmptyState?: boolean;
   loading: boolean;
   /** Has the workspace ever started a chat? Drives empty-state copy. */
   hasSessions: boolean;
@@ -82,7 +84,9 @@ interface Props {
 export function ChatMessageList({
   messages: allMessages,
   historyHeader,
+  historyFooter,
   emptyState,
+  scrollEmptyState,
   loading,
   hasSessions,
   agent,
@@ -137,6 +141,8 @@ export function ChatMessageList({
       </View>
     ) : emptyState ?? (
       <ChatEmptyState
+        scrollable={scrollEmptyState}
+        footer={historyFooter}
         hasSessions={hasSessions}
         agent={agent}
         onPickPrompt={onPickPrompt}
@@ -207,8 +213,9 @@ export function ChatMessageList({
             {queuedMessages.map((row) => (
               <QueuedMessageRow key={row.task_id} message={row} onSelectText={setSelection} />
             ))}
+            {historyFooter}
           </View>
-        ) : null
+        ) : historyFooter
       }
       // Outer padding mirrors web's max-w-4xl px-5 py-4 container at
       // mobile scale. Vertical gap between bubbles handled by
