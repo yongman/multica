@@ -114,7 +114,7 @@ function withIssueReference(content: string, issue: ChatIssue) {
   return content.startsWith(reference) ? content : `${reference}\n\n${content}`;
 }
 
-export function DirectChat({ issue }: { issue?: ChatIssue }) {
+export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerHeight?: number }) {
   const insets = useSafeAreaInsets();
   const [layout, setLayout] = useState(() => chatLayout(Infinity));
   const measureIssueChat = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
@@ -647,11 +647,19 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     );
   }
 
+  const notice = runtimeBound ? (
+    <OfflineBanner agentName={currentAgent?.name} availability={presenceAvailability} />
+  ) : currentAgent ? (
+    <RuntimeRequiredBanner agentName={currentAgent.name} />
+  ) : null;
+  // A fixed notice can consume the entire transcript in compact layouts.
+  const scrollNotice = !!issue && layout.composer !== "standard";
   const history = (
     <>
       <ChatMessageList
         key={activeSessionId}
         scrollEmptyState={!!issue}
+        historyFooter={scrollNotice ? notice : null}
         messages={visibleMessages}
         loading={messagesLoading}
         hasSessions={sessions.length > 0}
@@ -664,14 +672,7 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         queuedMessages={queuedMessages}
         availability={presenceAvailability}
       />
-      {runtimeBound ? (
-        <OfflineBanner
-          agentName={currentAgent?.name}
-          availability={presenceAvailability}
-        />
-      ) : currentAgent ? (
-        <RuntimeRequiredBanner agentName={currentAgent.name} />
-      ) : null}
+      {!scrollNotice && notice}
     </>
   );
   const content = (
@@ -699,8 +700,7 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
     </>
   );
 
-  // The native stack header is outside the issue screen. Keep its safe area
-  // outside the animated padding so the controller measures only the overlap.
+  // Keep the bottom inset outside the controller's animated padding.
   return (
     <View className="flex-1 bg-background" style={issue ? { paddingBottom: insets.bottom } : undefined}>
       {issue ? (
@@ -752,7 +752,9 @@ export function DirectChat({ issue }: { issue?: ChatIssue }) {
         </Button>
       )}
       <KeyboardAvoidingView
-        automaticOffset={!!issue}
+        // Add only the native header to the local layout. Android's automatic
+        // offset also counts the window's position on the display in split view.
+        keyboardVerticalOffset={headerHeight}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"
       >
