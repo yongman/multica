@@ -189,6 +189,7 @@ const FETCH_TIMEOUT_MS = 30_000;
 export type QuickCreateIssueRequest = {
   prompt: string;
   project_id?: string;
+  parent_issue_id?: string;
 } & (
   | { agent_id: string; squad_id?: never }
   | { squad_id: string; agent_id?: never }

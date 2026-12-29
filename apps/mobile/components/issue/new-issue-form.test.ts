@@ -1,12 +1,15 @@
 // @vitest-environment node
-import type { ReactElement, ReactNode } from "react";
+import { useEffect, type ReactElement, type ReactNode } from "react";
 import { Alert, ToastAndroid } from "react-native";
 import { router } from "expo-router";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { Agent, Project, RuntimeDevice, Squad } from "@multica/core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewIssueModal from "@/app/(app)/[workspace]/new-issue";
+import { IssueChildren } from "./issue-children";
 import { api } from "@/data/api";
+import { issueKeys } from "@/data/queries/issue-keys";
+import { projectKeys } from "@/data/queries/projects";
 import { useNewIssueDraftStore } from "@/data/stores/new-issue-draft-store";
 import { useSquadsRealtime } from "@/data/realtime/use-squads-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
@@ -17,6 +20,7 @@ const state = vi.hoisted(() => ({
   values: [] as unknown[],
   cursor: 0,
   platform: "android",
+  params: { workspace: "demo" } as Record<string, string>,
   qc: undefined as unknown as QueryClient,
   setups: [] as ((ws: unknown, wsId: string) => unknown)[],
   createIssue: vi.fn(),
@@ -24,7 +28,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
-  useEffect: () => {},
+  useEffect: vi.fn(),
   useRef: (current: unknown) => ({ current }),
   useState: (initial: unknown) => {
     const index = state.cursor++;
@@ -59,7 +63,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-router", () => ({
   Stack: { Screen: "Screen" },
   router: { back: vi.fn(), push: vi.fn() },
-  useLocalSearchParams: () => ({ workspace: "demo" }),
+  useLocalSearchParams: () => state.params,
   useNavigation: () => ({ isFocused: () => true }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -74,6 +78,8 @@ vi.mock("@/components/ui/keyboard-avoiding-view", () => ({
 vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: "ActorAvatar" }));
 vi.mock("@/components/ui/text", () => ({ Text: "Text" }));
 vi.mock("@/components/ui/button", () => ({ Button: "Button" }));
+vi.mock("@/components/ui/icon-button", () => ({ IconButton: "IconButton" }));
+vi.mock("@/components/issue/issue-row", () => ({ IssueRow: "IssueRow" }));
 vi.mock("@/components/issue/submit-issue-button", () => ({
   SubmitIssueButton: "SubmitIssueButton",
 }));
@@ -170,7 +176,7 @@ function find(
   if (!node || typeof node !== "object" || !("props" in node)) return;
   const element = node as Node;
   if (match(element)) return element;
-  for (const child of [element.props.children].flat()) {
+  for (const child of [element.props.children].flat(2)) {
     const found = find(child, match);
     if (found) return found;
   }
@@ -178,9 +184,20 @@ function find(
 
 function render() {
   state.cursor = 0;
-  const modal = NewIssueModal() as ReactElement<{ initialProject: null }>;
-  const form = modal.type as (props: { initialProject: null }) => ReactNode;
+  const modal = NewIssueModal() as Node;
+  const form = modal.type as (props: Node["props"]) => ReactNode;
   return form(modal.props);
+}
+
+function mountSubIssueForm() {
+  state.cursor = 0;
+  // The modal snapshots the cached defaults before mounting its form.
+  expect(NewIssueModal()).toBeNull();
+  vi.mocked(useEffect).mockImplementationOnce((effect) => {
+    const dispose = effect();
+    if (dispose) cleanup.push(dispose);
+  });
+  render();
 }
 
 function submit(tree: ReactNode) {
@@ -237,6 +254,8 @@ function subscriptions(hook: () => void) {
 }
 
 beforeEach(() => {
+  state.params = { workspace: "demo" };
+  vi.mocked(router.push).mockClear();
   state.values = [];
   state.setups = [];
   state.platform = "android";
@@ -265,6 +284,78 @@ afterEach(() => {
 });
 
 describe("new issue regression wiring (native drawing mocked)", () => {
+  it.each([0, 1])("opens sub-issue creation with %i existing children", async (count) => {
+    const children = count ? [{ id: "child" }] : [];
+    state.qc.setQueryData(issueKeys.children("ws-1", "parent"), children);
+    state.qc.setQueryData(issueKeys.detail("ws-1", "parent"), {
+      id: "parent", workspace_id: "ws-1", project_id: "project",
+      assignee_type: "member", assignee_id: "user-1",
+    });
+    state.qc.setQueryData(projectKeys.detail("ws-1", "project"), { id: "project" });
+    const section = IssueChildren({ issueId: "parent" });
+    const row = find(section, (node) => node.type === "IssueRow");
+    expect(row?.props.issue).toEqual(children[0]);
+    if (row) {
+      row.props.onPress();
+      expect(router.push).toHaveBeenCalledWith("/demo/issue/child");
+    }
+    find(section, (node) => node.props.accessibilityLabel === "detail.create_sub_issue")!.props.onPress();
+    const route = vi.mocked(router.push).mock.calls.at(-1)![0];
+    expect(route).toEqual({
+      pathname: "/[workspace]/new-issue",
+      params: { workspace: "demo", parentIssueId: "parent" },
+    });
+    state.params = (route as { params: Record<string, string> }).params;
+    mountSubIssueForm();
+    expect(useNewIssueDraftStore.getState()).toMatchObject({
+      assignee: { type: "member", id: "user-1" }, project: { id: "project" },
+    });
+    if (count) {
+      readyForm();
+      await submit(render()).onPress();
+      expect(state.quickCreate).toHaveBeenCalledWith(expect.objectContaining({
+        squad_id: squad.id, parent_issue_id: "parent", project_id: "project",
+      }));
+    } else {
+      mode(render(), "new.manual_mode").onPress();
+      title(render()).onChangeText("First child");
+      await submit(render()).onPress();
+      expect(state.createIssue).toHaveBeenCalledWith(expect.objectContaining({
+        title: "First child", parent_issue_id: "parent", project_id: "project",
+        assignee_type: "member", assignee_id: "user-1",
+      }));
+    }
+    expect(router.back).toHaveBeenCalledOnce();
+  });
+
+  it("checks inherited agent permissions and rechecks membership before manual submission", async () => {
+    state.params.parentIssueId = "parent";
+    state.qc.setQueryData(issueKeys.detail("ws-1", "parent"), {
+      id: "parent", workspace_id: "ws-1", assignee_type: "agent", assignee_id: agent.id,
+    });
+    state.qc.setQueryData(["agents", "ws-1"], [{ ...agent, owner_id: "other" }]);
+    mountSubIssueForm();
+    mode(render(), "new.manual_mode").onPress();
+    title(render()).onChangeText("Child without a project");
+    expect(submit(render()).disabled).toBe(true);
+    useNewIssueDraftStore.getState().setAssignee(null);
+    expect(submit(render()).disabled).toBe(false);
+    state.qc.setQueryData(["members", "ws-1"], [{ user_id: "user-1", role: "guest" }]);
+    await submit(render()).onPress();
+    expect(state.createIssue).not.toHaveBeenCalled();
+  });
+
+  it.each(["guest", null])("keeps child navigation available with role %s without offering creation", (role) => {
+    state.qc.setQueryData(["members", "ws-1"], role ? [{ user_id: "user-1", role }] : []);
+    const key = issueKeys.children("ws-1", "parent");
+    state.qc.setQueryData(key, []);
+    expect(IssueChildren({ issueId: "parent" })).toBeNull();
+    state.qc.setQueryData(key, [{ id: "child" }]);
+    const section = IssueChildren({ issueId: "parent" });
+    expect(find(section, (node) => node.type === "IconButton")).toBeUndefined();
+    expect(find(section, (node) => node.type === "IssueRow")).toBeDefined();
+  });
+
   it("opens Android creation in agent mode and reopens there after choosing manual", () => {
     const tree = render();
     expect(mode(tree, "new.agent_mode")["aria-selected"]).toBe(true);

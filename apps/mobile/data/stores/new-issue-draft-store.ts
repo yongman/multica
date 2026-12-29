@@ -43,7 +43,7 @@ interface NewIssueDraftState {
   setDueDate: (next: string | null) => void;
   setProject: (next: Project | null) => void;
   setCreator: (next: IssueCreator) => void;
-  reset: (project?: Project | null) => void;
+  reset: (project?: Project | null, assignee?: AssigneeValue) => void;
 }
 
 const INITIAL: Pick<
@@ -66,7 +66,7 @@ export const useNewIssueDraftStore = create<NewIssueDraftState>((set) => ({
   setDueDate: (next) => set({ dueDate: next }),
   setProject: (next) => set({ project: next }),
   setCreator: (next) => set({ creator: next }),
-  reset: (project = null) => set({ ...INITIAL, project }),
+  reset: (project = null, assignee = null) => set({ ...INITIAL, project, assignee }),
 }));
 
 /**

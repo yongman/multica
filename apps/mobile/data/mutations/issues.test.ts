@@ -19,6 +19,7 @@ import {
 import {
   useAttachLabel,
   useCancelTask,
+  useCreateIssue,
   useDeleteComment,
   useDeleteIssue,
   useDetachLabel,
@@ -56,6 +57,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 
 vi.mock("@/data/api", () => ({
   api: {
+    createIssue: vi.fn(),
     deleteComment: vi.fn(async () => undefined),
     cancelTaskById: vi.fn(async () => undefined),
     deleteIssue: vi.fn(async () => undefined),
@@ -87,6 +89,25 @@ beforeEach(() => {
   vi.mocked(api.updateIssue).mockReset();
   vi.mocked(api.attachLabel).mockReset();
   vi.mocked(api.detachLabel).mockReset();
+});
+
+it.each([0, 1])("refreshes the parent's %i existing children on create without a socket event", async (count) => {
+  state.qc = new QueryClient();
+  const key = issueKeys.children(wsId, issueId);
+  const existing = count ? [{ id: "older" }] : [];
+  const child = { id: "new", parent_issue_id: issueId, title: "New" } as Issue;
+  state.qc.setQueryData(key, existing);
+  const observer = new QueryObserver(state.qc, {
+    queryKey: key, staleTime: Infinity, queryFn: async () => [...existing, child],
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    vi.mocked(api.createIssue).mockResolvedValueOnce(child);
+    await useCreateIssue().mutateAsync({ title: child.title, parent_issue_id: issueId });
+    await vi.waitFor(() => expect(state.qc.getQueryData(key)).toEqual([...existing, child]));
+  } finally {
+    unsubscribe();
+  }
 });
 
 it("refreshes issue lists and inbox projections after completing an issue", async () => {

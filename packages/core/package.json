@@ -58,6 +58,7 @@
     "./issues/run-steering": "./issues/run-steering.ts",
     "./issues/unread": "./issues/unread.ts",
     "./issues/subscribed": "./issues/subscribed.ts",
+    "./issues/sub-issue-create": "./issues/sub-issue-create.ts",
     "./issues/ownership": "./issues/ownership.ts",
     "./issues/date": "./issues/date.ts",
     "./issues/ws-updaters": "./issues/ws-updaters.ts",

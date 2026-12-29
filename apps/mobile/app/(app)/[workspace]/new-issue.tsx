@@ -35,6 +35,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useQuery } from "@tanstack/react-query";
 import type { Project } from "@multica/core/types";
+import { subIssueCreateDefaults } from "@multica/core/issues/sub-issue-create";
+import { canAssignAgentToIssue } from "@multica/core/permissions/rules";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { SubmitIssueButton } from "@/components/issue/submit-issue-button";
 import {
@@ -50,6 +52,7 @@ import { ApiError } from "@/data/api";
 import { useAuthStore } from "@/data/auth-store";
 import { useCreateIssue, useQuickCreateIssue } from "@/data/mutations/issues";
 import { agentListOptions } from "@/data/queries/agents";
+import { issueDetailOptions } from "@/data/queries/issues";
 import { memberListOptions } from "@/data/queries/members";
 import { squadListOptions } from "@/data/queries/squads";
 import { runtimeListOptions } from "@/data/queries/runtimes";
@@ -73,33 +76,56 @@ import type { IssueCreator } from "@/lib/issue-creators";
 import { useMentionInput } from "@/lib/use-mention-input";
 import { newIssueMentionMaxHeight } from "@/lib/new-issue-layout";
 import { useT } from "@/lib/i18n";
+import { isGuestRole, memberRoleOf } from "@/lib/member-role";
+import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
+
+type FormDefaults = {
+  initialProject: Project | null;
+  parent?: ReturnType<typeof subIssueCreateDefaults>;
+};
 
 export default function NewIssueModal() {
   const { t } = useT("issues");
-  const { workspace, projectId } = useLocalSearchParams<{
+  const { workspace, projectId, parentIssueId } = useLocalSearchParams<{
     workspace: string;
     projectId?: string;
+    parentIssueId?: string;
   }>();
   const wsId = useWorkspaceStore((state) =>
     state.currentWorkspaceSlug === workspace ? state.currentWorkspaceId : null,
   );
-  const [initialProject, setInitialProject] = useState<Project | null>(null);
-  const sourceOptions = projectDetailOptions(wsId, projectId ?? "");
+  const [defaults, setDefaults] = useState<FormDefaults | null>(null);
+  const parentOptions = issueDetailOptions(wsId, parentIssueId ?? "");
+  const parent = useQuery({
+    ...parentOptions,
+    enabled: parentOptions.enabled && !defaults,
+  });
+  const sourceId = parentIssueId ? parent.data?.project_id : projectId;
+  const sourceOptions = projectDetailOptions(wsId, sourceId ?? "");
   const source = useQuery({
     ...sourceOptions,
-    enabled: sourceOptions.enabled && !initialProject,
+    enabled: sourceOptions.enabled && !defaults,
   });
 
-  if (!projectId || initialProject) {
-    return <NewIssueForm initialProject={initialProject} />;
+  if (defaults) return <NewIssueForm {...defaults} />;
+  if (!parentIssueId && !projectId) {
+    return <NewIssueForm initialProject={null} />;
   }
 
-  if (source.data?.id && !source.data.archived_at) {
-    setInitialProject(source.data);
+  const waitingForParent =
+    !!parentIssueId && (parent.data?.id !== parentIssueId || parent.data.workspace_id !== wsId);
+  const projectReady = !sourceId || (source.data?.id === sourceId && !source.data.archived_at);
+  const lookup = waitingForParent ? parent : source;
+  if (!waitingForParent && projectReady) {
+    // Snapshot once so a realtime parent edit cannot reset an open draft.
+    setDefaults({
+      initialProject: source.data ?? null,
+      parent: parentIssueId && parent.data ? subIssueCreateDefaults(parent.data) : undefined,
+    });
     return null;
   }
 
-  if (source.isPending) {
+  if (lookup.isPending) {
     return (
       <View className="flex-1 items-center justify-center bg-background">
         <ActivityIndicator />
@@ -110,10 +136,10 @@ export default function NewIssueModal() {
   return (
     <View className="flex-1 items-center justify-center gap-3 bg-background px-4">
       <Text className="text-sm text-muted-foreground">
-        {t("new.project_unavailable")}
+        {t(waitingForParent ? "detail.parent_unavailable" : "new.project_unavailable")}
       </Text>
-      {source.isError && (
-        <Button variant="outline" onPress={() => source.refetch()}>
+      {lookup.isError && (
+        <Button variant="outline" onPress={() => lookup.refetch()}>
           <Text>{t("common:actions.retry")}</Text>
         </Button>
       )}
@@ -121,7 +147,7 @@ export default function NewIssueModal() {
   );
 }
 
-function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
+function NewIssueForm({ initialProject, parent }: FormDefaults) {
   const { t } = useT("issues");
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -171,7 +197,10 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
       : null;
 
   useEffect(() => {
-    resetDraft(initialProject);
+    const initialAssignee = parent?.assignee_type && parent.assignee_id
+      ? { type: parent.assignee_type, id: parent.assignee_id }
+      : null;
+    resetDraft(initialProject, initialAssignee);
     let cancelled = false;
     void getLastUsedCreator(userId, wsId).then((savedCreator) => {
       if (!cancelled) {
@@ -185,26 +214,36 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
       cancelled = true;
       resetDraft();
     };
-  }, [creatorPreferenceScope, initialProject, resetDraft, userId, wsId]);
+  }, [creatorPreferenceScope, initialProject, parent, resetDraft, userId, wsId]);
 
+  const checkAssignee = !!parent && !!assignee && assignee.type !== "member";
   const agents = useQuery({
     ...agentListOptions(wsId),
-    enabled: !!wsId && agentMode,
+    enabled: !!wsId && (agentMode || checkAssignee),
   });
   const members = useQuery({
     ...memberListOptions(wsId),
-    enabled: !!wsId && agentMode,
+    enabled: !!wsId && (agentMode || !!parent),
   });
   const squads = useQuery({
     ...squadListOptions(wsId),
-    enabled: !!wsId && agentMode,
+    enabled: !!wsId && (agentMode || (checkAssignee && assignee.type === "squad")),
   });
   const runtimes = useQuery({
     ...runtimeListOptions(wsId),
     enabled: !!wsId && agentMode,
   });
-  const role =
-    members.data?.find((member) => member.user_id === userId)?.role ?? null;
+  const role = memberRoleOf(members.data, userId);
+  // Inherited assignees haven't gone through the manual picker. Apply its
+  // binding and permission checks, allowing offline agents for manual work.
+  const assigneeAgentId = assignee?.type === "squad"
+    ? squads.data?.find((squad) => squad.id === assignee.id && !squad.archived_at)?.leader_id
+    : assignee?.id;
+  const assigneeAgent = agents.data?.find((agent) => agent.id === assigneeAgentId);
+  const assigneeUnavailable = !agentMode && checkAssignee && (
+    !assigneeAgent || !!assigneeAgent.archived_at || !isAgentRuntimeBound(assigneeAgent) ||
+    !canAssignAgentToIssue(assigneeAgent, { userId, role }).allowed
+  );
   const available = getIssueCreators(
     agents.data ?? [],
     squads.data ?? [],
@@ -231,6 +270,8 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
       : null;
   const canSubmit =
     !isSubmitting &&
+    (!parent || (!!role && !isGuestRole(role))) &&
+    !assigneeUnavailable &&
     !projectUnavailable &&
     (agentMode ? !!agentRequest : !!title.trim());
 
@@ -258,15 +299,17 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
     if (!canSubmit || submitting.current) return;
     submitting.current = true;
     const epoch = currentSessionEpoch();
+    const parentFields = parent ? { parent_issue_id: parent.parent_issue_id } : {};
     try {
       if (agentRequest) {
-        await quickCreate.mutateAsync(agentRequest);
+        await quickCreate.mutateAsync({ ...agentRequest, ...parentFields });
         await saveLastUsedCreator(userId, wsId, {
           type: creator!.type,
           id: creator!.id,
         });
       } else {
         await createIssue.mutateAsync({
+          ...parentFields,
           title: title.trim(),
           description: description.serialize().trim() || undefined,
           status,
@@ -339,7 +382,10 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
 
   return (
     <>
-      <Stack.Screen options={{ headerRight }} />
+      <Stack.Screen options={{
+        headerRight,
+        ...(parent ? { title: t("detail.create_sub_issue") } : {}),
+      }} />
       <KeyboardAvoidingView
         className="flex-1 bg-background"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -457,6 +503,9 @@ function NewIssueForm({ initialProject }: { initialProject: Project | null }) {
                   disabled={isSubmitting}
                 />
                 <CreateFormAttributeRow />
+                {assigneeUnavailable && (
+                  <Text className="text-sm text-destructive">{t("new.creator_unavailable")}</Text>
+                )}
               </>
             )}
             {projectUnavailable && (

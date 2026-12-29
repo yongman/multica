@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type {
   CommentDeletedPayload,
   CommentUpdatedPayload,
@@ -92,6 +92,23 @@ describe("useIssueRealtime owner issue revision on comment deletes", () => {
   beforeEach(() => {
     state.qc = new QueryClient();
     state.subscriptionSetups.length = 0;
+  });
+
+  it("replaces a pending first load when an agent creates the first child", async () => {
+    const queryKey = issueKeys.children(wsId, issueId);
+    const child = { id: "child-1", parent_issue_id: issueId };
+    const queryFn = vi.fn<() => Promise<typeof child[]>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce([child]);
+    const observer = new QueryObserver(state.qc, { queryKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      useIssueRealtime(issueId);
+      connect()("issue:created", { issue: child });
+      await vi.waitFor(() => expect(state.qc.getQueryData(queryKey)).toEqual([child]));
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("refreshes children for creation, status changes, reparenting, deletion and task changes", async () => {

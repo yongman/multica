@@ -116,7 +116,7 @@ export function useIssueRealtime(
       return [
         // ----- Issue-level -----
         ws.on("issue:created", (payload) => {
-          if (payload.issue.parent_issue_id === issueId) invalidateChildren();
+          if (payload.issue.parent_issue_id === issueId) void refreshQuery(qc, childrenKey);
         }),
         ws.on("issue:updated", (payload) => {
           if (
