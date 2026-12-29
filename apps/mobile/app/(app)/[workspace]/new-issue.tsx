@@ -100,27 +100,33 @@ export default function NewIssueModal() {
     ...parentOptions,
     enabled: parentOptions.enabled && !defaults,
   });
-  const sourceId = parentIssueId ? parent.data?.project_id : projectId;
+  const verifiedParent =
+    parentIssueId && parent.data?.id === parentIssueId && parent.data.workspace_id === wsId
+      ? parent.data
+      : undefined;
+  const sourceId = parentIssueId ? verifiedParent?.project_id : projectId;
   const sourceOptions = projectDetailOptions(wsId, sourceId ?? "");
   const source = useQuery({
     ...sourceOptions,
     enabled: sourceOptions.enabled && !defaults,
   });
 
-  if (defaults) return <NewIssueForm {...defaults} />;
+  if (defaults) {
+    return <NewIssueForm {...defaults} parentProjectId={verifiedParent?.project_id} />;
+  }
   if (!parentIssueId && !projectId) {
     return <NewIssueForm initialProject={null} />;
   }
 
-  const waitingForParent =
-    !!parentIssueId && (parent.data?.id !== parentIssueId || parent.data.workspace_id !== wsId);
-  const projectReady = !sourceId || (source.data?.id === sourceId && !source.data.archived_at);
+  const waitingForParent = !!parentIssueId && !verifiedParent;
+  const projectReady =
+    !sourceId || (source.data?.id === sourceId && (!!verifiedParent || !source.data.archived_at));
   const lookup = waitingForParent ? parent : source;
   if (!waitingForParent && projectReady) {
     // Snapshot once so a realtime parent edit cannot reset an open draft.
     setDefaults({
       initialProject: source.data ?? null,
-      parent: parentIssueId && parent.data ? subIssueCreateDefaults(parent.data) : undefined,
+      parent: verifiedParent ? subIssueCreateDefaults(verifiedParent) : undefined,
     });
     return null;
   }
@@ -147,7 +153,11 @@ export default function NewIssueModal() {
   );
 }
 
-function NewIssueForm({ initialProject, parent }: FormDefaults) {
+function NewIssueForm({
+  initialProject,
+  parent,
+  parentProjectId,
+}: FormDefaults & { parentProjectId?: string | null }) {
   const { t } = useT("issues");
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -187,8 +197,9 @@ function NewIssueForm({ initialProject, parent }: FormDefaults) {
     enabled: !!wsId && !!projectId,
   });
   const selectedProject = projects ? findProject(projects, projectId) : project;
+  const archived = !!selectedProject?.archived_at;
   const projectUnavailable =
-    !!projectId && (!selectedProject || !!selectedProject.archived_at);
+    !!projectId && (!selectedProject || (archived && projectId !== parentProjectId));
   const userId = useAuthStore((state) => state.user?.id ?? null);
   const creatorPreferenceScope = JSON.stringify([userId, wsId]);
   const lastUsedCreator =
@@ -264,9 +275,11 @@ function NewIssueForm({ initialProject, parent }: FormDefaults) {
       : lastUsedCreator
         ? available.agents.some((agent) => agent.id === lastUsedCreator.id)
         : false;
+  // Quick-create rejects explicit archived projects. Let the server inherit
+  // the verified parent's project when the agent creates the child.
   const agentRequest =
     agentMode && !creatorListFailed && !waitingForCreators
-      ? buildQuickCreateRequest(creator, prompt, available, projectId)
+      ? buildQuickCreateRequest(creator, prompt, available, archived ? null : projectId)
       : null;
   const canSubmit =
     !isSubmitting &&

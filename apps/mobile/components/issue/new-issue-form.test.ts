@@ -10,6 +10,7 @@ import { IssueChildren } from "./issue-children";
 import { api } from "@/data/api";
 import { issueKeys } from "@/data/queries/issue-keys";
 import { projectKeys } from "@/data/queries/projects";
+import { patchProjectsList } from "@/data/realtime/project-ws-updaters";
 import { useNewIssueDraftStore } from "@/data/stores/new-issue-draft-store";
 import { useSquadsRealtime } from "@/data/realtime/use-squads-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
@@ -326,6 +327,80 @@ describe("new issue regression wiring (native drawing mocked)", () => {
       }));
     }
     expect(router.back).toHaveBeenCalledOnce();
+  });
+
+  describe("archived projects", () => {
+    const project = { id: "project", archived_at: "2026-12-01" };
+    const parent = { id: "parent", workspace_id: "ws-1", project_id: project.id };
+    const parentKey = issueKeys.detail("ws-1", parent.id);
+
+    beforeEach(() => {
+      state.params.parentIssueId = parent.id;
+      state.qc.setQueryData(parentKey, parent);
+      state.qc.setQueryData(projectKeys.detail("ws-1", project.id), project);
+    });
+
+    it.each(["before opening", "while editing"])(
+      "allows a manual child when the parent's project is archived %s",
+      async (when) => {
+        if (when === "while editing") {
+          const active = { ...project, archived_at: null };
+          state.qc.setQueryData(projectKeys.detail("ws-1", project.id), active);
+          state.qc.setQueryData(projectKeys.list("ws-1"), [active]);
+        }
+        mountSubIssueForm();
+        mode(render(), "new.manual_mode").onPress();
+        title(render()).onChangeText("Continue work");
+        if (when === "while editing") patchProjectsList(state.qc, "ws-1", project);
+        await submit(render()).onPress();
+        expect(state.createIssue).toHaveBeenCalledWith(expect.objectContaining({
+          title: "Continue work", parent_issue_id: parent.id, project_id: project.id,
+        }));
+        expect(router.back).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(["agent", "squad"] as const)("lets the %s inherit the archived project through the parent", async (type) => {
+      mountSubIssueForm();
+      const id = type === "agent" ? agent.id : squad.id;
+      useNewIssueDraftStore.getState().setCreator({ type, id });
+      prompt(render()).onChangeText("Continue work");
+      await submit(render()).onPress();
+      expect(state.quickCreate).toHaveBeenCalledWith({
+        prompt: "Continue work", parent_issue_id: parent.id, [`${type}_id`]: id,
+      });
+    });
+
+    it("blocks a top-level issue in an archived project", () => {
+      state.params = { workspace: "demo", projectId: project.id };
+      state.cursor = 0;
+      expect(find(NewIssueModal(), (node) => node.props.children === "new.project_unavailable")).toBeDefined();
+    });
+
+    it("keeps an explicit project override only while it is active", async () => {
+      mountSubIssueForm();
+      const other = { id: "other", archived_at: null } as Project;
+      state.qc.setQueryData(projectKeys.list("ws-1"), [project, other]);
+      useNewIssueDraftStore.getState().setProject(other);
+      readyForm();
+      patchProjectsList(state.qc, "ws-1", { id: other.id, archived_at: project.archived_at });
+      expect(submit(render()).disabled).toBe(true);
+      patchProjectsList(state.qc, "ws-1", { id: other.id, archived_at: null });
+      await submit(render()).onPress();
+      expect(state.quickCreate).toHaveBeenCalledWith(expect.objectContaining({
+        project_id: other.id, parent_issue_id: parent.id,
+      }));
+    });
+
+    it("blocks the archived project when the parent moves elsewhere during editing", () => {
+      mountSubIssueForm();
+      readyForm();
+      state.qc.setQueryData(parentKey, { ...parent, project_id: "other" });
+      expect(submit(render()).disabled).toBe(true);
+      mode(render(), "new.manual_mode").onPress();
+      title(render()).onChangeText("Continue work");
+      expect(submit(render()).disabled).toBe(true);
+    });
   });
 
   it("checks inherited agent permissions and rechecks membership before manual submission", async () => {
