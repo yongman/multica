@@ -55,6 +55,7 @@
   },
   "detail": {
     "sub_issues": "子任务",
+    "create_sub_issue": "新建子任务",
     "parent_issue": "父任务：{{identifier}} · {{title}}",
     "parent_unavailable": "父任务不可用",
     "properties": "属性",

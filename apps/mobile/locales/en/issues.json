@@ -55,6 +55,7 @@
   },
   "detail": {
     "sub_issues": "Sub-issues",
+    "create_sub_issue": "Create sub-issue",
     "parent_issue": "Parent issue: {{identifier}} · {{title}}",
     "parent_unavailable": "Parent issue unavailable",
     "properties": "Properties",

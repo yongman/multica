@@ -829,6 +829,7 @@ export function useDetachLabel(issueId: string) {
  * Invalidation is simpler and the hosted server returns in <300ms.
  *
  * Invalidates:
+ *  - the parent's children when creating a sub-issue
  *  - project issue list when a project was selected
  *  - issueKeys.myAll(wsId)        my-issues list (all three scopes)
  *  - inboxKeys.all(wsId)          inbox (assignment notification if any) —
@@ -842,6 +843,9 @@ export function useCreateIssue() {
     mutationFn: (body: CreateIssueRequest) => api.createIssue(body),
     onSuccess: (issue, { project_id }) => {
       void createIssueInGroups(qc, wsId, issue);
+      if (issue.parent_issue_id) {
+        void refreshQuery(qc, issueKeys.children(wsId, issue.parent_issue_id));
+      }
       if (project_id) {
         qc.invalidateQueries({ queryKey: issueKeys.projectList(wsId, project_id), exact: true });
       }
