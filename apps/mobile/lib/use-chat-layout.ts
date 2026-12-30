@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Platform, type LayoutChangeEvent } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { useIsFocused, useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { chatLayout } from "./chat-layout";
@@ -22,25 +23,30 @@ export function useChatLayout(headerHeight?: number) {
   const [needsSpace, setNeedsSpace] = useState(false);
   const hideHeader = needsSpace && (!nativeHeader || focused);
   const titleHeight = useRef(0);
+  const frame = useRef({ height: Infinity, tabs: 0, keyboardVisible: false });
+  const wasFocused = useRef(focused);
   const measureHeader = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     // The tab's header is a sibling in the same coordinate system.
     if (!hideHeader) titleHeight.current = Math.max(0, nativeEvent.layout.y - top);
   }, [hideHeader, top]);
   useLayoutEffect(() => {
+    const returning = focused && !wasFocused.current;
+    wasFocused.current = focused;
+    if (returning && Platform.OS === "android") {
+      // IME close can reach a retained screen before its new layout.
+      // Reject the obsolete frame before asking the stack to hide again.
+      const last = frame.current;
+      if (last.keyboardVisible && !KeyboardController.isVisible()) {
+        setNeedsSpace(false);
+        return;
+      }
+      if (!nativeHeader) setNeedsSpace(needsTitleSpace(last.height, hideHeader, titleHeight.current));
+    }
     if (!nativeHeader || !hideHeader) return;
     navigation.setOptions({ headerShown: false });
     return () => navigation.setOptions({ headerShown: true });
-  }, [hideHeader, nativeHeader, navigation]);
+  }, [focused, hideHeader, nativeHeader, navigation]);
 
-  const frame = useRef({ height: Infinity, tabs: 0 });
-  // A retained tab can receive its final IME/Tab layout while offscreen.
-  // Reconcile that measurement on focus even if RN coalesces the next frame.
-  useLayoutEffect(() => {
-    if (Platform.OS !== "android" || !focused || nativeHeader) return;
-    const height = frame.current.height;
-    const title = titleHeight.current;
-    setNeedsSpace(hidden => needsTitleSpace(height, hidden, title));
-  }, [focused, nativeHeader]);
   const [layout, setLayout] = useState(() => chatLayout(Infinity));
   const update = useCallback(() => {
     const next = chatLayout(frame.current.height, frame.current.tabs);
@@ -51,6 +57,7 @@ export function useChatLayout(headerHeight?: number) {
   }, []);
   const measureContent = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     frame.current.height = nativeEvent.layout.height;
+    if (Platform.OS === "android") frame.current.keyboardVisible = KeyboardController.isVisible();
     if (Platform.OS === "android" && (focused || nativeHeader)) {
       // Remember the space we borrowed before the stack reports zero.
       if (!hideHeader && headerHeight) titleHeight.current = Math.max(0, headerHeight - top);

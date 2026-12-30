@@ -221,11 +221,30 @@ export const TimelineList = memo(function TimelineList({
     return middle;
   }, [data, foldedIds, targetRow]);
 
+  const items = useMemo<TimelineItem[]>(() => {
+    if (!dividerAnchor && !hiddenThreads.size) return data;
+    const result: TimelineItem[] = [];
+    const firstHidden = hiddenThreads.values().next().value;
+    // The expand button is the first place to access a folded unread thread.
+    const dividerBefore = dividerAnchor && hiddenThreads.has(dividerAnchor) ? firstHidden : dividerAnchor;
+    for (const row of data) {
+      if (result.length && row === dividerBefore) {
+        result.push({ kind: "divider" });
+      }
+      if (!hiddenThreads.has(row)) {
+        result.push(row);
+      } else if (row === firstHidden) {
+        result.push({ kind: "expand", count: hiddenThreads.size });
+      }
+    }
+    return result;
+  }, [data, dividerAnchor, hiddenThreads]);
+
   // A resize can remeasure several cards. Stop following when the visible
   // threads change, including a prepend that leaves the final ID intact.
   const rowsKey = `${entries?.[0]?.id}:${entries?.length}:${entries?.at(-1)?.id}:${hiddenThreads.size}`;
-  const { listRef, viewport } = useListViewport<TimelineItem>(
-    `${issue.id}:${flashListKey}`, layout, rowsKey, false, entries,
+  const { listRef, viewport, cancelReflow } = useListViewport<TimelineItem>(
+    `${issue.id}:${flashListKey}`, layout, rowsKey, false, items,
   );
   const trackScroll = viewport.onScroll;
 
@@ -315,25 +334,6 @@ export const TimelineList = memo(function TimelineList({
     },
     jumpToBottom,
   }), [jumpToBottom, listRef]);
-
-  const items = useMemo<TimelineItem[]>(() => {
-    if (!dividerAnchor && !hiddenThreads.size) return data;
-    const result: TimelineItem[] = [];
-    const firstHidden = hiddenThreads.values().next().value;
-    // The expand button is the first place to access a folded unread thread.
-    const dividerBefore = dividerAnchor && hiddenThreads.has(dividerAnchor) ? firstHidden : dividerAnchor;
-    for (const row of data) {
-      if (result.length && row === dividerBefore) {
-        result.push({ kind: "divider" });
-      }
-      if (!hiddenThreads.has(row)) {
-        result.push(row);
-      } else if (row === firstHidden) {
-        result.push({ kind: "expand", count: hiddenThreads.size });
-      }
-    }
-    return result;
-  }, [data, dividerAnchor, hiddenThreads]);
 
   const onJumpToNew = useCallback(() => {
     if (!unreadReplyIds.current.size) return jumpToBottom();
@@ -465,6 +465,7 @@ export const TimelineList = memo(function TimelineList({
       <CommentCard
         entry={item.entry}
         tight={item === tightTail}
+        onToggleThread={cancelReflow}
         replies={item.replies}
         issueId={issue.id}
         issueIdentifier={issue.identifier}
@@ -472,7 +473,7 @@ export const TimelineList = memo(function TimelineList({
         highlightedCommentId={highlighted ? highlightedId : null}
       />
     );
-  }, [t, issue.id, issue.identifier, issueAttachments, highlightedId, setFoldedIds, tightTail]);
+  }, [t, issue.id, issue.identifier, issueAttachments, highlightedId, setFoldedIds, tightTail, cancelReflow]);
   const fromBottom = !!highlightCommentId && !targetRow;
   const positioning = useMemo(() => ({ startRenderingFromBottom: fromBottom }), [fromBottom]);
   const refreshControl = useMemo(() => (

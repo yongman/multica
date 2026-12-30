@@ -6,7 +6,20 @@ function initialMetrics() {
   return {
     height: 0, width: 0, content: 0, contentWidth: 0, offset: 0,
     hidden: false, pinned: false, reflow: false, rowsChanged: false,
+    widthSource: null as "layout" | "content" | null,
+    confirmedTail: null as { index: number; height: number } | null,
   };
+}
+
+// Layout and content widths can differ by the list gutters. Only the first
+// observation starts a resize. A late counterpart must respect cancellation.
+function observeWidth(state: ReturnType<typeof initialMetrics>, source: "layout" | "content") {
+  if (state.widthSource && state.widthSource !== source) {
+    state.widthSource = null;
+    return;
+  }
+  state.widthSource = source;
+  state.reflow = state.pinned && !state.rowsChanged;
 }
 
 /** Keep the last visible anchor while Android resizes the list. Only a chat
@@ -26,16 +39,29 @@ export function useListViewport<Item>(
 
   // Keep a width reflow pinned across all card measurements for this
   // snapshot. A new thread, fold or edit ends the timeline resize policy.
-  const previous = useRef({ rowsKey, layout });
+  const previous = useRef({ rowsKey, layout, count: data?.length });
   useLayoutEffect(() => {
     const state = metrics.current;
     const prior = previous.current;
-    previous.current = { rowsKey, layout };
+    previous.current = { rowsKey, layout, count: data?.length };
     // Scope suppression to the structural update. An equal-size ID change
     // emits no size callback, but the next data revision can grow normally.
     state.rowsChanged = prior.rowsKey !== rowsKey && state.content > 0;
     state.reflow = !state.rowsChanged && state.pinned && prior.layout !== layout;
-  }, [layout, rowsKey, data]);
+    state.confirmedTail = null;
+    // A same-height ID confirmation produces no ScrollView size event.
+    // Capture the committed row height so child-only image layout can grow
+    // later without a new messages array or a timer.
+    if (followGrowth && state.rowsChanged && data?.length && data.length === prior.count) {
+      const index = data.length - 1;
+      const row = listRef.current?.getLayout?.(index);
+      if (row) state.confirmedTail = { index, height: row.height };
+    }
+  }, [layout, rowsKey, data, followGrowth]);
+
+  const cancelReflow = useCallback(() => {
+    metrics.current.reflow = false;
+  }, []);
 
   const onContentSizeChange = useCallback((width: number, height: number) => {
     const state = metrics.current;
@@ -43,10 +69,13 @@ export function useListViewport<Item>(
     if (height <= 0) return;
     // Compare like measurements. A split resize can deliver the rewrapped
     // content before the outer layout, and FlashList has its own gutters.
-    const rewrapped = state.contentWidth > 0 && width > 0 && width !== state.contentWidth;
-    const follow = state.reflow || rewrapped || (followGrowth && !state.rowsChanged && height > state.content);
-    // A width-only notification can precede multiple layout passes.
-    state.reflow = (state.reflow || rewrapped) && state.pinned;
+    if (state.contentWidth > 0 && width > 0 && width !== state.contentWidth) {
+      observeWidth(state, "content");
+    }
+    const tail = state.confirmedTail;
+    const tailGrew = tail && (listRef.current?.getLayout(tail.index)?.height ?? 0) > tail.height;
+    const follow = state.reflow || (followGrowth && (!state.rowsChanged || tailGrew) && height > state.content);
+    state.confirmedTail = null;
     state.contentWidth = width;
     state.content = height;
     state.rowsChanged = false;
@@ -77,8 +106,8 @@ export function useListViewport<Item>(
       return;
     }
     const width = nativeEvent.layout.width;
-    if (width > 0 && state.width > 0 && width !== state.width && width !== state.contentWidth) {
-      state.reflow = state.pinned;
+    if (width > 0 && state.width > 0 && width !== state.width) {
+      observeWidth(state, "layout");
     }
     state.width = width;
     const end = Math.max(0, state.content - next);
@@ -101,5 +130,5 @@ export function useListViewport<Item>(
     }
   }, []);
   const viewport = Platform.OS === "android" ? { onLayout, onContentSizeChange, onScroll } : {};
-  return { listRef, viewport, followAppend };
+  return { listRef, viewport, followAppend, cancelReflow };
 }

@@ -62,6 +62,7 @@ import { useCommentSelectStore } from "@/data/comment-select-store";
 
 interface Props {
   tight?: boolean;
+  onToggleThread?: () => void;
   entry: TimelineEntry;
   /** Flattened descendant replies. Rendered inline below the parent inside
    *  the same bubble, separated by a hairline divider. */
@@ -83,6 +84,7 @@ interface Props {
 
 export const CommentCard = memo(function CommentCard({
   tight,
+  onToggleThread,
   entry,
   replies,
   attachments,
@@ -97,6 +99,10 @@ export const CommentCard = memo(function CommentCard({
   // on the root is the single source of truth for this card.
   const resolved = !!entry.resolved_at;
   const [expanded, setExpanded] = useRecyclingState(false, [entry.id]);
+  function toggleThread() {
+    onToggleThread?.();
+    setExpanded(!expanded);
+  }
   // Highlight ring while a long-press action sheet is on screen — child
   // CommentBody flips this via onPressChange so the outer bubble shell can
   // visually bind the sheet to the targeted entry.
@@ -149,7 +155,7 @@ export const CommentCard = memo(function CommentCard({
       <ResolvedThreadBar
         entry={entry}
         replies={replies}
-        onExpand={() => setExpanded(true)}
+        onExpand={toggleThread}
       />
     );
   }
@@ -183,7 +189,7 @@ export const CommentCard = memo(function CommentCard({
           {resolved ? (
             <ResolvedIndicator
               entry={entry}
-              onCollapse={() => setExpanded(false)}
+              onCollapse={toggleThread}
             />
           ) : null}
           <CommentBody

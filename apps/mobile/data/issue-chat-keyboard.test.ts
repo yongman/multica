@@ -31,6 +31,7 @@ function history(session: string) {
 const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
 const createComment = vi.fn();
 const scrollToEnd = vi.fn();
+const getLayout = vi.fn<() => { height: number } | undefined>();
 const dismissKeyboard = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
@@ -40,6 +41,7 @@ type Layout = (event: { nativeEvent: { layout: { y: number; height: number; widt
 type Event = { height: number; progress: number };
 type Handler = { onStart(event: Event): void; onMove(event: Event): void; onEnd(event: Event): void };
 const handlers = new Set<Handler>();
+const keyboardEvents = new Map<string, (event: Event) => void>();
 let measureKeyboardView: Layout;
 let measureContent: Layout | undefined;
 let measureTabs: Layout;
@@ -85,15 +87,29 @@ vi.doMock("react-native-safe-area-context", () => ({
     style: { paddingBottom: edges.includes("bottom") ? frame.safe : 0 },
   }, children),
 }));
-vi.doMock("react-native-keyboard-controller/src/bindings", () => ({ KeyboardControllerNative: { viewPositionInWindow: position } }));
+vi.doMock("react-native-keyboard-controller/src/bindings", () => ({
+  KeyboardControllerNative: { viewPositionInWindow: position },
+  KeyboardEvents: { addListener: (name: string, listener: (event: Event) => void) => keyboardEvents.set(name, listener) },
+}));
 vi.doMock("react-native-keyboard-controller/src/context", () => ({
   useKeyboardContext: () => ({ reanimated: { height: { value: 0 }, progress: { value: 0 } } }),
 }));
 vi.doMock("react-native-keyboard-controller/src/hooks", () => ({
   useWindowDimensions: () => frame,
   useKeyboardHandler: (handler: Handler) => useEffect(() => {
-    handlers.add(handler);
-    return () => { handlers.delete(handler); };
+    const events = {
+      ...handler,
+      onStart(event: Event) {
+        if (event.height) keyboardEvents.get("keyboardWillShow")?.(event);
+        handler.onStart(event);
+      },
+      onEnd(event: Event) {
+        handler.onEnd(event);
+        if (!event.height) keyboardEvents.get("keyboardDidHide")?.(event);
+      },
+    };
+    handlers.add(events);
+    return () => { handlers.delete(events); };
   }, [handler]),
 }));
 type Box = { children?: ReactNode; style?: object; className?: string; onLayout?: Layout };
@@ -113,7 +129,8 @@ vi.doMock("react-native-reanimated", () => ({
 }));
 vi.doMock("react-native-keyboard-controller", async () => {
   const controller = await vi.importActual<{ default: unknown }>("react-native-keyboard-controller/src/components/KeyboardAvoidingView/index.tsx");
-  return { KeyboardAvoidingView: controller.default, KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); } };
+  const { KeyboardController } = await vi.importActual("react-native-keyboard-controller/src/module");
+  return { KeyboardController, KeyboardAvoidingView: controller.default, KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); } };
 });
 vi.doMock("react-native", () => ({
   Platform: { OS: "android" },
@@ -227,7 +244,7 @@ vi.mock("@shopify/flash-list", () => ({
   useRecyclingState: useState,
   FlashList: function TestList(props: ListProps) {
     list = props;
-    useImperativeHandle(props.ref, () => ({ scrollToEnd, getNativeScrollRef: () => ({ scrollToEnd }) }));
+    useImperativeHandle(props.ref, () => ({ scrollToEnd, getLayout, getNativeScrollRef: () => ({ scrollToEnd }) }));
     return createElement("div", { id: "history" }, props.ListHeaderComponent,
       props.data.map(item => createElement("article", { key: props.keyExtractor(item) }, props.renderItem({ item }))),
       props.ListFooterComponent);
@@ -243,8 +260,10 @@ let client: QueryClient;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  keyboardEvents.get("keyboardDidHide")?.({ height: 0, progress: 0 });
   navigate.mockReset();
   position.mockReset();
+  getLayout.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
   stackHidden = false;
@@ -284,13 +303,16 @@ async function measure(bottomInset: number, localY = 0) {
   await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: localY, height } } }));
   return height;
 }
-async function keyboard(height: number, container: number) {
+function keyboardEventsOnly(height: number) {
   const event = { height, progress: height ? 1 : 0 };
   for (const handler of handlers) {
     handler.onStart(event);
     handler.onMove(event);
     handler.onEnd(event);
   }
+}
+async function keyboard(height: number, container: number) {
+  keyboardEventsOnly(height);
   const available = container - animatedPadding().paddingBottom;
   await act(async () => measureContent?.({ nativeEvent: { layout: { y: 0, height: available } } }));
   return available;
@@ -852,7 +874,7 @@ it.each(["offline", "unstable"] as const)("fits the queued line, caption and %s 
   expect(90 - 32 - tail).toBeGreaterThanOrEqual(20);
 });
 
-it("follows the next measured chat update after a size-neutral ID confirmation", async () => {
+it.each(["new data", "image layout", "unchanged row"])("handles %s after a size-neutral ID confirmation", async update => {
   const { ChatMessageList } = await import("@/components/chat/chat-message-list");
   const draw = (id: string, content: string) => render(createElement(ChatMessageList, {
     messages: [{ id, content, chat_session_id: "chat", role: "user", task_id: null, created_at: "2026-01-01" }],
@@ -862,14 +884,18 @@ it("follows the next measured chat update after a size-neutral ID confirmation",
   list.onLayout(layoutEvent(160));
   list.onContentSizeChange(360, 2028);
   scrollAt(160, 1868, 2028);
+  getLayout.mockReturnValue({ height: 100 });
   await draw("confirmed", "original");
   expect(scrollToEnd).not.toHaveBeenCalled();
-  await draw("confirmed", "longer message".repeat(20));
+  if (update === "new data") await draw("confirmed", "longer message".repeat(20));
+  if (update === "image layout") getLayout.mockReturnValue({ height: 200 });
   list.onContentSizeChange(360, 2128);
-  expect(scrollToEnd.mock.calls).toEqual([[{ animated: false }]]);
+  expect(scrollToEnd.mock.calls).toEqual(update === "unchanged row" ? [] : [[{ animated: false }]]);
 });
 
-it.each(["comment", "agent"])("restores the retained %s title on focus without another layout", async screen => {
+it.each(["comment", "agent"].flatMap(screen =>
+  ["large layout", "IME closed", "IME open"].map(event => ({ screen, event })),
+))("resumes the retained $screen after $event without another layout", async ({ screen, event }) => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   const draw = () => render(createElement(screen === "agent" ? ChatTab : IssueDetail));
   try {
@@ -880,14 +906,50 @@ it.each(["comment", "agent"])("restores the retained %s title on focus without a
     focused.mockReturnValue(false);
     stackHidden = false;
     await draw();
-    await act(async () => measureContent!(layoutEvent(456)));
+    if (event !== "IME open") keyboardEventsOnly(0);
+    if (event === "large layout") await act(async () => measureContent!(layoutEvent(456)));
     navigation.setOptions.mockClear();
     focused.mockReturnValue(true);
     await draw();
-    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
-    if (screen === "agent") expect(document.querySelector("header")).toBeTruthy();
-    else expect(navigation.setOptions).not.toHaveBeenCalled();
+    const hidden = event === "IME open";
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe(hidden ? "24px" : "");
+    if (screen === "agent") expect(!!document.querySelector("header")).toBe(!hidden);
+    else expect(navigation.setOptions.mock.calls).toEqual(hidden ? [[{ headerShown: false }]] : []);
   } finally {
     focused.mockRestore();
   }
 });
+
+it.each(["prepend", "expand before measurement", "expand after measurement"])(
+  "cancels a pending comment reflow on %s", async change => {
+    const { TimelineList } = await import("@/components/issue/timeline-list");
+    const entries = comments.map(entry => ({
+      ...entry, type: "comment" as const, actor_type: "member", actor_id: "owner",
+      resolved_at: entry.id === "c4" ? "2026-01-10" : null,
+    }));
+    const draw = (rows: typeof entries) => render(createElement(TimelineList, {
+      issue, entries: rows, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+    }));
+    await draw(entries);
+    const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+    resize(360);
+    list.onContentSizeChange(328, 2000);
+    scrollAt(160, 1840);
+    resize(250);
+    if (change === "expand after measurement") {
+      list.onContentSizeChange(218, 2120);
+      expect(scrollToEnd).toHaveBeenCalledOnce();
+      scrollAt(160, 1960, 2120);
+    }
+    scrollToEnd.mockClear();
+    if (change === "prepend") {
+      await draw([{ ...entries[0], id: "earlier" }, ...entries]);
+    } else {
+      await act(async () => document.getElementById("resolved.a11y_folded")!.click());
+      expect(document.getElementById("resolved.collapse_a11y")).toBeTruthy();
+    }
+    list.onContentSizeChange(218, 2320);
+    list.onContentSizeChange(218, 2420);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  },
+);
