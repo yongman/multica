@@ -7,7 +7,7 @@
  * inline appear as standalone cards. Long-press actions highlight the target
  * without adding a border that would shift the layout.
  */
-import { memo, useMemo, useState, type ReactElement } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,6 +20,8 @@ import type {
   TaskMessagePayload,
 } from "@multica/core/types";
 import type { AgentAvailability } from "@multica/core/agents";
+import type { ComposerLayout } from "@/components/composer/message-composer";
+import { useListViewport } from "@/lib/use-list-viewport";
 import { continuousCorners } from "@/lib/radius";
 import { THEME } from "@/lib/theme";
 import { useColorScheme } from "@/lib/use-color-scheme";
@@ -50,6 +52,7 @@ import { useLocale, useT } from "@/lib/i18n";
 
 interface Props {
   messages: ChatMessage[];
+  layout?: ComposerLayout;
   historyHeader?: ReactElement;
   historyFooter?: ReactElement | null;
   emptyState?: ReactElement;
@@ -83,6 +86,7 @@ interface Props {
 
 export function ChatMessageList({
   messages: allMessages,
+  layout = "standard",
   historyHeader,
   historyFooter,
   emptyState,
@@ -111,6 +115,30 @@ export function ChatMessageList({
     () => allMessages.filter((m) => m.message_kind !== "wakeup"),
     [allMessages],
   );
+
+  const lastId = messages.at(-1)?.id;
+  const lastQueued = queuedMessages.at(-1)?.task_id;
+  const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
+  const { listRef, viewport, followAppend } = useListViewport<ChatMessage>(
+    messages[0]?.chat_session_id, layout, rowsKey, true, messages,
+  );
+  // A server snapshot can acknowledge the optimistic tail and append a
+  // reply together. Discount older pages inserted before the previous head.
+  const previous = useRef({ messages, lastQueued, queueSize: queuedMessages.length });
+  useLayoutEffect(() => {
+    const prior = previous.current;
+    previous.current = { messages, lastQueued, queueSize: queuedMessages.length };
+    const oldLast = prior.messages.at(-1)?.id;
+    if (lastQueued !== prior.lastQueued && queuedMessages.length > prior.queueSize) {
+      followAppend();
+    } else if (oldLast && lastId && lastId !== oldLast) {
+      const first = messages.findIndex(message => message.id === prior.messages[0].id);
+      if (messages.length - Math.max(0, first) > prior.messages.length ||
+          messages.some(message => message.id === oldLast)) {
+        followAppend();
+      }
+    }
+  }, [messages, lastId, queuedMessages.length, lastQueued, followAppend]);
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.
@@ -163,6 +191,10 @@ export function ChatMessageList({
   const showLiveSection = !!pendingTaskId && !pendingAlreadyPersisted;
   const showLiveTimeline =
     showLiveSection && (liveTaskMessages?.length ?? 0) > 0;
+  // Keep the final queued line, its caption and the connection notice
+  // within the same 58dp budget as a compact timed assistant reply.
+  const tightQueue = layout !== "standard" && queuedMessages.length > 0 &&
+    (availability === "offline" || availability === "unstable");
 
   return (
     // Outer Pressable owns the "tap anywhere outside the selected bubble
@@ -185,12 +217,15 @@ export function ChatMessageList({
       style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
     >
     <FlashList
+      ref={listRef}
+      {...viewport}
       data={messages}
       ListHeaderComponent={historyHeader}
       keyExtractor={(m) => m.id}
       renderItem={({ item }) => (
         <MessageRow
           message={item}
+          tight={layout !== "standard" && item === messages.at(-1)}
           onSelectText={setSelection}
           onQuickAction={onQuickAction}
           quickActionsDisabled={quickActionsDisabled}
@@ -199,7 +234,7 @@ export function ChatMessageList({
       ItemSeparatorComponent={MessageSeparator}
       ListFooterComponent={
         showLiveSection || queuedMessages.length > 0 ? (
-          <View style={{ paddingTop: 12 }} className="gap-2">
+          <View style={{ paddingTop: 12 }} className={tightQueue ? "gap-0" : "gap-2"}>
             {showLiveTimeline ? (
               <ChatTimeline items={liveTaskMessages ?? []} isStreaming />
             ) : null}
@@ -211,7 +246,12 @@ export function ChatMessageList({
               />
             ) : null}
             {queuedMessages.map((row) => (
-              <QueuedMessageRow key={row.task_id} message={row} onSelectText={setSelection} />
+              <QueuedMessageRow
+                key={row.task_id}
+                message={row}
+                tight={tightQueue}
+                onSelectText={setSelection}
+              />
             ))}
             {historyFooter}
           </View>
@@ -224,14 +264,10 @@ export function ChatMessageList({
       contentContainerStyle={{
         paddingHorizontal: 16,
         paddingTop: 12,
-        paddingBottom: 16,
+        paddingBottom: layout === "standard" ? 16 : 0,
       }}
-      // Chat behavior: initial render at the bottom; when new messages
-      // arrive AND the user is within 20% of the bottom, auto-scroll.
-      // Reading history (further than 20% up) is preserved. This single
-      // prop replaces the entire FlatList-era guard ref dance.
       maintainVisibleContentPosition={{
-        autoscrollToBottomThreshold: 0.2,
+        autoscrollToBottomThreshold: Platform.OS === "android" ? undefined : 0.2,
         startRenderingFromBottom: true,
       }}
       // Any user-initiated scroll exits message text-selection mode —
@@ -268,9 +304,11 @@ function MessageSeparator() {
  */
 function QueuedMessageRow({
   message,
+  tight,
   onSelectText,
 }: {
   message: QueuedChatMessage;
+  tight: boolean;
   onSelectText: (content: string) => void;
 }) {
   const { t } = useT("chat");
@@ -280,9 +318,12 @@ function QueuedMessageRow({
     onSelectText,
   );
   const body = (
-    <View className="self-end max-w-[80%] items-end gap-1 opacity-60">
+    <View className={cn("self-end max-w-[80%] items-end opacity-60", tight ? "mt-2 gap-0.5" : "gap-1")}>
       <View
-        className="min-w-0 max-w-full gap-1.5 rounded-xl border-2 border-transparent bg-muted px-3.5 py-2"
+        className={cn(
+          "min-w-0 max-w-full gap-1.5 rounded-xl bg-muted px-3.5",
+          tight ? "pt-2 pb-0 border-0" : "py-2 border-2 border-transparent",
+        )}
         style={continuousCorners}
       >
         {message.content.trim() ? (
@@ -304,7 +345,7 @@ function QueuedMessageRow({
           size={12}
           color={THEME[colorScheme].mutedForeground}
         />
-        <Text className="text-xs text-muted-foreground">
+        <Text className="text-xs text-muted-foreground" numberOfLines={tight ? 1 : undefined}>
           {t("status.queued")}
         </Text>
       </View>
@@ -316,11 +357,13 @@ function QueuedMessageRow({
 
 const MessageRow = memo(function MessageRow({
   message,
+  tight,
   onSelectText,
   onQuickAction,
   quickActionsDisabled,
 }: {
   message: ChatMessage;
+  tight: boolean;
   onSelectText: (content: string) => void;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
@@ -361,6 +404,7 @@ const MessageRow = memo(function MessageRow({
       <View
         className={cn(
           "self-end max-w-[80%] gap-1.5 rounded-xl border-2 px-3.5 py-2 transition-colors",
+          tight && "pb-1",
           isSelecting
             ? "bg-primary/5 border-primary/30"
             : longPress.isPressed
@@ -397,6 +441,7 @@ const MessageRow = memo(function MessageRow({
   return (
     <AssistantRow
       message={message}
+      tight={tight}
       isSelecting={isSelecting}
       longPress={longPress}
       onQuickAction={onQuickAction}
@@ -422,12 +467,14 @@ const MessageRow = memo(function MessageRow({
  */
 function AssistantRow({
   message,
+  tight,
   isSelecting,
   longPress,
   onQuickAction,
   quickActionsDisabled,
 }: {
   message: ChatMessage;
+  tight: boolean;
   isSelecting: boolean;
   longPress: ReturnType<typeof useChatMessageLongPress>;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
@@ -448,7 +495,7 @@ function AssistantRow({
   const isNoResponse = message.message_kind === "no_response";
   const { t } = useT("chat");
   const body = (
-    <View className="min-w-0 w-full gap-1.5">
+    <View className={tight ? "min-w-0 w-full gap-0.5" : "min-w-0 w-full gap-1.5"}>
       {timeline.length > 0 ? (
         <ChatTimeline items={timeline} />
       ) : null}
@@ -461,6 +508,7 @@ function AssistantRow({
           content={message.content}
           attachments={message.attachments}
           selectable={isSelecting}
+          compact={tight}
         />
       )}
       {/* Standalone attachment cards for anything not referenced inline. An
@@ -472,6 +520,7 @@ function AssistantRow({
         content={message.content}
       />
       <ReplyTimingCaption
+        tight={tight}
         variant={isNoResponse ? "finished" : "replied"}
         elapsedMs={message.elapsed_ms ?? null}
         createdAt={message.created_at}
@@ -570,10 +619,12 @@ function QuickActions({
 // the time. Mirrors web's MessageFooter caption in packages/views/chat/
 // components/chat-message-list.tsx.
 function ReplyTimingCaption({
+  tight,
   variant,
   elapsedMs,
   createdAt,
 }: {
+  tight?: boolean;
   variant: "replied" | "failed" | "finished";
   elapsedMs: number | null;
   createdAt: string;
@@ -594,7 +645,7 @@ function ReplyTimingCaption({
   if (timeLabel) parts.push(timeLabel);
   if (parts.length === 0) return null;
   return (
-    <Text className="text-xs text-muted-foreground/80 mt-1">
+    <Text className={cn("text-xs text-muted-foreground/80", !tight && "mt-1")} numberOfLines={tight ? 1 : undefined}>
       {parts.join(" · ")}
     </Text>
   );

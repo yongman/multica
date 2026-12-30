@@ -2,21 +2,17 @@
 export function chatLayout(height: number, tabHeight = 0) {
   const toolbarAndInput = 36 + 40 + 4; // actions, editable line, borders and bottom padding
   const chipRow = 32;
-  const history = 32;
+  // A comment can end in a 24dp paragraph, 12dp paragraph spacing and
+  // 14dp of card padding/border. A compact assistant line with its
+  // timing caption and connection banner takes 58dp.
+  const history = 72;
   const stackedHeight = toolbarAndInput + chipRow + history;
   const scrollTabs = tabHeight > 0 && height < tabHeight + stackedHeight;
   const available = scrollTabs ? height : height - tabHeight;
-  // Below two rows, keep the editor and actions side by side. The input
-  // remains multiline and scrolls internally, as does the chip strip.
-  const singleRow = available < toolbarAndInput + 20;
   let composer: "standard" | "compact" | "inline" | "singleRow" = "standard";
-  if (singleRow) composer = "singleRow";
+  if (available < toolbarAndInput + history) composer = "singleRow";
   else if (available < stackedHeight) composer = "inline";
   else if (available < 320) composer = "compact";
-  const minimum = singleRow ? 44 : toolbarAndInput;
-  return {
-    scrollTabs,
-    composer,
-    historyHeight: composer === "standard" ? 48 : Math.max(0, Math.min(history, available - minimum)),
-  };
+  const historyHeight = composer === "standard" ? 96 : Math.max(0, Math.min(history, available - 32));
+  return { scrollTabs, composer, historyHeight };
 }

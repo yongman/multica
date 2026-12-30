@@ -25,7 +25,7 @@
  * whether to render this component at all — empty composer keeps the
  * vertical footprint minimal.
  */
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { openAttachment } from "@/data/attachment-media";
@@ -80,6 +80,8 @@ export interface ComposerAttachmentItem {
 }
 
 interface Props {
+  children?: ReactNode;
+  tools?: ReactNode;
   mentions: MentionChip[];
   attachments: ComposerAttachmentItem[];
   onRemoveMention: (type: MentionChipType, id: string) => void;
@@ -88,22 +90,25 @@ interface Props {
 }
 
 export function ComposerAttachmentRow({
+  children,
+  tools,
   mentions,
   attachments,
   onRemoveMention,
   onRemoveAttachment,
   onRetryAttachment,
 }: Props) {
-  if (mentions.length === 0 && attachments.length === 0) return null;
+  if (!tools && !children && mentions.length === 0 && attachments.length === 0) return null;
 
   return (
     <ScrollView
       horizontal
       style={{ flexGrow: 0, flexShrink: 0 }}
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ gap: 6, paddingHorizontal: 2, paddingVertical: 2 }}
+      showsHorizontalScrollIndicator={!!tools}
+      contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 2, paddingVertical: tools ? 0 : 2 }}
       keyboardShouldPersistTaps="handled"
     >
+      {children}
       {mentions.map((m) => (
         <MentionChipView
           key={`m:${m.type}:${m.id}`}
@@ -119,6 +124,7 @@ export function ComposerAttachmentRow({
           onRetry={onRetryAttachment}
         />
       ))}
+      {tools}
     </ScrollView>
   );
 }

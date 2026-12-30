@@ -2,10 +2,7 @@ import { issueWebUrl } from "@/lib/issue-web-url";
 /**
  * Issue detail screen.
  *
- * Read-mostly timeline with an inline comment composer pinned to the
- * bottom (`<InlineCommentComposer>`). The composer is a single
- * `<TextInput>` + mention suggestion bar — no modal route, no toolbar,
- * no draft persistence. Sticks to the keyboard via `KeyboardStickyView`.
+ * On Android the timeline and composer share the space above the IME.
  *
  * Header note: the parent _layout.tsx already declares the `issue/[id]`
  * Stack.Screen with title "Issue". We override that here once the data
@@ -20,6 +17,10 @@ import {
   View,
 } from "react-native";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
+import { useChatLayout } from "@/lib/use-chat-layout";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import type { Issue } from "@multica/core/types";
@@ -69,6 +70,10 @@ export default function IssueDetail() {
 
   const detail = useQuery(issueDetailOptions(wsId, id));
   const timeline = useQuery(issueTimelineOptions(wsId, id));
+  const headerHeight = useHeaderHeight();
+  const insets = useSafeAreaInsets();
+  const { layout, measureContent, keyboardStyle } = useChatLayout(headerHeight);
+  const android = Platform.OS === "android";
   const timelineRef = useRef<TimelineHandle>(null);
   const openedID = detail.data?.id;
   const readOpening = useRef<string | null>(null);
@@ -243,6 +248,27 @@ export default function IssueDetail() {
       : undefined,
   }), [identifier, hasIssue, id, guest, t]);
 
+  const content = issue && (
+    <View className="flex-1" onLayout={android ? measureContent : undefined}>
+      <View className="flex-1" style={android ? { minHeight: layout.historyHeight, overflow: "hidden" } : undefined}>
+        <ActorAvatarProvider key={`${wsId}:${issue.id}`}>
+          <TimelineList
+            ref={timelineRef}
+            layout={layout.composer}
+            issue={issue}
+            entries={timeline.data}
+            timelineLoading={timeline.isLoading}
+            refreshing={detail.isRefetching || timeline.isRefetching}
+            onRefresh={onRefresh}
+            highlightCommentId={highlight}
+            highlightNonce={h}
+          />
+        </ActorAvatarProvider>
+      </View>
+      <InlineCommentComposer issueId={id} layout={layout.composer} />
+    </View>
+  );
+
   return (
     <View className="flex-1 bg-background">
       <Stack.Screen options={screenOptions} />
@@ -264,23 +290,13 @@ export default function IssueDetail() {
             <Text>{t("common:actions.retry")}</Text>
           </Button>
         </View>
-      ) : (
-        <View className="flex-1">
-          <ActorAvatarProvider key={`${wsId}:${issue.id}`}>
-            <TimelineList
-              ref={timelineRef}
-              issue={issue}
-              entries={timeline.data}
-              timelineLoading={timeline.isLoading}
-              refreshing={detail.isRefetching || timeline.isRefetching}
-              onRefresh={onRefresh}
-              highlightCommentId={highlight}
-              highlightNonce={h}
-            />
-          </ActorAvatarProvider>
-          <InlineCommentComposer issueId={id} />
+      ) : android ? (
+        <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
+          <KeyboardAvoidingView className="flex-1" style={keyboardStyle} keyboardVerticalOffset={headerHeight}>
+            {content}
+          </KeyboardAvoidingView>
         </View>
-      )}
+      ) : content}
     </View>
   );
 }

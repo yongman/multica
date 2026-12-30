@@ -125,11 +125,11 @@ interface Props {
   /** Optional reply chip (comment only). */
   replyTarget?: MessageComposerReplyTarget | null;
   onClearReplyTarget?: () => void;
+  isReplyCurrent?: () => boolean;
 
-  /** Composer enters "auto-expanded + focused" mode when this changes to
-   *  a truthy stable key. Comment uses it to react to long-press → reply
-   *  flow. Chat doesn't pass it. */
-  expandTrigger?: string | null;
+  /** A new reply selection or starter press expands and focuses the editor.
+   *  Keep the selection object stable until the next explicit action. */
+  expandTrigger?: string | MessageComposerReplyTarget | null;
 
   /** When `isSending` is true AND `renderStop` is provided, the trailing
    *  send button is replaced by whatever `renderStop` returns. Chat uses
@@ -200,7 +200,8 @@ export function MessageComposer({
   onChangeText: controlledOnChange,
   replyTarget = null,
   onClearReplyTarget,
-  expandTrigger,
+  isReplyCurrent,
+  expandTrigger = null,
   isSending = false,
   renderStop,
   allowSubmitWhileSending = false,
@@ -221,6 +222,7 @@ export function MessageComposer({
   const [expanded, setExpanded] = useState(false);
   const [internalText, setInternalText] = useState("");
   const [localAttachments, setLocalAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const localRevision = useRef(0);
   const [submitting, setSubmitting] = useState(false);
 
   const draftDiscarded = useCallback(() => {
@@ -236,6 +238,7 @@ export function MessageComposer({
   const attachments = mentionScope ? scopedAttachments ?? emptyAttachments : localAttachments;
   const setAttachments = useCallback((update: SetStateAction<ComposerAttachmentItem[]>) => {
     if (!mentionScope) {
+      localRevision.current++;
       setLocalAttachments(update);
       return;
     }
@@ -255,6 +258,7 @@ export function MessageComposer({
       if (isControlled) {
         controlledOnChange(next);
       } else {
+        localRevision.current++;
         setInternalText(next);
       }
     },
@@ -295,14 +299,10 @@ export function MessageComposer({
 
   // Auto-expand + focus when an `expandTrigger` changes. Comment uses
   // this to react to the long-press → reply flow setting a reply target.
-  const [triggerSeen, setTriggerSeen] = useState<string | null>(null);
-  if (
-    expandTrigger &&
-    triggerSeen !== expandTrigger &&
-    !disabled
-  ) {
+  const [triggerSeen, setTriggerSeen] = useState<Props["expandTrigger"]>(null);
+  if (triggerSeen !== expandTrigger && !disabled) {
     setTriggerSeen(expandTrigger);
-    setExpanded(true);
+    if (expandTrigger) setExpanded(true);
   }
   useEffect(() => {
     if (!expanded || !triggerSeen || disabled) return;
@@ -365,19 +365,22 @@ export function MessageComposer({
     setSubmitting(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
-    // A second composer can own this same draft before the request settles.
-    // Even typing and then clearing it should supersede the old rollback.
+    // Snapshot after the optimistic clear. Typing then deleting, changing
+    // the reply target or editing chips all supersede the old request.
+    const submittedRevision = localRevision.current;
     let edited = false;
-    const unsubscribe = mentionScope && isControlled ? [
-      useChatDraftsStore.subscribe((next, prev) => {
+    const unsubscribeMentions = useMentionDraftStore.subscribe((next, prev) => {
+      if (mentionsFor(next, mentionScope) !== mentionsFor(prev, mentionScope)) edited = true;
+    });
+    const unsubscribeDraft = mentionScope && isControlled
+      ? useChatDraftsStore.subscribe((next, prev) => {
         if (next.drafts[mentionScope] !== prev.drafts[mentionScope] ||
           next.attachments[mentionScope] !== prev.attachments[mentionScope] ||
           (next.directScopes !== prev.directScopes && draftDiscarded())) edited = true;
-      }),
-      useMentionDraftStore.subscribe((next, prev) => {
-        if (next.scoped[mentionScope] !== prev.scoped[mentionScope]) edited = true;
-      }),
-    ] : [];
+      })
+      : undefined;
+    const superseded = () => sessionEpochChanged(epoch) || edited ||
+      localRevision.current !== submittedRevision || isReplyCurrent?.() === false;
     try {
       await onSubmit({
         content,
@@ -385,7 +388,8 @@ export function MessageComposer({
         mentions: mentionsSnap,
         queue,
       });
-      if (sessionEpochChanged(epoch) || !mounted.current || edited) return;
+      if (!mounted.current || superseded()) return;
+      if (replyTarget) onClearReplyTarget?.();
       // Success → fully exit composing mode. Explicit triple-step
       // because a missing blur leaves the keyboard up; missing
       // Keyboard.dismiss races on iOS when focus is in-flight; missing
@@ -394,7 +398,7 @@ export function MessageComposer({
       Keyboard.dismiss();
       setExpanded(false);
     } catch {
-      if (sessionEpochChanged(epoch) || edited) return;
+      if (superseded()) return;
       if (mounted.current || isControlled) setText(textSnap);
       if (!mounted.current && !mentionScope) return;
       setAttachments(attachmentsSnap);
@@ -403,7 +407,8 @@ export function MessageComposer({
       );
       if (directChat && mentionScope) useChatDraftsStore.getState().rememberRestoredOpening(mentionScope);
     } finally {
-      unsubscribe.forEach((stop) => stop());
+      unsubscribeMentions();
+      unsubscribeDraft?.();
       if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
     }
   }, [
@@ -420,6 +425,9 @@ export function MessageComposer({
     directChat,
     draftDiscarded,
     onSubmit,
+    isReplyCurrent,
+    replyTarget,
+    onClearReplyTarget,
   ]);
 
   /** Streams a picked asset to /api/upload-file, updating the matching
@@ -577,22 +585,25 @@ export function MessageComposer({
    *  IconButton tap (which briefly resigns first responder) doesn't
    *  trigger a collapse before its onPress runs. */
   const onBlur = useCallback(() => {
+    const revision = localRevision.current;
     setTimeout(() => {
-      if (mentionPickerOpen.current) return;
+      if (mentionPickerOpen.current || replyTarget) return;
+      if (revision !== localRevision.current || isReplyCurrent?.() === false) return;
       const empty =
         text.trim().length === 0 &&
         attachments.length === 0 &&
         mentions.length === 0;
       if (empty && !inputRef.current?.isFocused()) {
         setExpanded(false);
-        onClearReplyTarget?.();
       }
     }, 80);
-  }, [text, attachments.length, mentions.length, onClearReplyTarget]);
+  }, [text, attachments.length, mentions.length, replyTarget, isReplyCurrent]);
 
   const compact = layout !== "standard";
   const singleRow = layout === "singleRow";
   const inlineAttachments = singleRow || layout === "inline";
+  // Override the icon button's tablet breakpoint in compact split windows.
+  const toolSize = compact ? "h-8 w-8 sm:h-8 sm:w-8" : "h-8 w-8";
   const pillContent = (
     <View
       className="border-t border-border bg-background px-3 pt-2"
@@ -618,26 +629,70 @@ export function MessageComposer({
     </View>
   );
 
-  const chips = mentions.length || attachments.length ? (
+  // Keep reply context and its cancel action in the scrollable chip strip
+  // when a separate preview would consume the editor's last line.
+  const compactReply = compact && replyTarget && (
+    <Pressable
+      className="h-7 flex-row items-center gap-1 rounded-full bg-background px-2"
+      onPress={onClearReplyTarget}
+      accessibilityRole="button"
+      accessibilityLabel={t("composer.cancel_reply")}
+    >
+      <Text className="text-xs" numberOfLines={1}>
+        {t("composer.replying_to", { name: replyTarget.actorName })}
+      </Text>
+      <Ionicons name="close-circle" size={16} color={theme.mutedForeground} />
+    </Pressable>
+  );
+  const tools = (
+    <>
+      <IconButton
+        name="at"
+        iconSize={20}
+        color={mentions.length > 0 ? theme.primary : undefined}
+        onPress={onAtPress}
+        accessibilityLabel={t("composer.mention")}
+        className={toolSize}
+      />
+      <IconButton
+        name="image-outline"
+        iconSize={20}
+        onPress={onImagePress}
+        accessibilityLabel={t("composer.upload_image")}
+        className={toolSize}
+      />
+      <IconButton
+        name="attach-outline"
+        iconSize={20}
+        onPress={onFilePress}
+        accessibilityLabel={t("composer.upload_file")}
+        className={toolSize}
+      />
+    </>
+  );
+  const chips = inlineAttachments || compactReply || mentions.length || attachments.length ? (
     <ComposerAttachmentRow
+      tools={inlineAttachments ? tools : undefined}
       mentions={mentions}
       attachments={attachments}
       onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
       onRemoveAttachment={onRemoveAttachment}
       onRetryAttachment={onRetryAttachment}
-    />
+    >
+      {compactReply}
+    </ComposerAttachmentRow>
   ) : null;
 
   const expandedContent = (
     <View
-      className="bg-background px-3 gap-2"
+      className={singleRow ? "bg-background px-1" : "bg-background px-3 gap-2"}
       style={{
         flexShrink: manageKeyboard ? 0 : 1,
         paddingTop: compact ? 0 : 8,
-        paddingBottom: (manageKeyboard ? insets.bottom : 0) + (compact ? 2 : 4),
+        paddingBottom: (manageKeyboard ? insets.bottom : 0) + (singleRow ? 0 : compact ? 2 : 4),
       }}
     >
-      {replyTarget && (
+      {!compact && replyTarget && (
         <View className="px-3 py-1.5 rounded-md bg-secondary/60 gap-0.5">
           <View className="flex-row items-center gap-2">
             <Ionicons
@@ -677,7 +732,7 @@ export function MessageComposer({
 
       <View
         className="shrink rounded-2xl border border-border bg-secondary"
-        style={[continuousCorners, singleRow && { flexDirection: "row", alignItems: "center" }]}
+        style={[continuousCorners, singleRow && { flexDirection: "row", alignItems: "center", borderWidth: 0 }]}
       >
         {chips && !inlineAttachments && (
           <View className="px-2" style={{ paddingTop: compact ? 0 : 8, paddingBottom: compact ? 0 : 4 }}>
@@ -694,45 +749,38 @@ export function MessageComposer({
           placeholderTextColor={theme.mutedForeground}
           multiline
           editable={!disabled}
-          className={compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
+          className={singleRow ? "px-1.5 py-0 text-base text-foreground"
+            : compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
           style={{
-            flexShrink: 1, minHeight: 40, maxHeight: singleRow ? 40 : 140, textAlignVertical: "top",
-            ...(singleRow && { flex: 1, paddingHorizontal: 6 }),
+            flexShrink: 1,
+            minHeight: singleRow ? 32 : 40,
+            maxHeight: singleRow ? 32 : 140,
+            textAlignVertical: singleRow ? "center" : "top",
+            ...(singleRow && { flex: 1 }),
           }}
         />
 
         <View
-          className="flex-row items-center px-2"
-          style={{ paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
+          className={singleRow ? "flex-row items-center px-0" : "flex-row items-center px-2"}
+          // Yoga resolves this against the actual card width, including in
+          // split view. Only the secondary tools and chips scroll horizontally.
+          style={singleRow
+            ? { width: "66%", paddingTop: 0, paddingBottom: 0 }
+            : { paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
         >
-          {/* @ leads the toolbar — highest-signal attachment (only one
-           *  that drives notifications) and cross-resource (people +
-           *  issues), pride-of-place left. */}
-          <IconButton
-            name="at"
-            iconSize={20}
-            color={mentions.length > 0 ? theme.primary : undefined}
-            onPress={onAtPress}
-            accessibilityLabel={t("composer.mention")}
-            className="h-8 w-8"
-          />
-          <IconButton
-            name="image-outline"
-            iconSize={20}
-            onPress={onImagePress}
-            accessibilityLabel={t("composer.upload_image")}
-            className="h-8 w-8"
-          />
-          <IconButton
-            name="attach-outline"
-            iconSize={20}
-            onPress={onFilePress}
-            accessibilityLabel={t("composer.upload_file")}
-            className="h-8 w-8"
-          />
-          <View style={singleRow ? { width: chips ? 56 : 0 } : { flex: 1, minWidth: 0 }}>
+          {!inlineAttachments && tools}
+          <View style={{ flex: 1, minWidth: 0 }}>
             {inlineAttachments && chips}
           </View>
+          {singleRow && (
+            <IconButton
+              name="chevron-down"
+              iconSize={20}
+              onPress={() => Keyboard.dismiss()}
+              accessibilityLabel={t("composer.hide_keyboard")}
+              className={toolSize}
+            />
+          )}
           {showQueue && queueAction ? (
             <IconButton
               name="time-outline"
@@ -741,8 +789,8 @@ export function MessageComposer({
               disabled={!canSend}
               // No trailing slop: Send's 12pt slop already reaches into the
               // gap, and an overlap would let a Queue tap land on Send.
-              hitSlop={{ top: 12, bottom: 12, left: 8, right: 0 }}
-              className="mr-4 h-8 w-8"
+              hitSlop={{ top: 12, bottom: 12, left: singleRow ? 0 : 8, right: 0 }}
+              className={`mr-4 ${toolSize}`}
               accessibilityLabel={queueAction.accessibilityLabel}
               accessibilityState={{ disabled: !canSend }}
             />
@@ -757,8 +805,8 @@ export function MessageComposer({
               variant="default"
               onPress={() => void handleSubmit(false)}
               disabled={!canSend}
-              hitSlop={12}
-              className="h-8 w-8 rounded-full"
+              hitSlop={singleRow ? 0 : 12}
+              className={`${toolSize} rounded-full`}
               accessibilityLabel={t("composer.send")}
               accessibilityState={{ disabled: !canSend }}
             />

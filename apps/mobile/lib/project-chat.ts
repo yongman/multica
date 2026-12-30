@@ -1,10 +1,4 @@
 import type { ChatMessage, ChatMessagesPage, ChatQueuedTask, ChatSession, MemberRole, Project } from "@multica/core/types";
-import { chatLayout } from "./chat-layout";
-
-export function projectChatLayout(height: number) {
-  // Keep the tab strip in history when it would squeeze the composer.
-  return chatLayout(height, 36 + 2 * 8);
-}
 
 export function projectChatAccess(
   project: Pick<Project, "id" | "workspace_id" | "lead_agent_id" | "chat_session_id" | "chat_session_owner_id">,

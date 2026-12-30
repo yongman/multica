@@ -9,6 +9,7 @@
     "archived": "This chat is archived",
     "runtime_required": "Agent needs a runtime",
     "replying_to": "Replying to {{name}}",
+    "hide_keyboard": "Hide keyboard to read history",
     "cancel_reply": "Cancel reply",
     "mention": "Mention someone or an issue",
     "upload_image": "Upload image",

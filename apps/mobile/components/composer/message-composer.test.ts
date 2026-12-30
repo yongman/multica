@@ -11,7 +11,8 @@ import { sendProjectMessage } from "@/data/queries/chat";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
-import { projectChatLayout, projectChatScope } from "@/lib/project-chat";
+import { chatLayout } from "@/lib/chat-layout";
+import { projectChatScope } from "@/lib/project-chat";
 
 vi.hoisted(() => {
   process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
@@ -98,18 +99,19 @@ function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => 
 }
 
 function findButton(node: ReactNode, label: string) {
-  return findElement<{ accessibilityLabel?: string; onPress: () => void | Promise<void> }>(
+  return findElement<{ accessibilityLabel?: string; className?: string; onPress: () => void | Promise<void> }>(
     node, (element) => element.props.accessibilityLabel === label,
   )!;
 }
 
-function renderComposer(disabled = false) {
+function renderComposer(disabled = false, replyTarget?: { actorName: string; preview: string }) {
   const onClearReplyTarget = vi.fn();
   const tree = MessageComposer({
     onSubmit: async () => {},
     mentionPickerPath: "/select-workspace",
     manageKeyboard: false,
     disabled,
+    replyTarget,
     onClearReplyTarget,
   });
   const input = findElement<{
@@ -170,6 +172,15 @@ it("keeps an empty composer expanded and resumes focus after each mention picker
   input.props.onBlur();
   vi.advanceTimersByTime(80);
   expect(hooks.setters[0]).toHaveBeenCalledWith(false);
+});
+
+it("keeps the selected reply expanded on blur before typing", () => {
+  vi.useFakeTimers();
+  const { input, onClearReplyTarget } = renderComposer(false, { actorName: "Author", preview: "Comment" });
+  input.props.onBlur();
+  vi.advanceTimersByTime(80);
+  expect(hooks.setters[0]).not.toHaveBeenCalledWith(false);
+  expect(onClearReplyTarget).not.toHaveBeenCalled();
 });
 
 it("cancels pending focus if the composer leaves before the next frame", () => {
@@ -516,7 +527,7 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     // In the original reproduction chat content started at 140, including
     // the 52dp tab strip. The measured frame now includes that strip.
     const available = height - 88 - Math.max(24, keyboard);
-    const layout = projectChatLayout(available);
+    const layout = chatLayout(available, 52);
     const { tree, chips } = renderChat(onSend, undefined, scope, layout.composer);
     expect(chips?.attachments[0].id).toBe("file");
     expect(chips?.mentions).toEqual([issue]);
@@ -542,12 +553,40 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     const controls = padding(toolbar.props) + 32;
     const line = editor.props.style.minHeight;
     const body = horizontal ? Math.max(line, controls) : line + controls;
-    const minimum = padding(tree.props) + 2 + body + (inline ? 0 : padding(chipBox.props) + 32);
+    const minimum = padding(tree.props) + (horizontal ? 0 : 2) + body + (inline ? 0 : padding(chipBox.props) + 32);
     const fixed = (layout.scrollTabs ? 0 : 52) + (layout.composer === "standard" ? 37 : 0);
     expect(minimum + layout.historyHeight + fixed).toBeLessThanOrEqual(available);
     expect(layout.historyHeight).toBeGreaterThanOrEqual(20);
-    expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
+    const send = findButton(toolbar, "composer.send");
+    expect(send.props).toMatchObject({ disabled: false });
+    if (layout.composer !== "standard") {
+      expect(send.props.className).toContain("sm:h-8");
+    }
     if (!keyboard) expect(layout.scrollTabs).toBe(false);
   }
   expect(onSend).not.toHaveBeenCalled();
+});
+
+it.each([240, 250, 280, 320])("keeps an editable line, queue and send at %i dp", width => {
+  const store = useChatDraftsStore.getState();
+  store.setDraft(scope, "first\nlast");
+  store.setAttachments(scope, [{
+    localId: "file", localUri: "file:///report", filename: "report", mimeType: "text/plain",
+    status: "completed", id: "file",
+  }]);
+  useMentionDraftStore.getState().toggle(issue, scope);
+  const task = { task_id: "active", supports_queue: true, can_supplement: true };
+  const { tree, chips } = renderChat(vi.fn(), task, scope, chatLayout(99).composer);
+  const toolbar = findElement<{ style?: { width?: string } }>(tree, element => !!element.props.style?.width)!;
+  const toolbarWidth = Math.round((width - 8) * parseFloat(toolbar.props.style!.width!) / 100);
+  expect(width - 8 - toolbarWidth - 12).toBeGreaterThanOrEqual(60);
+  // Fixed hide, queue and send buttons plus the queue gap leave at least
+  // one button's worth of horizontally scrollable space for the other tools.
+  expect(toolbarWidth - 3 * 32 - 16).toBeGreaterThanOrEqual(32);
+  expect(chips?.mentions).toEqual([issue]);
+  expect(chips?.attachments[0].id).toBe("file");
+  expect(findButton(chips?.tools, "composer.upload_file")).toBeDefined();
+  expect(findButton(toolbar, "composer.hide_keyboard")).toBeDefined();
+  expect(findButton(toolbar, "composer.queue").props).toMatchObject({ disabled: false });
+  expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
 });
