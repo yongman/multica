@@ -13,6 +13,21 @@ function needsTitleSpace(height: number, hidden: boolean, titleHeight: number) {
   return height < minimumHeight + (hidden ? titleHeight + 2 : 0);
 }
 
+type WindowBounds = {
+  height: number;
+  initialWithIme: boolean;
+  split?: { height: number; inner: number };
+};
+
+// At the old IME edge, adjustResize leaves the inner view filling the outer
+// one. A shorter split still has keyboard padding. Fabric may omit onLayout
+// when the split and IME shrink equally, so also resolve before reusing bounds.
+function resolveBounds(bounds: WindowBounds | null, inner: number) {
+  if (!bounds?.split) return bounds;
+  const padded = inner > 0 && Math.abs(bounds.split.inner - inner) < 1;
+  return { height: padded ? bounds.split.height : bounds.height, initialWithIme: false };
+}
+
 /** Measure inside keyboard padding. Moving the tabs into history must not
  * change the measured frame or the height used to decide when they fit. */
 export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
@@ -37,8 +52,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   const pendingMeasurement = useRef<{ hideHeader: boolean } | null>(null);
   // Store the latest local bounds in one coordinate system. A split can
   // resize while the IME is open, invalidating an earlier closed sample.
-  const bounds = useRef<{ height: number; measuredClosed: boolean } | null>(null);
-  const possibleResize = useRef<{ outer: number; window: number } | null>(null);
+  const bounds = useRef<WindowBounds | null>(null);
   const bottomSpace = tabBarHeight ?? bottom;
   const measureHeader = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const { height, y } = nativeEvent.layout;
@@ -50,36 +64,31 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     // and Android may have resized the view to the keyboard edge.
     const visible = KeyboardController.isVisible();
     const outerBottom = height + y + (hideHeader ? 0 : headerHeight ?? 0);
-    const nextHeight = outerBottom + (!nativeHeader && visible ? 0 : bottomSpace);
-    const previous = bounds.current;
-    possibleResize.current = null;
-    // adjustResize can move the view's bottom exactly to the IME edge.
-    // Keep a known closed measurement in that case, without adding IME
-    // height to a potentially resized split.
-    if (visible && previous?.measuredClosed &&
-        Math.abs(previous.height - KeyboardController.state().height - outerBottom) < 1) {
-      possibleResize.current = { outer: height, window: nextHeight };
+    const inset = !nativeHeader && visible ? 0 : bottomSpace;
+    const nextHeight = outerBottom + inset;
+    const previous = resolveBounds(bounds.current, frame.current.height);
+    const ime = visible ? KeyboardController.state().height : 0;
+    if (previous && !previous.initialWithIme && ime > inset &&
+        Math.abs(previous.height - ime - outerBottom) < 1) {
+      const padding = ime - inset;
+      bounds.current = { ...previous, split: { height: nextHeight, inner: height - padding } };
       return;
     }
-    if (!visible || previous?.height !== nextHeight) {
-      bounds.current = { height: nextHeight, measuredClosed: !visible };
-    }
+    // An IME-first mount has no baseline until a closed frame or a distinct
+    // split arrives. Title changes alone leave the window height unchanged.
+    const initialWithIme = visible && (!previous ||
+      (previous.initialWithIme && Math.abs(previous.height - nextHeight) < 1));
+    bounds.current = { height: nextHeight, initialWithIme };
   }, [hideHeader, nativeHeader, headerHeight, top, bottomSpace]);
 
   const applyHeight = useCallback((height: number) => {
     frame.current.height = height;
     if (Platform.OS === "android") {
       frame.current.keyboardVisible = KeyboardController.isVisible();
-      // A split can coincidentally end at the old IME edge. Padding inside
-      // the new outer view proves the split itself changed height.
-      const resize = possibleResize.current;
-      if (resize && frame.current.keyboardVisible && height > 0 && height < resize.outer - 1) {
-        bounds.current = { height: resize.window, measuredClosed: false };
-      }
-      if (height > 0) possibleResize.current = null;
+      if (height > 0 && frame.current.keyboardVisible) bounds.current = resolveBounds(bounds.current, height);
       if (!hideHeader && !frame.current.keyboardVisible && height > 0) {
         const title = headerHeight || top + titleHeight.current;
-        bounds.current = { height: height + title + bottomSpace, measuredClosed: true };
+        bounds.current = { height: height + title + bottomSpace, initialWithIme: false };
       }
       if (focused || nativeHeader) {
         // Remember the space we borrowed before the stack reports zero.
@@ -98,11 +107,11 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   // the stack hides, so it must not restart the navigation effect.
   const restoreClosedFrame = useEffectEvent(() => {
     const title = headerHeight || top + titleHeight.current;
+    bounds.current = resolveBounds(bounds.current, frame.current.height);
     const available = bounds.current ? bounds.current.height - title - bottomSpace : null;
     const reclaim = available !== null && available < minimumHeight;
     if (available !== null) frame.current.height = Math.max(0, available + (reclaim ? title - top : 0));
     frame.current.keyboardVisible = false;
-    possibleResize.current = null;
     pendingMeasurement.current = { hideHeader: reclaim };
     update();
     setNeedsSpace(reclaim);

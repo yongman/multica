@@ -321,8 +321,8 @@ async function keyboard(height: number, container: number) {
   return available;
 }
 
-async function composeWithChips() {
-  await act(async () => document.getElementById("composer.message")!.click());
+async function composeWithChips(pill = "composer.message") {
+  await act(async () => document.getElementById(pill)!.click());
   const text = "a line\n".repeat(12);
   await act(async () => host.typeText(text));
   const store = useChatDraftsStore.getState();
@@ -545,15 +545,17 @@ async function applyHeaderChange(screen: string, hidden: boolean, ime: number) {
   return space;
 }
 
+function chatScreen(screen: string) {
+  if (screen === "comment") return createElement(IssueDetail);
+  if (screen === "agent") return createElement(ChatTab);
+  if (screen === "lead") return createElement(ProjectDetail);
+  return createElement(IssueChat);
+}
+
 it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport during edits, IME frames and split resize", async screen => {
   const comment = screen === "comment";
   const tab = screen === "agent";
-  const route = () => {
-    if (comment) return createElement(IssueDetail);
-    if (tab) return createElement(ChatTab);
-    if (screen === "lead") return createElement(ProjectDetail);
-    return createElement(IssueChat);
-  };
+  const route = () => chatScreen(screen);
   if (screen === "side") {
     await openIssue();
     await composeWithChips();
@@ -986,6 +988,68 @@ it.each(["lead", "agent"].flatMap(screen =>
     expect(editor.style.maxHeight).toBe(growing ? "140px" : "32px");
     expect(!!document.querySelector("#history #tabs")).toBe(!tab && !growing);
     expect(measureInner).toHaveBeenCalledOnce();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  ["split at IME edge", "native resize after split", "native resize without inner event"].map(change => ({ screen, change })),
+))("restores $screen after $change with no measurement reply", async ({ screen, change }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(chatScreen(screen));
+  const shrink = change === "split at IME edge";
+  const bottom = tab ? 0 : frame.safe;
+  const closedBottom = tab ? 72 : frame.safe;
+  frame.top = tab ? 73 : 88;
+  const short = frame.top + 144 + closedBottom;
+  const finalIme = short - frame.top - (shrink ? 52 : 44);
+  frame.height = shrink ? short - bottom + finalIme : short;
+  try {
+    if (screen === "side") {
+      await openIssue();
+      await composeWithChips();
+      await act(async () => document.getElementById("composer.send")!.click());
+    } else await draw();
+    if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
+    const draft = await composeWithChips(screen === "comment" ? "comments.composer_pill" : "composer.message");
+    await keyboard(0, await measure(closedBottom, tab ? frame.top : 0));
+    const ime = frame.height - frame.top - (shrink ? 52 : 44);
+    keyboardEventsOnly(ime);
+    await keyboard(ime, await measure(bottom, tab ? frame.top : 0));
+    const inner = await applyHeaderChange(screen, true, ime);
+    Object.assign(frame, { height: shrink ? short : 360, origin: 136 });
+    await draw();
+    if (shrink) {
+      // The split and keyboard shrink equally. Fabric can omit the unchanged inner frame.
+      keyboardEventsOnly(finalIme);
+      const height = short - bottom - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+      expect(height - animatedPadding().paddingBottom).toBe(inner);
+    } else {
+      // A larger split restores the title before adjustResize removes the padding.
+      const height = frame.height - bottom - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+      await keyboard(ime, height);
+      const available = await applyHeaderChange(screen, false, ime);
+      expect(await measure(ime, tab ? frame.top : 0)).toBe(available);
+      expect(animatedPadding().paddingBottom).toBe(0);
+      if (change === "native resize after split") await keyboard(ime, available);
+    }
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(measureInner).toHaveBeenCalledOnce();
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(shrink ? "32px" : "140px");
+    expect(!!document.getElementById("composer.hide_keyboard")).toBe(shrink);
+    expect(!!document.querySelector("#history #tabs")).toBe(screen === "lead" && shrink);
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
   } finally {
     focused.mockRestore();
   }
