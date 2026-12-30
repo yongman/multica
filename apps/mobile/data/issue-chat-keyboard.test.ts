@@ -1281,7 +1281,7 @@ it.each(["layout", "reply", "reopen", "leave"])("retires a pending Lead window a
   }
 });
 
-it.each(["same window", "native IME resize", "shorter split", "larger inset", "newer layout"])("restores the Lead draft on focus with %s", async change => {
+it.each(["same window", "native IME resize", "shorter split", "larger inset", "newer layout", "new window"])("restores the Lead draft on focus with %s", async change => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   try {
     if (change === "larger inset") frame.height = 368;
@@ -1312,6 +1312,16 @@ it.each(["same window", "native IME resize", "shorter split", "larger inset", "n
     expect(scrollingTabs()).toBe(change === "larger inset");
     expect(measureInner).toHaveBeenCalledOnce();
     const [receive] = measureInner.mock.lastCall!;
+    if (change === "new window") {
+      Object.assign(frame, { height: 392, top: 96, safe: 56 });
+      await render(createElement(ProjectDetail));
+      expect(measureInner).toHaveBeenCalledTimes(2);
+      await act(async () => receive(0, 0, 360, 120));
+      expect(editor.style.maxHeight).toBe("140px");
+      const [current] = measureInner.mock.lastCall!;
+      await act(async () => current(0, 0, 250, 144));
+      expect(editor.style.maxHeight).toBe("32px");
+    }
     if (change === "shorter split") {
       await act(async () => measureTabs(layoutEvent(74)));
       await act(async () => receive(0, 0, 250, 240));

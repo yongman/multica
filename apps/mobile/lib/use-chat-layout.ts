@@ -161,6 +161,7 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
     recovery.current = {
       source: "pending", windowHeight, hideHeader: hidden, closedEvent: KeyboardController.state(), open,
     };
+    return recovery.current;
   });
   const restoreClosedFrame = useEffectEvent(() => {
     const current = bounds.current;
@@ -216,42 +217,41 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
   // A split window or bottom bar can change while navigation freezes a
   // route. Read the inner height once the expected title state is mounted.
   useLayoutEffect(() => {
-    const request = recovery.current;
-    if (!request) return;
+    const visit = recovery.current;
+    if (!visit) return;
     if (!focused) {
-      if (request.source === "pending") request.open = undefined;
+      if (visit.source === "pending") visit.open = undefined;
       else recovery.current = null;
       return;
     }
     // The controller replaces its last event on every show and hide, even
     // if the keyboard reopened and closed between two renders.
-    if (request.closedEvent !== KeyboardController.state()) {
+    if (visit.closedEvent !== KeyboardController.state()) {
       recovery.current = null;
       return;
     }
-    const title = headerHeight || top + titleHeight.current;
-    const chrome = (hideHeader ? top : title) + bottomSpace;
-    if (windowHeight > 0 && windowHeight !== request.windowHeight) {
-      // A delayed match can itself precede the current split. A native
-      // reply takes priority unless it no longer fits in the new window.
-      const required = request.source === "measurement" ? request.height : frame.current.height + chrome;
-      if (request.source === "window" || windowHeight < required || windowHeight < title + bottomSpace + minimumHeight) {
-        recovery.current = { source: "window", windowHeight, closedEvent: request.closedEvent };
-        applyClosedFrame(windowHeight);
-        return;
-      }
-    }
-    if (request.source !== "pending") return;
-    if (request.open) {
-      const { edge, inner } = request.open;
+    if (visit.source === "pending" && visit.open) {
+      const { edge, inner } = visit.open;
       const height = windowHeightAtEdge(edge, inner, windowHeight);
       if (height !== undefined) {
-        recovery.current = { source: "window", windowHeight, closedEvent: request.closedEvent };
+        recovery.current = { source: "window", windowHeight, closedEvent: visit.closedEvent };
         applyClosedFrame(height);
         return;
       }
     }
-    if (request.hideHeader !== hideHeader) return;
+    // A delayed match or reply may precede another split. Fit the new
+    // window immediately, then let its own measurement refine the estimate.
+    const title = headerHeight || top + titleHeight.current;
+    const chrome = (hideHeader ? top : title) + bottomSpace;
+    const required = visit.source === "measurement" ? visit.height : frame.current.height + chrome;
+    const changed = windowHeight > 0 && windowHeight !== visit.windowHeight;
+    const tooSmall = windowHeight < required || windowHeight < title + bottomSpace + minimumHeight;
+    let request = visit;
+    if (changed && (visit.source === "window" || tooSmall)) {
+      const reclaim = applyClosedFrame(windowHeight);
+      request = requestMeasurement(reclaim);
+    }
+    if (request.source !== "pending" || request.hideHeader !== hideHeader) return;
     let active = true;
     contentRef.current?.measure((_x, _y, _width, height) => {
       if (!active || request !== recovery.current || height <= 0 ||
