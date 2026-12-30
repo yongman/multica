@@ -13,19 +13,27 @@ function needsTitleSpace(height: number, hidden: boolean, titleHeight: number) {
   return height < minimumHeight + (hidden ? titleHeight + 2 : 0);
 }
 
+type KeyboardEdge = {
+  outer: number;
+  inset: number;
+  fullHeight: number;
+  splitHeight: number;
+};
+
 type WindowBounds = {
   height: number;
   initialWithIme: boolean;
-  split?: { height: number; inner: number };
+  edge?: KeyboardEdge;
 };
 
-// At the old IME edge, adjustResize leaves the inner view filling the outer
-// one. A shorter split still has keyboard padding. Fabric may omit onLayout
-// when the split and IME shrink equally, so also resolve before reusing bounds.
-function resolveBounds(bounds: WindowBounds | null, inner: number) {
-  if (!bounds?.split) return bounds;
-  const padded = inner > 0 && Math.abs(bounds.split.inner - inner) < 1;
-  return { height: padded ? bounds.split.height : bounds.height, initialWithIme: false };
+// adjustResize lets the child fill the outer view. A shorter split still
+// has padding for the current IME, which may change without an outer layout.
+function windowHeightAtEdge(edge: KeyboardEdge, inner: number, ime: number) {
+  // With the IME below the inset both layouts can fill the outer view.
+  if (ime <= edge.inset || inner <= 0) return;
+  const padding = edge.outer - inner;
+  if (Math.abs(padding) < 1) return edge.fullHeight;
+  if (Math.abs(padding - (ime - edge.inset)) < 1) return edge.splitHeight;
 }
 
 /** Measure inside keyboard padding. Moving the tabs into history must not
@@ -66,12 +74,18 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     const outerBottom = height + y + (hideHeader ? 0 : headerHeight ?? 0);
     const inset = !nativeHeader && visible ? 0 : bottomSpace;
     const nextHeight = outerBottom + inset;
-    const previous = resolveBounds(bounds.current, frame.current.height);
+    const previous = bounds.current;
     const ime = visible ? KeyboardController.state().height : 0;
     if (previous && !previous.initialWithIme && ime > inset &&
         Math.abs(previous.height - ime - outerBottom) < 1) {
-      const padding = ime - inset;
-      bounds.current = { ...previous, split: { height: nextHeight, inner: height - padding } };
+      // Fabric can omit an unchanged inner rectangle. Use its last height
+      // provisionally and let the next actual child measurement settle it.
+      const edge = { outer: height, inset, fullHeight: previous.height, splitHeight: nextHeight };
+      bounds.current = {
+        height: windowHeightAtEdge(edge, frame.current.height, ime) ?? previous.height,
+        initialWithIme: false,
+        edge,
+      };
       return;
     }
     // An IME-first mount has no baseline until a closed frame or a distinct
@@ -85,7 +99,11 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     frame.current.height = height;
     if (Platform.OS === "android") {
       frame.current.keyboardVisible = KeyboardController.isVisible();
-      if (height > 0 && frame.current.keyboardVisible) bounds.current = resolveBounds(bounds.current, height);
+      const edge = bounds.current?.edge;
+      if (edge && frame.current.keyboardVisible) {
+        const measured = windowHeightAtEdge(edge, height, KeyboardController.state().height);
+        if (measured !== undefined) bounds.current = { height: measured, initialWithIme: false };
+      }
       if (!hideHeader && !frame.current.keyboardVisible && height > 0) {
         const title = headerHeight || top + titleHeight.current;
         bounds.current = { height: height + title + bottomSpace, initialWithIme: false };
@@ -107,7 +125,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   // the stack hides, so it must not restart the navigation effect.
   const restoreClosedFrame = useEffectEvent(() => {
     const title = headerHeight || top + titleHeight.current;
-    bounds.current = resolveBounds(bounds.current, frame.current.height);
+    if (bounds.current) bounds.current.edge = undefined;
     const available = bounds.current ? bounds.current.height - title - bottomSpace : null;
     const reclaim = available !== null && available < minimumHeight;
     if (available !== null) frame.current.height = Math.max(0, available + (reclaim ? title - top : 0));

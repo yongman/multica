@@ -994,12 +994,17 @@ it.each(["lead", "agent"].flatMap(screen =>
 });
 
 it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
-  ["split at IME edge", "native resize after split", "native resize without inner event"].map(change => ({ screen, change })),
-))("restores $screen after $change with no measurement reply", async ({ screen, change }) => {
+  [
+    { change: "split at IME edge", shrink: true },
+    { change: "split then taller IME", shrink: true, delta: 8 },
+    { change: "split then shorter IME", shrink: true, delta: -8 },
+    { change: "native resize after split", shrink: false },
+    { change: "native resize without inner event", shrink: false },
+  ].map(test => ({ screen, ...test })),
+))("restores $screen after $change with no measurement reply", async ({ screen, change, shrink, delta }) => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   const tab = screen === "agent";
   const draw = () => render(chatScreen(screen));
-  const shrink = change === "split at IME edge";
   const bottom = tab ? 0 : frame.safe;
   const closedBottom = tab ? 72 : frame.safe;
   frame.top = tab ? 73 : 88;
@@ -1027,6 +1032,10 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
       const height = short - bottom - 24;
       await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
       expect(height - animatedPadding().paddingBottom).toBe(inner);
+      // Only the child changes when the keyboard switches height in this split.
+      if (delta) {
+        expect(await keyboard(finalIme + delta, height)).toBe(inner - delta);
+      }
     } else {
       // A larger split restores the title before adjustResize removes the padding.
       const height = frame.height - bottom - 24;
