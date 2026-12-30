@@ -125,6 +125,7 @@ interface Props {
   /** Optional reply chip (comment only). */
   replyTarget?: MessageComposerReplyTarget | null;
   onClearReplyTarget?: () => void;
+  isReplyCurrent?: () => boolean;
 
   /** A new reply selection or starter press expands and focuses the editor.
    *  Keep the selection object stable until the next explicit action. */
@@ -199,6 +200,7 @@ export function MessageComposer({
   onChangeText: controlledOnChange,
   replyTarget = null,
   onClearReplyTarget,
+  isReplyCurrent,
   expandTrigger = null,
   isSending = false,
   renderStop,
@@ -220,6 +222,7 @@ export function MessageComposer({
   const [expanded, setExpanded] = useState(false);
   const [internalText, setInternalText] = useState("");
   const [localAttachments, setLocalAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const localRevision = useRef(0);
   const [submitting, setSubmitting] = useState(false);
 
   const draftDiscarded = useCallback(() => {
@@ -235,6 +238,7 @@ export function MessageComposer({
   const attachments = mentionScope ? scopedAttachments ?? emptyAttachments : localAttachments;
   const setAttachments = useCallback((update: SetStateAction<ComposerAttachmentItem[]>) => {
     if (!mentionScope) {
+      localRevision.current++;
       setLocalAttachments(update);
       return;
     }
@@ -254,6 +258,7 @@ export function MessageComposer({
       if (isControlled) {
         controlledOnChange(next);
       } else {
+        localRevision.current++;
         setInternalText(next);
       }
     },
@@ -360,19 +365,22 @@ export function MessageComposer({
     setSubmitting(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
-    // A second composer can own this same draft before the request settles.
-    // Even typing and then clearing it should supersede the old rollback.
+    // Snapshot after the optimistic clear. Typing then deleting, changing
+    // the reply target or editing chips all supersede the old request.
+    const submittedRevision = localRevision.current;
     let edited = false;
-    const unsubscribe = mentionScope && isControlled ? [
-      useChatDraftsStore.subscribe((next, prev) => {
+    const unsubscribeMentions = useMentionDraftStore.subscribe((next, prev) => {
+      if (mentionsFor(next, mentionScope) !== mentionsFor(prev, mentionScope)) edited = true;
+    });
+    const unsubscribeDraft = mentionScope && isControlled
+      ? useChatDraftsStore.subscribe((next, prev) => {
         if (next.drafts[mentionScope] !== prev.drafts[mentionScope] ||
           next.attachments[mentionScope] !== prev.attachments[mentionScope] ||
           (next.directScopes !== prev.directScopes && draftDiscarded())) edited = true;
-      }),
-      useMentionDraftStore.subscribe((next, prev) => {
-        if (next.scoped[mentionScope] !== prev.scoped[mentionScope]) edited = true;
-      }),
-    ] : [];
+      })
+      : undefined;
+    const superseded = () => sessionEpochChanged(epoch) || edited ||
+      localRevision.current !== submittedRevision || isReplyCurrent?.() === false;
     try {
       await onSubmit({
         content,
@@ -380,7 +388,8 @@ export function MessageComposer({
         mentions: mentionsSnap,
         queue,
       });
-      if (sessionEpochChanged(epoch) || !mounted.current || edited) return;
+      if (!mounted.current || superseded()) return;
+      if (replyTarget) onClearReplyTarget?.();
       // Success → fully exit composing mode. Explicit triple-step
       // because a missing blur leaves the keyboard up; missing
       // Keyboard.dismiss races on iOS when focus is in-flight; missing
@@ -389,7 +398,7 @@ export function MessageComposer({
       Keyboard.dismiss();
       setExpanded(false);
     } catch {
-      if (sessionEpochChanged(epoch) || edited) return;
+      if (superseded()) return;
       if (mounted.current || isControlled) setText(textSnap);
       if (!mounted.current && !mentionScope) return;
       setAttachments(attachmentsSnap);
@@ -398,7 +407,8 @@ export function MessageComposer({
       );
       if (directChat && mentionScope) useChatDraftsStore.getState().rememberRestoredOpening(mentionScope);
     } finally {
-      unsubscribe.forEach((stop) => stop());
+      unsubscribeMentions();
+      unsubscribeDraft?.();
       if (mounted.current && !sessionEpochChanged(epoch)) setSubmitting(false);
     }
   }, [
@@ -415,6 +425,9 @@ export function MessageComposer({
     directChat,
     draftDiscarded,
     onSubmit,
+    isReplyCurrent,
+    replyTarget,
+    onClearReplyTarget,
   ]);
 
   /** Streams a picked asset to /api/upload-file, updating the matching
@@ -572,8 +585,10 @@ export function MessageComposer({
    *  IconButton tap (which briefly resigns first responder) doesn't
    *  trigger a collapse before its onPress runs. */
   const onBlur = useCallback(() => {
+    const revision = localRevision.current;
     setTimeout(() => {
       if (mentionPickerOpen.current || replyTarget) return;
+      if (revision !== localRevision.current || isReplyCurrent?.() === false) return;
       const empty =
         text.trim().length === 0 &&
         attachments.length === 0 &&
@@ -582,7 +597,7 @@ export function MessageComposer({
         setExpanded(false);
       }
     }, 80);
-  }, [text, attachments.length, mentions.length, replyTarget]);
+  }, [text, attachments.length, mentions.length, replyTarget, isReplyCurrent]);
 
   const compact = layout !== "standard";
   const singleRow = layout === "singleRow";

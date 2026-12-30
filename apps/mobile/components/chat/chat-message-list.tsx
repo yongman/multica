@@ -120,7 +120,7 @@ export function ChatMessageList({
   const lastQueued = queuedMessages.at(-1)?.task_id;
   const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
   const { listRef, viewport, followAppend } = useListViewport<ChatMessage>(
-    messages[0]?.chat_session_id, layout, rowsKey, true,
+    messages[0]?.chat_session_id, layout, rowsKey, true, messages,
   );
   // A server snapshot can acknowledge the optimistic tail and append a
   // reply together. Discount older pages inserted before the previous head.
@@ -191,6 +191,10 @@ export function ChatMessageList({
   const showLiveSection = !!pendingTaskId && !pendingAlreadyPersisted;
   const showLiveTimeline =
     showLiveSection && (liveTaskMessages?.length ?? 0) > 0;
+  // Keep the final queued line, its caption and the connection notice
+  // within the same 58dp budget as a compact timed assistant reply.
+  const tightQueue = layout !== "standard" && queuedMessages.length > 0 &&
+    (availability === "offline" || availability === "unstable");
 
   return (
     // Outer Pressable owns the "tap anywhere outside the selected bubble
@@ -230,7 +234,7 @@ export function ChatMessageList({
       ItemSeparatorComponent={MessageSeparator}
       ListFooterComponent={
         showLiveSection || queuedMessages.length > 0 ? (
-          <View style={{ paddingTop: 12 }} className="gap-2">
+          <View style={{ paddingTop: 12 }} className={tightQueue ? "gap-0" : "gap-2"}>
             {showLiveTimeline ? (
               <ChatTimeline items={liveTaskMessages ?? []} isStreaming />
             ) : null}
@@ -242,7 +246,12 @@ export function ChatMessageList({
               />
             ) : null}
             {queuedMessages.map((row) => (
-              <QueuedMessageRow key={row.task_id} message={row} onSelectText={setSelection} />
+              <QueuedMessageRow
+                key={row.task_id}
+                message={row}
+                tight={tightQueue}
+                onSelectText={setSelection}
+              />
             ))}
             {historyFooter}
           </View>
@@ -295,9 +304,11 @@ function MessageSeparator() {
  */
 function QueuedMessageRow({
   message,
+  tight,
   onSelectText,
 }: {
   message: QueuedChatMessage;
+  tight: boolean;
   onSelectText: (content: string) => void;
 }) {
   const { t } = useT("chat");
@@ -307,9 +318,12 @@ function QueuedMessageRow({
     onSelectText,
   );
   const body = (
-    <View className="self-end max-w-[80%] items-end gap-1 opacity-60">
+    <View className={cn("self-end max-w-[80%] items-end opacity-60", tight ? "mt-2 gap-0.5" : "gap-1")}>
       <View
-        className="min-w-0 max-w-full gap-1.5 rounded-xl border-2 border-transparent bg-muted px-3.5 py-2"
+        className={cn(
+          "min-w-0 max-w-full gap-1.5 rounded-xl bg-muted px-3.5",
+          tight ? "pt-2 pb-0 border-0" : "py-2 border-2 border-transparent",
+        )}
         style={continuousCorners}
       >
         {message.content.trim() ? (
@@ -331,7 +345,7 @@ function QueuedMessageRow({
           size={12}
           color={THEME[colorScheme].mutedForeground}
         />
-        <Text className="text-xs text-muted-foreground">
+        <Text className="text-xs text-muted-foreground" numberOfLines={tight ? 1 : undefined}>
           {t("status.queued")}
         </Text>
       </View>

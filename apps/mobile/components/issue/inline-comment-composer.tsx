@@ -24,8 +24,10 @@ export function InlineCommentComposer({ issueId, layout }: { issueId: string; la
   const createComment = useCreateComment(issueId);
   const { t } = useT("issues");
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const replyTarget = useReplyTargetStore((s) => s.target);
-  const clearReplyTarget = useReplyTargetStore((s) => s.clear);
+  // Each selection/clear produces a new snapshot, even if the user
+  // eventually returns to the same comment while a request is pending.
+  const selection = useReplyTargetStore();
+  const { target: replyTarget, clear: clearReplyTarget } = selection;
 
   const onSubmit = useCallback(
     async ({
@@ -41,9 +43,8 @@ export function InlineCommentComposer({ issueId, layout }: { issueId: string; la
         parentId: replyTarget?.commentId,
         attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
       });
-      if (replyTarget && useReplyTargetStore.getState().target === replyTarget) clearReplyTarget();
     },
-    [createComment, replyTarget, clearReplyTarget],
+    [createComment, replyTarget],
   );
 
   return (
@@ -60,6 +61,7 @@ export function InlineCommentComposer({ issueId, layout }: { issueId: string; la
       pillLabel={t("comments.composer_pill")}
       pillIcon="chatbubble-ellipses-outline"
       replyTarget={replyTarget}
+      isReplyCurrent={() => useReplyTargetStore.getState() === selection}
       onClearReplyTarget={clearReplyTarget}
       expandTrigger={replyTarget}
     />

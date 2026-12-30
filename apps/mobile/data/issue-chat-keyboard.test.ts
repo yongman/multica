@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Mount the routes, picker, composer and pinned keyboard controller. The native
 // window, worklet scheduler and Yoga measurements are simulated in this suite.
-import { act, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import { act, createContext, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -69,6 +69,7 @@ const menu = vi.fn();
 vi.doMock("@/components/ui/header", () => ({ Header: () => createElement("header") }));
 vi.doMock("@/lib/i18n", () => ({ useLocale: () => "en", useT: () => ({ t: (key: string) => key }) }));
 vi.doMock("@/components/ui/text", () => ({
+  TextClassContext: createContext(""),
   Text: ({ children, className }: Box) => createElement("span", { className }, children),
 }));
 vi.doUnmock("@/components/ui/keyboard-avoiding-view");
@@ -781,8 +782,12 @@ it.each(["comment", "agent"])("keeps the %s anchor when the width alone changes"
     if (order !== "content-first") resize(250);
     if (order === "user-scroll") scrollAt(160, 120);
     list.onContentSizeChange(250, 2000);
-    list.onContentSizeChange(250, 2120);
+    list.onContentSizeChange(250, 2020);
     if (order === "content-first") resize(250);
+    expect(scrollToEnd.mock.calls).toEqual(order === "user-scroll" ? [] : [[{ animated: false }]]);
+    scrollAt(160, order === "user-scroll" ? 120 : 1860, 2020);
+    scrollToEnd.mockClear();
+    list.onContentSizeChange(250, 2120);
     expect(scrollToEnd.mock.calls).toEqual(order === "user-scroll" ? [] : [[{ animated: false }]]);
   }
 });
@@ -795,4 +800,94 @@ it.each([1868, 120])("follows same-ID chat growth only while pinned at y=%i", as
   scrollAt(160, offset, 2128);
   list.onContentSizeChange(360, 2128);
   expect(scrollToEnd.mock.calls).toEqual(offset === 1868 ? [[{ animated: false }]] : []);
+});
+
+it.each(["resolve", "reject"] as const)("preserves a newer reply when the first request settles (%s)", async outcome => {
+  await render(createElement(IssueDetail));
+  const select = (commentId: string) => act(async () => {
+    useReplyTargetStore.getState().setTarget({ commentId, actorName: "Author", preview: commentId });
+  });
+  const send = () => act(async () => document.getElementById("composer.send")!.click());
+  const request = Promise.withResolvers<void>();
+  createComment.mockReturnValueOnce(request.promise);
+  await select("c4");
+  await act(async () => host.typeText("first reply"));
+  await send();
+  expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ parentId: "c4", content: "first reply" }));
+  await select("c3");
+  await act(async () => host.typeText("second reply"));
+  await act(async () => document.getElementById("composer.upload_file")!.click());
+  await act(async () => useMentionDraftStore.getState().toggle({ type: "issue", id: "other", name: "EX-2" }));
+  await act(async () => request[outcome]());
+  expect(document.querySelector("textarea")?.value).toBe("second reply");
+  expect(useReplyTargetStore.getState().target?.commentId).toBe("c3");
+  await send();
+  expect(createComment).toHaveBeenCalledTimes(2);
+  expect(createComment.mock.lastCall?.[0]).toEqual({
+    parentId: "c3", content: "[EX-2](mention://issue/other) second reply", attachmentIds: ["file"],
+  });
+  expect(useReplyTargetStore.getState().target).toBeNull();
+});
+
+it.each(["offline", "unstable"] as const)("fits the queued line, caption and %s notice at 90dp", async state => {
+  const { ChatMessageList } = await import("@/components/chat/chat-message-list");
+  const { OfflineBanner } = await import("@/components/chat/offline-banner");
+  await render(createElement(ChatMessageList, {
+    layout: "singleRow", messages: [], loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(),
+    queuedMessages: [{ task_id: "waiting", content: "queued follow-up", attachments: [] }],
+    availability: state, historyFooter: createElement(OfflineBanner, { compact: true, availability: state }),
+  }));
+  const footer = document.getElementById("history")!.lastElementChild!;
+  const body = footer.querySelector('[data-compact="true"]')!;
+  expect(body.textContent).toBe("queued follow-up");
+  const bubble = body.parentElement!;
+  expect(bubble.classList.contains("pb-0")).toBe(true);
+  expect(bubble.classList.contains("border-0")).toBe(true);
+  expect(bubble.parentElement!.classList.contains("gap-0.5")).toBe(true);
+  expect(bubble.nextElementSibling!.querySelector(".text-xs")?.textContent).toBe("status.queued");
+  expect(footer.classList.contains("gap-0")).toBe(true);
+  expect(footer.lastElementChild!.classList.contains("py-0.5")).toBe(true);
+  expect(footer.lastElementChild!.textContent).toContain("banners.offline");
+  const tail = list.contentContainerStyle.paddingBottom + 2 + 16 + (16 + 4);
+  expect(90 - 32 - tail).toBeGreaterThanOrEqual(20);
+});
+
+it("follows the next measured chat update after a size-neutral ID confirmation", async () => {
+  const { ChatMessageList } = await import("@/components/chat/chat-message-list");
+  const draw = (id: string, content: string) => render(createElement(ChatMessageList, {
+    messages: [{ id, content, chat_session_id: "chat", role: "user", task_id: null, created_at: "2026-01-01" }],
+    loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(),
+  }));
+  await draw("pending", "original");
+  list.onLayout(layoutEvent(160));
+  list.onContentSizeChange(360, 2028);
+  scrollAt(160, 1868, 2028);
+  await draw("confirmed", "original");
+  expect(scrollToEnd).not.toHaveBeenCalled();
+  await draw("confirmed", "longer message".repeat(20));
+  list.onContentSizeChange(360, 2128);
+  expect(scrollToEnd.mock.calls).toEqual([[{ animated: false }]]);
+});
+
+it.each(["comment", "agent"])("restores the retained %s title on focus without another layout", async screen => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(createElement(screen === "agent" ? ChatTab : IssueDetail));
+  try {
+    await draw();
+    const container = await measure(screen === "agent" ? 0 : frame.safe, screen === "agent" ? frame.top : 0);
+    await keyboard(436, container);
+    await applyHeaderChange(screen, true, 436);
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    await act(async () => measureContent!(layoutEvent(456)));
+    navigation.setOptions.mockClear();
+    focused.mockReturnValue(true);
+    await draw();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    if (screen === "agent") expect(document.querySelector("header")).toBeTruthy();
+    else expect(navigation.setOptions).not.toHaveBeenCalled();
+  } finally {
+    focused.mockRestore();
+  }
 });

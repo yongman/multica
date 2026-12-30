@@ -11,22 +11,31 @@ function initialMetrics() {
 
 /** Keep the last visible anchor while Android resizes the list. Only a chat
  * append uses the more generous near-bottom threshold. */
-export function useListViewport<Item>(identity?: string, layout?: string, rowsKey?: string, followGrowth = false) {
+export function useListViewport<Item>(
+  identity?: string,
+  layout?: string,
+  rowsKey?: string,
+  followGrowth = false,
+  data?: readonly unknown[],
+) {
   const listRef = useRef<FlashListRef<Item>>(null);
   const metrics = useRef(initialMetrics());
   useLayoutEffect(() => {
     metrics.current = initialMetrics();
   }, [identity]);
 
-  // A prepend or ID reconciliation can change the content size too. Only
-  // follow growth within the existing rows. Appends have their own policy.
-  const previousRows = useRef(rowsKey);
+  // Keep a width reflow pinned across all card measurements for this
+  // snapshot. A new thread, fold or edit ends the timeline resize policy.
+  const previous = useRef({ rowsKey, layout });
   useLayoutEffect(() => {
     const state = metrics.current;
-    state.rowsChanged = previousRows.current !== rowsKey && state.content > 0;
-    state.reflow = !state.rowsChanged && state.pinned && state.content > 0;
-    previousRows.current = rowsKey;
-  }, [layout, rowsKey]);
+    const prior = previous.current;
+    previous.current = { rowsKey, layout };
+    // Scope suppression to the structural update. An equal-size ID change
+    // emits no size callback, but the next data revision can grow normally.
+    state.rowsChanged = prior.rowsKey !== rowsKey && state.content > 0;
+    state.reflow = !state.rowsChanged && state.pinned && prior.layout !== layout;
+  }, [layout, rowsKey, data]);
 
   const onContentSizeChange = useCallback((width: number, height: number) => {
     const state = metrics.current;
@@ -36,8 +45,8 @@ export function useListViewport<Item>(identity?: string, layout?: string, rowsKe
     // content before the outer layout, and FlashList has its own gutters.
     const rewrapped = state.contentWidth > 0 && width > 0 && width !== state.contentWidth;
     const follow = state.reflow || rewrapped || (followGrowth && !state.rowsChanged && height > state.content);
-    // A width-only notification can precede the actual row measurements.
-    state.reflow = (state.reflow || rewrapped) && state.pinned && state.content === height;
+    // A width-only notification can precede multiple layout passes.
+    state.reflow = (state.reflow || rewrapped) && state.pinned;
     state.contentWidth = width;
     state.content = height;
     state.rowsChanged = false;

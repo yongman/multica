@@ -204,10 +204,6 @@ export const TimelineList = memo(function TimelineList({
       ? `hl-${highlightNonce ?? "0"}-${targetRow?.entry.id ?? "end"}`
       : "list";
 
-  const { listRef, viewport } = useListViewport<TimelineItem>(
-    `${issue.id}:${flashListKey}`, layout, entries?.at(-1)?.id,
-  );
-  const trackScroll = viewport.onScroll;
   // Only fold threads from the opening snapshot. Appending a new root must
   // not remove a recent thread from under the reader.
   // Capture both cached and cold openings without a second render. Reuse the
@@ -224,6 +220,14 @@ export const TimelineList = memo(function TimelineList({
     if (targetRow && middle.has(targetRow)) middle.clear();
     return middle;
   }, [data, foldedIds, targetRow]);
+
+  // A resize can remeasure several cards. Stop following when the visible
+  // threads change, including a prepend that leaves the final ID intact.
+  const rowsKey = `${entries?.[0]?.id}:${entries?.length}:${entries?.at(-1)?.id}:${hiddenThreads.size}`;
+  const { listRef, viewport } = useListViewport<TimelineItem>(
+    `${issue.id}:${flashListKey}`, layout, rowsKey, false, entries,
+  );
+  const trackScroll = viewport.onScroll;
 
   useEffect(() => {
     if (!highlightCommentId || !highlightTarget) return;
