@@ -898,6 +898,56 @@ it.each(["new data", "image layout", "earlier image", "unchanged row", "replacem
   expect(scrollToEnd.mock.calls).toEqual(follow ? [[{ animated: false }]] : []);
 });
 
+it.each([
+  { screen: "lead", height: 568, single: false, tabsInside: false },
+  { screen: "lead", height: 568, single: true, tabsInside: true, resized: true },
+  { screen: "lead", height: 352, single: false, tabsInside: true },
+  { screen: "lead", height: 232, single: true, tabsInside: true },
+  { screen: "agent", height: 568, single: false, tabsInside: false },
+  { screen: "agent", height: 280, single: true, tabsInside: false },
+])("restores $screen from an IME-first outer frame at $height dp, single row $single", async test => {
+  const { screen, height, single, tabsInside } = test;
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(createElement(tab ? ChatTab : ProjectDetail));
+  try {
+    frame.height = height;
+    await draw();
+    if (!tab) await act(async () => measureTabs(layoutEvent(74)));
+    const draft = await composeWithChips();
+    const ime = height - frame.top - 44;
+    keyboardEventsOnly(ime);
+    const container = await measure(tab ? 0 : frame.safe, tab ? frame.top : 0);
+    expect(await keyboard(ime, container)).toBe(44);
+    await applyHeaderChange(screen, true, ime);
+    if (test.resized) {
+      // The native window already ends at the keyboard. Its measured
+      // outer height includes the 64 dp reclaimed from the stack title.
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height: 108 } } }));
+    }
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(single ? "32px" : "140px");
+    expect(!!document.querySelector("#history #tabs")).toBe(tabsInside);
+    expect(measureInner).toHaveBeenCalledOnce();
+    if (test.resized) {
+      expect(document.getElementById("keyboard")!.style.marginTop).toBe("24px");
+      const [receive] = measureInner.mock.lastCall!;
+      await act(async () => receive(0, 0, 360, 520));
+      expect(editor.style.maxHeight).toBe("140px");
+      expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    }
+  } finally {
+    focused.mockRestore();
+  }
+});
+
 it.each(["same window", "shorter split", "larger inset", "newer layout"])("restores the Lead draft on focus with %s", async change => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   try {
@@ -996,6 +1046,32 @@ it.each(["layout", "content"])("starts a fresh split after an equal-height activ
   scrollAt(160, 1860, 2020);
   list.onContentSizeChange(218, 2120);
   expect(scrollToEnd).toHaveBeenCalledTimes(2);
+});
+
+it.each(["pinned", "expand", "prepend", "drag"])("preserves a split decision across a composer transition after %s", async change => {
+  const { TimelineList } = await import("@/components/issue/timeline-list");
+  let entries = comments.map(entry => ({
+    ...entry, type: "comment" as const, actor_type: "member", actor_id: "owner",
+    resolved_at: entry.id === "c4" ? "2026-01-10" : null,
+  }));
+  const draw = (layout: "standard" | "compact") => render(createElement(TimelineList, {
+    issue, entries, layout, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+  }));
+  const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+  await draw("standard");
+  resize(360);
+  list.onContentSizeChange(328, 2000);
+  scrollAt(160, 1840);
+  resize(250);
+  if (change === "expand") await act(async () => document.getElementById("resolved.a11y_folded")!.click());
+  if (change === "prepend") entries = [{ ...entries[0], id: "earlier" }, ...entries];
+  if (change === "drag") scrollAt(160, 120);
+  await draw("compact");
+  // Bottom feedback cannot restore eligibility for a cancelled width pair.
+  scrollAt(160, 1840);
+  list.onContentSizeChange(218, 2020);
+  list.onContentSizeChange(218, 2120);
+  expect(scrollToEnd).toHaveBeenCalledTimes(change === "pinned" ? 2 : 0);
 });
 
 it.each(["prepend", "expand before measurement", "expand after measurement", "two layouts"])(

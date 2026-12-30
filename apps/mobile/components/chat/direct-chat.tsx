@@ -113,9 +113,13 @@ function withIssueReference(content: string, issue: ChatIssue) {
   return content.startsWith(reference) ? content : `${reference}\n\n${content}`;
 }
 
-export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerHeight?: number }) {
+export function DirectChat({ issue, headerHeight, tabBarHeight }: {
+  issue?: ChatIssue;
+  headerHeight?: number;
+  tabBarHeight?: number;
+}) {
   const insets = useSafeAreaInsets();
-  const { layout, contentRef, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight, tabBarHeight);
   const adaptive = !!issue || Platform.OS === "android";
   const qc = useQueryClient();
   const { t } = useT("chat");

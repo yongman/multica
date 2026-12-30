@@ -60,16 +60,23 @@ export function useListViewport<Item>(
 
   // Keep a width reflow pinned across all card measurements for this
   // snapshot. A new thread, fold or edit ends the timeline resize policy.
-  const previous = useRef({ rowsKey, layout });
+  const previous = useRef({ rowsKey, layout, data });
   useLayoutEffect(() => {
     const state = metrics.current;
     const prior = previous.current;
-    previous.current = { rowsKey, layout };
+    previous.current = { rowsKey, layout, data };
+    if (prior.rowsKey === rowsKey && prior.data === data) {
+      // A composer transition can land between the two width callbacks.
+      // Keep both eligible and cancelled pairs intact for these same rows.
+      if (prior.layout !== layout && !state.pendingWidths.size) {
+        state.reflow = state.pinned && !state.rowsChanged;
+      }
+      return;
+    }
     // Scope suppression to the structural update. An equal-size ID change
     // emits no size callback, but the next data revision can grow normally.
     state.rowsChanged = prior.rowsKey !== rowsKey && state.content > 0;
     cancelResize(state);
-    state.reflow = !state.rowsChanged && state.pinned && prior.layout !== layout;
     state.confirmedTail = null;
   }, [layout, rowsKey, data]);
 
