@@ -29,9 +29,10 @@ type WindowBounds = {
 type Recovery = {
   closedEvent: ReturnType<typeof KeyboardController.state>;
   windowHeight: number;
+  open?: { edge: KeyboardEdge; inner: number };
+  request?: { hideHeader: boolean };
 } & (
-  | { source: "pending"; hideHeader: boolean; open?: { edge: KeyboardEdge; inner: number } }
-  | { source: "window" }
+  | { source: "initial" | "window" }
   | { source: "measurement"; height: number }
 );
 
@@ -157,11 +158,11 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
     setNeedsSpace(reclaim);
     return reclaim;
   });
-  const requestMeasurement = useEffectEvent((hidden: boolean, open?: { edge: KeyboardEdge; inner: number }) => {
+  const beginRecovery = useEffectEvent((hidden: boolean, open?: Recovery["open"]) => {
     recovery.current = {
-      source: "pending", windowHeight, hideHeader: hidden, closedEvent: KeyboardController.state(), open,
+      source: "initial", windowHeight, closedEvent: KeyboardController.state(), open,
+      request: { hideHeader: hidden },
     };
-    return recovery.current;
   });
   const restoreClosedFrame = useEffectEvent(() => {
     const current = bounds.current;
@@ -169,7 +170,7 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
     const inner = frame.current.height;
     const measured = edge && windowHeightAtEdge(edge, inner, windowHeight);
     const reclaim = applyClosedFrame(measured ?? current?.height);
-    requestMeasurement(reclaim, edge && measured === undefined ? { edge, inner } : undefined);
+    beginRecovery(reclaim, edge && measured === undefined ? { edge, inner } : undefined);
     return reclaim;
   });
   useLayoutEffect(() => () => {
@@ -183,7 +184,7 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
     if (previousOwner.current === owner) return;
     previousOwner.current = owner;
     bounds.current = null;
-    if (recovery.current && focused && !KeyboardController.isVisible()) requestMeasurement(hideHeader);
+    if (recovery.current && focused && !KeyboardController.isVisible()) beginRecovery(hideHeader);
     else recovery.current = null;
   }, [owner, focused, hideHeader]);
 
@@ -203,8 +204,8 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
       } else {
         // A previous visit may have ended before the native read completed.
         // Give this visit its own request without reusing the old geometry.
-        if (recovery.current?.source === "pending" && !KeyboardController.isVisible()) {
-          requestMeasurement(hideHeader);
+        if (recovery.current?.request && !KeyboardController.isVisible()) {
+          beginRecovery(hideHeader);
         }
         if (!nativeHeader) setNeedsSpace(needsTitleSpace(last.height, hideHeader, titleHeight.current));
       }
@@ -220,7 +221,7 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
     const visit = recovery.current;
     if (!visit) return;
     if (!focused) {
-      if (visit.source === "pending") visit.open = undefined;
+      if (visit.request) visit.open = undefined;
       else recovery.current = null;
       return;
     }
@@ -230,34 +231,34 @@ export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight
       recovery.current = null;
       return;
     }
-    if (visit.source === "pending" && visit.open) {
-      const { edge, inner } = visit.open;
-      const height = windowHeightAtEdge(edge, inner, windowHeight);
-      if (height !== undefined) {
-        recovery.current = { source: "window", windowHeight, closedEvent: visit.closedEvent };
-        applyClosedFrame(height);
-        return;
-      }
-    }
-    // A delayed match or reply may precede another split. Fit the new
-    // window immediately, then let its own measurement refine the estimate.
     const title = headerHeight || top + titleHeight.current;
     const chrome = (hideHeader ? top : title) + bottomSpace;
-    const required = visit.source === "measurement" ? visit.height : frame.current.height + chrome;
-    const changed = windowHeight > 0 && windowHeight !== visit.windowHeight;
-    const tooSmall = windowHeight < required || windowHeight < title + bottomSpace + minimumHeight;
-    let request = visit;
-    if (changed && (visit.source === "window" || tooSmall)) {
-      const reclaim = applyClosedFrame(windowHeight);
-      request = requestMeasurement(reclaim);
+    if (windowHeight > 0 && windowHeight !== visit.windowHeight) {
+      // A replacement read belongs to one split. The keyboard edge belongs
+      // to this visit and can still confirm a later expansion or reversal.
+      const { open, closedEvent } = visit;
+      const matched = open && windowHeightAtEdge(open.edge, open.inner, windowHeight);
+      const required = visit.source === "measurement" ? visit.height : frame.current.height + chrome;
+      // The provisional frame may already have borrowed the title's space.
+      // Check the retained inner view against the normal title and insets too.
+      const available = windowHeight - title - bottomSpace;
+      const tooSmall = windowHeight < required || available < Math.max(minimumHeight, open?.inner ?? 0);
+      if (matched !== undefined || visit.source === "window" || tooSmall) {
+        const reclaim = applyClosedFrame(matched ?? windowHeight);
+        recovery.current = {
+          source: "window", windowHeight, closedEvent, open,
+          request: matched === undefined ? { hideHeader: reclaim } : undefined,
+        };
+      }
     }
-    if (request.source !== "pending" || request.hideHeader !== hideHeader) return;
+    const request = recovery.current?.request;
+    if (!request || request.hideHeader !== hideHeader) return;
     let active = true;
     contentRef.current?.measure((_x, _y, _width, height) => {
-      if (!active || request !== recovery.current || height <= 0 ||
-          request.closedEvent !== KeyboardController.state() || KeyboardController.isVisible()) return;
+      if (!active || request !== recovery.current?.request || height <= 0 ||
+          visit.closedEvent !== KeyboardController.state() || KeyboardController.isVisible()) return;
       recovery.current = {
-        source: "measurement", windowHeight, closedEvent: request.closedEvent,
+        source: "measurement", windowHeight, closedEvent: visit.closedEvent,
         height: height + chrome,
       };
       applyHeight(height);

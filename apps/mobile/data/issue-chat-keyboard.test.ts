@@ -1192,6 +1192,59 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
   }
 });
 
+it.each(["lead", "comment", "agent", "side"].flatMap(screen => {
+  const threshold = screen === "agent" ? 235 : 260;
+  return [
+    [threshold, 360], [threshold - 1, 360], [224, 360], [360, 224, 360], [224, 400],
+  ].map(windows => ({ screen, windows }));
+}))("restores $screen across $windows before any measurement reply", async ({ screen, windows }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen(screen));
+  const tab = screen === "agent";
+  const ime = tab ? 172 : 124;
+  const y = tab ? 73 : 0;
+  Object.assign(frame, { height: 368, top: tab ? 73 : 88, origin: 136 });
+  try {
+    const draft = await openChatDraft(screen);
+    await keyboard(0, await measure(tab ? 72 : frame.safe, y));
+    keyboardEventsOnly(ime);
+    // Both layouts move before the controller reports the new window.
+    for (const height of [368, 360]) {
+      const inner = height - frame.top - ime;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y, height: inner } } }));
+      await act(async () => measureContent!(layoutEvent(inner)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const editor = document.querySelector("textarea")!;
+    for (const height of windows) {
+      frame.height = height;
+      await draw();
+      const short = height < 360;
+      expect(editor.style.maxHeight).toBe(short ? "32px" : "140px");
+      expect(!!document.getElementById("composer.hide_keyboard")).toBe(short);
+      expect(!!document.querySelector("#history #tabs")).toBe(short && screen === "lead");
+      if (tab) expect(!!document.querySelector("header")).toBe(height >= 235);
+    }
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    expect(editor.value).toBe(draft);
+    // A matching edge resolves the visit immediately. A different expansion
+    // gets a fresh read, but already uses the larger window.
+    const matched = frame.height === 360;
+    expect(measureInner).toHaveBeenCalledTimes(matched ? 2 : 3);
+    for (const [stale] of measureInner.mock.calls.slice(0, 2)) {
+      await act(async () => stale(0, 0, 360, 120));
+      expect(editor.style.maxHeight).toBe("140px");
+    }
+  } finally {
+    focused.mockRestore();
+  }
+});
+
 it.each(["retained", "blurred", "focused"].flatMap(session =>
   ["window", "reply"].map(delivery => ({ session, delivery })),
 ))("uses the current Agent split after a stale $delivery, session $session", async ({ session, delivery }) => {
