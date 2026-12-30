@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Alert, Platform, View, type LayoutChangeEvent } from "react-native";
+import { ActivityIndicator, Alert, Platform, View } from "react-native";
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useIsFocused } from "expo-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,7 +27,8 @@ import { queuedChatMessages } from "@/lib/chat-queued-messages";
 import { sendFailureMessage } from "@/lib/dispatch-reason";
 import { useT } from "@/lib/i18n";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-import { isUserFollowup, projectChatLayout, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
+import { useChatLayout } from "@/lib/use-chat-layout";
+import { isUserFollowup, projectChatMessages, projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
 import { useAgentPresence } from "@/lib/use-agent-presence";
 
 interface Props {
@@ -50,18 +52,10 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
-  const [layout, setLayout] = useState(() => projectChatLayout(Infinity));
+  const headerHeight = useHeaderHeight();
+  const { layout, measureContent, measureTabs } = useChatLayout();
   const { composer, scrollTabs, historyHeight } = layout;
   const compact = composer !== "standard";
-  // Measure the whole frame so moving the tabs never changes our input.
-  const measureConversation = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
-    const next = projectChatLayout(nativeEvent.layout.height);
-    setLayout(previous =>
-      previous.composer === next.composer && previous.scrollTabs === next.scrollTabs &&
-      previous.historyHeight === next.historyHeight
-        ? previous : next,
-    );
-  }, []);
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");
   const setDraft = useChatDraftsStore((s) => s.setDraft);
   const presence = useAgentPresence(workspaceId, agent.id);
@@ -200,9 +194,10 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   );
   // On short screens keep header, notices and starter actions scrollable
   // with history instead of reserving fixed rows above the send button.
+  const tabStrip = Platform.OS === "android" ? <View onLayout={measureTabs}>{tabs}</View> : tabs;
   const historyHeader = compact ? (
     <>
-      {scrollTabs && tabs}
+      {scrollTabs && tabStrip}
       {header}
       {notice}
       {older}
@@ -212,14 +207,13 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   return (
     <KeyboardAvoidingView
       className="flex-1"
-      // The stack header sits outside this view. Measure its
-      // window position so padding only covers the overlap above the safe area.
-      automaticOffset
+      // The controller uses window height. Screen coordinates also include
+      // the split window's origin and can arrive after the keyboard opens.
       behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : 0}
+      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : headerHeight}
     >
-      <View className="flex-1" onLayout={Platform.OS === "android" ? measureConversation : undefined}>
-        {!scrollTabs && tabs}
+      <View className="flex-1" onLayout={Platform.OS === "android" ? measureContent : undefined}>
+        {!scrollTabs && tabStrip}
         {!compact && header}
         <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>
           <ChatMessageList

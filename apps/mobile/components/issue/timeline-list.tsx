@@ -20,7 +20,8 @@ import {
   type NativeSyntheticEvent,
   type ViewToken,
 } from "react-native";
-import { FlashList, useRecyclingState, type FlashListRef } from "@shopify/flash-list";
+import { useListViewport } from "@/lib/use-list-viewport";
+import { FlashList, useRecyclingState } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import type { Issue, TimelineEntry } from "@multica/core/types";
@@ -154,7 +155,8 @@ export const TimelineList = memo(function TimelineList({
     return blocks;
   }, [issue.description, issueAttachments, data]);
 
-  const listRef = useRef<FlashListRef<TimelineItem>>(null);
+  const { listRef, viewport } = useListViewport<TimelineItem>();
+  const trackScroll = viewport.onScroll;
   // Gates single-shot per (commentId, nonce) tuple. Re-tap from inbox
   // bumps the nonce → ref no longer matches → effect re-fires.
   const lastStampRef = useRef<string | null>(null);
@@ -264,6 +266,7 @@ export const TimelineList = memo(function TimelineList({
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      trackScroll?.(e);
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
       const distFromBottom =
         contentSize.height - (contentOffset.y + layoutMeasurement.height);
@@ -276,7 +279,7 @@ export const TimelineList = memo(function TimelineList({
         setNewCount(0);
       }
     },
-    [],
+    [trackScroll],
   );
 
   const jumpToBottom = useCallback(() => {
@@ -285,7 +288,7 @@ export const TimelineList = memo(function TimelineList({
     if (unreadReplyIds.current.size) return;
     seenIds.current = liveIds.current;
     setNewCount(0);
-  }, []);
+  }, [listRef]);
 
   useImperativeHandle(ref, () => ({
     jumpToTop() {
@@ -293,7 +296,7 @@ export const TimelineList = memo(function TimelineList({
       listRef.current?.scrollToTop({ animated: true });
     },
     jumpToBottom,
-  }), [jumpToBottom]);
+  }), [jumpToBottom, listRef]);
 
   const items = useMemo<TimelineItem[]>(() => {
     if (!dividerAnchor && !hiddenThreads.size) return data;
@@ -333,7 +336,7 @@ export const TimelineList = memo(function TimelineList({
       }
     }
     setNewCount((count) => count - read);
-  }, [items, jumpToBottom]);
+  }, [items, jumpToBottom, listRef]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
@@ -505,6 +508,8 @@ export const TimelineList = memo(function TimelineList({
         ListHeaderComponentStyle={headerStyle}
         ItemSeparatorComponent={RowSeparator}
         renderItem={renderItem}
+        onLayout={viewport.onLayout}
+        onContentSizeChange={viewport.onContentSizeChange}
         onScroll={handleScroll}
         scrollEventThrottle={16}
         // Any user-initiated scroll exits comment text-selection mode —

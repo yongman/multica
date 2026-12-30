@@ -593,6 +593,8 @@ export function MessageComposer({
   const compact = layout !== "standard";
   const singleRow = layout === "singleRow";
   const inlineAttachments = singleRow || layout === "inline";
+  // Override the icon button's tablet breakpoint in compact split windows.
+  const toolSize = compact ? "h-8 w-8 sm:h-8 sm:w-8" : "h-8 w-8";
   const pillContent = (
     <View
       className="border-t border-border bg-background px-3 pt-2"
@@ -618,14 +620,31 @@ export function MessageComposer({
     </View>
   );
 
-  const chips = mentions.length || attachments.length ? (
+  // Keep reply context and its cancel action in the scrollable chip strip
+  // when a separate preview would consume the editor's last line.
+  const compactReply = compact && replyTarget && (
+    <Pressable
+      className="h-7 flex-row items-center gap-1 rounded-full bg-background px-2"
+      onPress={onClearReplyTarget}
+      accessibilityRole="button"
+      accessibilityLabel={t("composer.cancel_reply")}
+    >
+      <Text className="text-xs" numberOfLines={1}>
+        {t("composer.replying_to", { name: replyTarget.actorName })}
+      </Text>
+      <Ionicons name="close-circle" size={16} color={theme.mutedForeground} />
+    </Pressable>
+  );
+  const chips = compactReply || mentions.length || attachments.length ? (
     <ComposerAttachmentRow
       mentions={mentions}
       attachments={attachments}
       onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
       onRemoveAttachment={onRemoveAttachment}
       onRetryAttachment={onRetryAttachment}
-    />
+    >
+      {compactReply}
+    </ComposerAttachmentRow>
   ) : null;
 
   const expandedContent = (
@@ -637,7 +656,7 @@ export function MessageComposer({
         paddingBottom: (manageKeyboard ? insets.bottom : 0) + (compact ? 2 : 4),
       }}
     >
-      {replyTarget && (
+      {!compact && replyTarget && (
         <View className="px-3 py-1.5 rounded-md bg-secondary/60 gap-0.5">
           <View className="flex-row items-center gap-2">
             <Ionicons
@@ -714,21 +733,21 @@ export function MessageComposer({
             color={mentions.length > 0 ? theme.primary : undefined}
             onPress={onAtPress}
             accessibilityLabel={t("composer.mention")}
-            className="h-8 w-8"
+            className={toolSize}
           />
           <IconButton
             name="image-outline"
             iconSize={20}
             onPress={onImagePress}
             accessibilityLabel={t("composer.upload_image")}
-            className="h-8 w-8"
+            className={toolSize}
           />
           <IconButton
             name="attach-outline"
             iconSize={20}
             onPress={onFilePress}
             accessibilityLabel={t("composer.upload_file")}
-            className="h-8 w-8"
+            className={toolSize}
           />
           <View style={singleRow ? { width: chips ? 56 : 0 } : { flex: 1, minWidth: 0 }}>
             {inlineAttachments && chips}
@@ -742,7 +761,7 @@ export function MessageComposer({
               // No trailing slop: Send's 12pt slop already reaches into the
               // gap, and an overlap would let a Queue tap land on Send.
               hitSlop={{ top: 12, bottom: 12, left: 8, right: 0 }}
-              className="mr-4 h-8 w-8"
+              className={`mr-4 ${toolSize}`}
               accessibilityLabel={queueAction.accessibilityLabel}
               accessibilityState={{ disabled: !canSend }}
             />
@@ -758,7 +777,7 @@ export function MessageComposer({
               onPress={() => void handleSubmit(false)}
               disabled={!canSend}
               hitSlop={12}
-              className="h-8 w-8 rounded-full"
+              className={`${toolSize} rounded-full`}
               accessibilityLabel={t("composer.send")}
               accessibilityState={{ disabled: !canSend }}
             />

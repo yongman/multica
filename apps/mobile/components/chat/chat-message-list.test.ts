@@ -8,6 +8,8 @@ import { ChatMessageList } from "./chat-message-list";
 const state = vi.hoisted(() => ({ selection: null as string | null }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
+  useRef: (current: unknown) => ({ current }),
+  useCallback: (callback: unknown) => callback,
   useMemo: (create: () => unknown) => create(),
   useState: () => [state.selection, (text: string | null) => { state.selection = text; }],
 }));

@@ -20,6 +20,7 @@ import type {
   TaskMessagePayload,
 } from "@multica/core/types";
 import type { AgentAvailability } from "@multica/core/agents";
+import { useListViewport } from "@/lib/use-list-viewport";
 import { continuousCorners } from "@/lib/radius";
 import { THEME } from "@/lib/theme";
 import { useColorScheme } from "@/lib/use-color-scheme";
@@ -98,6 +99,7 @@ export function ChatMessageList({
   queuedMessages = [],
   availability,
 }: Props) {
+  const { listRef, viewport } = useListViewport<ChatMessage>();
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to the list cells / bubble long-press wrappers normally.
@@ -185,6 +187,8 @@ export function ChatMessageList({
       style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
     >
     <FlashList
+      ref={listRef}
+      {...viewport}
       data={messages}
       ListHeaderComponent={historyHeader}
       keyExtractor={(m) => m.id}

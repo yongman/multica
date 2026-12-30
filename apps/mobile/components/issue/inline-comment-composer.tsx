@@ -12,14 +12,15 @@
  * composer (`components/chat/chat-composer.tsx`) uses the same component
  * with chat-mode props.
  */
+import { Platform } from "react-native";
 import { useCallback } from "react";
 import { useCreateComment } from "@/data/mutations/issues";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { MessageComposer } from "@/components/composer/message-composer";
+import { MessageComposer, type ComposerLayout } from "@/components/composer/message-composer";
 import { useT } from "@/lib/i18n";
 
-export function InlineCommentComposer({ issueId }: { issueId: string }) {
+export function InlineCommentComposer({ issueId, layout }: { issueId: string; layout: ComposerLayout }) {
   const createComment = useCreateComment(issueId);
   const { t } = useT("issues");
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
@@ -52,6 +53,8 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
 
   return (
     <MessageComposer
+      manageKeyboard={Platform.OS !== "android"}
+      layout={layout}
       onSubmit={onSubmit}
       mentionPickerPath={{
         pathname: "/[workspace]/mention-picker",

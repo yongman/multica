@@ -11,7 +11,8 @@ import { sendProjectMessage } from "@/data/queries/chat";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
-import { projectChatLayout, projectChatScope } from "@/lib/project-chat";
+import { chatLayout } from "@/lib/chat-layout";
+import { projectChatScope } from "@/lib/project-chat";
 
 vi.hoisted(() => {
   process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
@@ -98,7 +99,7 @@ function findElement<P>(node: ReactNode, matches: (element: ReactElement<P>) => 
 }
 
 function findButton(node: ReactNode, label: string) {
-  return findElement<{ accessibilityLabel?: string; onPress: () => void | Promise<void> }>(
+  return findElement<{ accessibilityLabel?: string; className?: string; onPress: () => void | Promise<void> }>(
     node, (element) => element.props.accessibilityLabel === label,
   )!;
 }
@@ -516,7 +517,7 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     // In the original reproduction chat content started at 140, including
     // the 52dp tab strip. The measured frame now includes that strip.
     const available = height - 88 - Math.max(24, keyboard);
-    const layout = projectChatLayout(available);
+    const layout = chatLayout(available, 52);
     const { tree, chips } = renderChat(onSend, undefined, scope, layout.composer);
     expect(chips?.attachments[0].id).toBe("file");
     expect(chips?.mentions).toEqual([issue]);
@@ -546,7 +547,11 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     const fixed = (layout.scrollTabs ? 0 : 52) + (layout.composer === "standard" ? 37 : 0);
     expect(minimum + layout.historyHeight + fixed).toBeLessThanOrEqual(available);
     expect(layout.historyHeight).toBeGreaterThanOrEqual(20);
-    expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
+    const send = findButton(toolbar, "composer.send");
+    expect(send.props).toMatchObject({ disabled: false });
+    if (layout.composer !== "standard") {
+      expect(send.props.className).toContain("sm:h-8");
+    }
     if (!keyboard) expect(layout.scrollTabs).toBe(false);
   }
   expect(onSend).not.toHaveBeenCalled();

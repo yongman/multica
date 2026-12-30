@@ -40,7 +40,6 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
-  type LayoutChangeEvent,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
@@ -99,7 +98,7 @@ import { serializeMentions } from "@/components/composer/message-composer";
 import { Header } from "@/components/ui/header";
 import { ChatTitleButton } from "@/components/chat/chat-title-button";
 import { ChatSessionActions } from "@/components/chat/chat-session-actions";
-import { chatLayout } from "@/lib/chat-layout";
+import { useChatLayout } from "@/lib/use-chat-layout";
 import { ChatMessageList } from "@/components/chat/chat-message-list";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { AgentPickerSheet } from "@/components/chat/agent-picker-sheet";
@@ -116,12 +115,8 @@ function withIssueReference(content: string, issue: ChatIssue) {
 
 export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerHeight?: number }) {
   const insets = useSafeAreaInsets();
-  const [layout, setLayout] = useState(() => chatLayout(Infinity));
-  const measureIssueChat = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
-    const next = chatLayout(nativeEvent.layout.height);
-    setLayout(previous => previous.composer === next.composer && previous.historyHeight === next.historyHeight
-      ? previous : next);
-  }, []);
+  const { layout, measureContent } = useChatLayout();
+  const adaptive = !!issue || Platform.OS === "android";
   const qc = useQueryClient();
   const { t } = useT("chat");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -653,12 +648,12 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
     <RuntimeRequiredBanner agentName={currentAgent.name} />
   ) : null;
   // A fixed notice can consume the entire transcript in compact layouts.
-  const scrollNotice = !!issue && layout.composer !== "standard";
+  const scrollNotice = adaptive && layout.composer !== "standard";
   const history = (
     <>
       <ChatMessageList
         key={activeSessionId}
-        scrollEmptyState={!!issue}
+        scrollEmptyState={adaptive}
         historyFooter={scrollNotice ? notice : null}
         messages={visibleMessages}
         loading={messagesLoading}
@@ -677,13 +672,13 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
   );
   const content = (
     <>
-      {issue ? (
+      {adaptive ? (
         <View style={{ flex: 1, minHeight: layout.historyHeight, overflow: "hidden" }}>
           {history}
         </View>
       ) : history}
       <ChatComposer
-        layout={issue ? layout.composer : undefined}
+        layout={layout.composer}
         key={`composer:${draftKey}`}
         mentionScope={draftKey}
         directChat
@@ -758,7 +753,7 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"
       >
-        {issue ? <View className="flex-1" onLayout={measureIssueChat}>{content}</View> : content}
+        {adaptive ? <View className="flex-1" onLayout={measureContent}>{content}</View> : content}
       </KeyboardAvoidingView>
 
       <AgentPickerSheet

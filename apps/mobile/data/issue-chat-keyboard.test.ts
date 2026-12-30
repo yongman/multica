@@ -1,17 +1,31 @@
 // @vitest-environment happy-dom
 // Mount the routes, picker, composer and pinned keyboard controller. The native
 // window, worklet scheduler and Yoga measurements are simulated in this suite.
-import { act, createElement, useEffect, useRef, type ReactNode, type Ref } from "react";
+import { act, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { host } from "./direct-chat-test-host";
 import { AgentSchema, EMPTY_ISSUE_FALLBACK } from "./schemas";
 import { useWorkspaceStore } from "./workspace-store";
+import { useReplyTargetStore } from "./stores/reply-target-store";
 import { useChatDraftsStore } from "./stores/chat-drafts-store";
 import { useMentionDraftStore } from "./stores/mention-draft-store";
 
-const issue = { ...EMPTY_ISSUE_FALLBACK, workspace_id: "test", id: host.issueId, identifier: "EX-1" };
+const issue = { ...EMPTY_ISSUE_FALLBACK, workspace_id: "test", id: host.issueId, identifier: "EX-1",
+  description: "Long description paragraph.\n\n".repeat(40) + "Description end",
+};
+const comments = Array.from({ length: 5 }, (_, index) => ({
+  id: `c${index}`, type: "comment", content: `Comment ${index}`, created_at: `2026-01-0${index + 1}`,
+}));
+function history(session: string) {
+  return Array.from({ length: 12 }, (_, index) => ({
+    id: `m${index}`, chat_session_id: session, role: "user", content: `hello ${index}`,
+  }));
+}
+const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
+const createComment = vi.fn();
+const scrollToEnd = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
 let availability = "online";
@@ -21,6 +35,21 @@ type Handler = { onStart(event: Event): void; onMove(event: Event): void; onEnd(
 const handlers = new Set<Handler>();
 let measureKeyboardView: Layout;
 let measureContent: Layout | undefined;
+let measureTabs: Layout;
+type ListProps = {
+  ref: Ref<unknown>;
+  ListHeaderComponent?: ReactNode;
+  ListFooterComponent?: ReactNode;
+  data: unknown[];
+  keyExtractor(item: unknown): string;
+  renderItem(args: { item: unknown }): ReactNode;
+  onLayout: Layout;
+  onContentSizeChange(width: number, height: number): void;
+  onScroll(event: { nativeEvent: {
+    contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number };
+  } }): void;
+};
+let list: ListProps;
 let animatedPadding: () => { paddingBottom: number };
 // The Android controller uses getLocationOnScreen, including the split's origin.
 const position = vi.fn(async () => ({ x: 0, y: frame.origin + frame.top }));
@@ -34,7 +63,12 @@ vi.doMock("@/lib/use-agent-presence", () => ({ useAgentPresence: () => ({ availa
 vi.doMock("expo-router/react-navigation", () => ({ useHeaderHeight: () => frame.top }));
 vi.doUnmock("@/components/issue/composer-attachment-row");
 vi.doMock("nativewind", () => ({ cssInterop: vi.fn() }));
-vi.doMock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: frame.safe }) }));
+vi.doMock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ bottom: frame.safe }),
+  SafeAreaView: ({ children, edges }: Box & { edges: string[] }) => createElement("div", {
+    style: { paddingBottom: edges.includes("bottom") ? frame.safe : 0 },
+  }, children),
+}));
 vi.doMock("react-native-keyboard-controller/src/bindings", () => ({ KeyboardControllerNative: { viewPositionInWindow: position } }));
 vi.doMock("react-native-keyboard-controller/src/context", () => ({
   useKeyboardContext: () => ({ reanimated: { height: { value: 0 }, progress: { value: 0 } } }),
@@ -68,7 +102,8 @@ vi.doMock("react-native-keyboard-controller", async () => {
 vi.doMock("react-native", () => ({
   Platform: { OS: "android" },
   View: ({ children, style, className, onLayout }: Box) => {
-    if (onLayout) measureContent = onLayout;
+    if (onLayout && className === "flex-1") measureContent = onLayout;
+    else if (onLayout) measureTabs = onLayout;
     const flatStyle = Array.isArray(style) ? Object.assign({}, ...style) : style;
     return createElement("div", { className, style: flatStyle }, children);
   },
@@ -77,7 +112,8 @@ vi.doMock("react-native", () => ({
     createElement("div", { id: horizontal ? "chips" : "scroll", style }, children),
   Pressable: ({ children, onPress, accessibilityLabel, style }: Box & { onPress: () => void; accessibilityLabel?: string }) =>
     createElement("div", { onClick: onPress, id: accessibilityLabel, style }, children),
-  TextInput: ({ style, value, multiline, onChangeText }: {
+  TextInput: ({ ref, style, value, multiline, onChangeText }: {
+    ref: Ref<HTMLTextAreaElement>;
     style: { flexShrink: number; minHeight: number; maxHeight: number };
     value: string;
     multiline: boolean;
@@ -85,27 +121,37 @@ vi.doMock("react-native", () => ({
   }) => {
     host.typeText.mockImplementation(onChangeText);
     return createElement(multiline ? "textarea" : "input", {
-      style: { minHeight: style.minHeight, maxHeight: style.maxHeight },
+      ref, style: { minHeight: style.minHeight, maxHeight: style.maxHeight },
       value, readOnly: true, "data-shrink": style.flexShrink,
     });
   },
+  RefreshControl: () => null,
   Keyboard: { dismiss: vi.fn() }, Alert: { alert: vi.fn() }, ActivityIndicator: () => null,
 }));
 vi.doMock("expo-router", () => ({
   router: { navigate }, useNavigation: () => ({ isFocused: () => true }),
   Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() },
   useFocusEffect: vi.fn(), useIsFocused: () => true,
-  useLocalSearchParams: () => navigate.mock.lastCall?.[0].params ?? { workspace: "test", id: issue.id },
+  useLocalSearchParams: () => navigate.mock.lastCall?.[0].params ?? { workspace: "test", id: issue.id, tab: "chat" },
 }));
 vi.doMock("@tanstack/react-query", async () => ({
   ...await vi.importActual<typeof import("@tanstack/react-query")>("@tanstack/react-query"),
-  useInfiniteQuery: () => ({ data: { pages: [] } }),
+  useInfiniteQuery: () => ({ data: { pages: [{ messages: history("s") }] } }),
   useQuery: ({ queryKey }: { queryKey: string[] }) => {
-    if (queryKey[0] === "agents") return { data: agents };
-    if (queryKey[0] === "members") return { data: [{ user_id: "owner", role: "member" }] };
-    if (queryKey[0] === "issues") return { data: issue };
-    if (queryKey[1] === "messages" && queryKey[2] === "side") {
-      return { data: [{ id: "msg", chat_session_id: "side", role: "user", content: "hello" }] };
+    if (queryKey[0] === "workspaces") return { isFetchedAfterMount: true, data: [{ id: "test", feature_flags: { multica_v1: true } }] };
+    if (queryKey[0] === "projects") return { isFetchedAfterMount: true, data: {
+      id: issue.id, workspace_id: "test", lead_agent_id: "one", chat_session_id: "s",
+    } };
+    if (queryKey[1] === "project-session") return { isFetchedAfterMount: true, isSuccess: true, data: {
+      ...directSession, id: "s", is_project_main: true, project_id: issue.id,
+    } };
+    if (queryKey[0] === "agents") return { isFetchedAfterMount: true, data: agents };
+    if (queryKey[0] === "members") return { isFetchedAfterMount: true, data: [{ user_id: "owner", role: "member" }] };
+    if (queryKey[2] === "detail") return { data: issue };
+    if (queryKey[2] === "timeline") return { data: comments };
+    if (queryKey[2] === "sessions") return { data: [directSession] };
+    if (queryKey[1] === "messages" && queryKey[2]) {
+      return { data: history(queryKey[2]) };
     }
     if (queryKey[1] === "pending-task") return { data: {} };
     return {};
@@ -114,6 +160,7 @@ vi.doMock("@tanstack/react-query", async () => ({
 vi.mock("@/data/api", () => ({
   ApiError: class extends Error {},
   api: {
+    uploadFile: async () => ({ id: "file" }),
     markChatSessionRead: async () => {},
     createChatSession: async () => ({ id: "side", workspace_id: "test", agent_id: "two", creator_id: "owner" }),
     sendChatMessage: async () => ({ message_id: "msg", task_id: "task", attachment_ids: ["file"] }),
@@ -123,36 +170,61 @@ vi.mock("@/data/realtime/use-chat-session-realtime", () => ({ useChatSessionReal
 vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: () => null, ActorAvatarProvider: ({ children }: Box) => children }));
 vi.mock("expo-clipboard", () => ({}));
 vi.mock("@/lib/use-action-sheet", () => ({ useActionSheet: () => ({ showActionSheetWithOptions: menu }) }));
+vi.mock("@/lib/use-ws-subscriptions", () => ({ useWSSubscriptions: vi.fn() }));
+vi.mock("@/data/mutations/projects", () => ({ useDeleteProject: vi.fn() }));
+vi.mock("@/data/realtime/use-project-realtime", () => ({ useProjectRealtime: vi.fn() }));
+vi.mock("@/data/realtime/use-project-lead-realtime", () => ({ useProjectLeadRealtime: vi.fn() }));
+vi.mock("@/components/project/project-header-card", () => ({}));
+vi.mock("@/components/project/project-info", () => ({}));
+vi.mock("@/components/project/project-properties-section", () => ({}));
+vi.mock("@/components/project/project-related-issues", () => ({}));
+vi.mock("@/components/project/project-resources-section", () => ({}));
+vi.mock("@/components/ui/tabs", () => ({
+  Tabs: ({ children }: Box) => createElement("div", { id: "tabs" }, children),
+  TabsList: ({ children }: Box) => children,
+  TabsTrigger: ({ children }: Box) => children,
+}));
 vi.mock("@/data/realtime/use-issue-realtime", () => ({ useIssueRealtime: vi.fn() }));
-vi.mock("@/data/mutations/issues", () => ({ useDeleteIssue: vi.fn() }));
+vi.mock("@/data/mutations/issues", () => ({ useDeleteIssue: vi.fn(), useCreateComment: () => ({ mutateAsync: createComment }) }));
 vi.mock("@/data/mutations/pins", () => ({ useCreatePin: vi.fn(), useDeletePin: vi.fn() }));
 vi.mock("@/components/issue/agent-header-badge", () => ({ AgentHeaderBadge: () => null }));
-vi.mock("@/components/issue/timeline-list", () => ({ TimelineList: () => null }));
-vi.mock("@/components/issue/inline-comment-composer", () => ({ InlineCommentComposer: () => null }));
+vi.mock("@/components/issue/issue-header-card", () => ({ IssueHeaderCard: () => null }));
+vi.mock("@/components/issue/issue-children", () => ({ IssueChildren: () => null }));
+vi.mock("@/components/issue/issue-reaction-row", () => ({ IssueReactionRow: () => null }));
+vi.mock("@/components/issue/activity-row", () => ({ ActivityRow: () => null }));
+vi.mock("@/components/issue/comment-card", () => ({ CommentCard: ({ entry }: { entry: { content: string } }) => entry.content }));
 vi.mock("@/data/attachment-media", () => ({}));
 vi.mock("@/lib/markdown/lightbox-provider", () => ({ useLightbox: () => ({}) }));
-vi.mock("@/lib/markdown", () => ({}));
+vi.mock("@/lib/markdown", () => ({ Markdown: ({ content }: { content: string }) => content }));
 vi.mock("@/lib/markdown/image-sequence", () => ({ ImageSequenceProvider: ({ children }: Box) => children }));
 vi.mock("@/components/ui/collapsible", () => ({}));
-vi.mock("@/components/issue/comment-attachment-list", () => ({}));
-vi.mock("@/components/chat/message-long-press", () => ({}));
+vi.mock("@/components/issue/comment-attachment-list", () => ({ CommentAttachmentList: () => null }));
+vi.mock("@/components/chat/message-long-press", () => ({ useChatMessageLongPress: () => ({}) }));
 vi.mock("@/components/chat/chat-timeline", () => ({}));
 vi.mock("@/components/chat/status-pill", () => ({}));
 vi.mock("@/components/chat/chat-text-selection", () => ({}));
 vi.mock("@shopify/flash-list", () => ({
-  FlashList: ({ ListFooterComponent, data }: { ListFooterComponent?: ReactNode; data: { content: string }[] }) =>
-    createElement("div", { id: "history" }, data[0]?.content, ListFooterComponent),
+  useRecyclingState: useState,
+  FlashList: function TestList(props: ListProps) {
+    list = props;
+    useImperativeHandle(props.ref, () => ({ getNativeScrollRef: () => ({ scrollToEnd }) }));
+    return createElement("div", { id: "history" }, props.ListHeaderComponent,
+      props.data.map(item => createElement("article", { key: props.keyExtractor(item) }, props.renderItem({ item }))),
+      props.ListFooterComponent);
+  },
 }));
 
 const { default: IssueChat } = await import("@/app/(app)/[workspace]/issue/[id]/chat");
 const { default: ChatTab } = await import("@/app/(app)/[workspace]/(tabs)/chat");
-const { ProjectConversation } = await import("@/components/project/project-conversation");
+const { default: ProjectDetail } = await import("@/app/(app)/[workspace]/project/[id]");
 const { default: IssueDetail } = await import("@/app/(app)/[workspace]/issue/[id]");
 let root: Root;
 let client: QueryClient;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  navigate.mockReset();
+  position.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
   useWorkspaceStore.setState({ currentWorkspaceId: "test", currentWorkspaceSlug: "test" });
@@ -163,6 +235,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  expect(handlers.size).toBe(0);
   client.clear();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -262,8 +335,8 @@ it.each([[568, 88, 24], [640, 103, 0], [780, 80, 48]])("fits the issue composer 
   // A parent that already ends at the IME must not pay for it again.
   expect(await keyboard(320, await measure(320))).toBe(height - top - 320);
   await render(createElement(IssueDetail));
-  expect(document.getElementById("keyboard")).toBeNull();
-  expect(handlers.size).toBe(0);
+  expect(document.getElementById("comments.composer_pill")).toBeTruthy();
+  expect(handlers.size).toBe(2);
   expect(useChatDraftsStore.getState().drafts).toEqual({});
   await openIssue();
   const reopened = await measure(safe);
@@ -328,20 +401,209 @@ it.each(["offline", "unstable"])("scrolls the %s notice with starters and messag
   }
 });
 
-it("uses the in-page header for Chat and the native offset for project chat", async () => {
-  await render(createElement(ChatTab));
-  const tab = await measure(0, frame.top);
-  expect(await keyboard(320, tab)).toBe(160);
+it.each([0, 96])("keeps project chat above the keyboard at window origin %i", async origin => {
+  frame.origin = origin;
+  if (!origin) position.mockRejectedValueOnce(new Error("E_VIEW_NOT_FOUND"));
+  await render(createElement(ProjectDetail));
+  const container = await measure(frame.safe);
+  expect(await keyboard(320, container)).toBe(160);
   expect(position).not.toHaveBeenCalled();
-  expect(measureContent).toBeUndefined();
-  await render(createElement(ProjectConversation, {
-    binding: { userId: "owner", role: "member", workspaceId: "test", projectId: "project", agentId: "one", sessionId: "s" },
-    agent: agents[0], archived: false, onFailure: vi.fn(), tabs: createElement("div", { id: "tabs" }),
-  }));
-  const project = await measure(frame.safe);
-  expect(position).toHaveBeenCalled();
-  expect(await keyboard(320, project)).toBe(160);
-  expect(document.getElementById("tabs")).toBeNull();
-  expect(await keyboard(0, project)).toBe(456);
-  expect(document.getElementById("tabs")).toBeTruthy();
+});
+
+const layoutEvent = (height: number) => ({ nativeEvent: { layout: { height, y: 0 } } });
+
+it.each([38, 52, 74])("moves measured %i dp project tabs with the notice into the transcript", async tabs => {
+  availability = "offline";
+  await render(createElement(ProjectDetail));
+  const container = await measure(frame.safe);
+  await act(async () => measureTabs(layoutEvent(tabs)));
+  const text = await composeWithChips();
+  const editor = document.querySelector("textarea")!;
+  for (const remaining of [tabs + 144, tabs + 143, 96, 64, 160, tabs + 144, container]) {
+    const ime = frame.height - frame.top - remaining;
+    expect(await keyboard(ime, container)).toBe(remaining);
+    const scroll = document.getElementById("history")!;
+    expect(scroll.contains(document.getElementById("tabs"))).toBe(remaining < tabs + 144);
+    expect(scroll.textContent).toContain("hello 11");
+    expect(scroll.textContent?.includes("banners.offline")).toBe(remaining < tabs + 320);
+    expect(document.querySelectorAll("#tabs")).toHaveLength(1);
+    expect(document.querySelector("textarea")).toBe(editor);
+    expect(editor.value).toBe(text);
+  }
+});
+
+// Model the minimum rows from the mounted editor, toolbar and chip placement.
+// Feed the resulting inner viewport (not the keyboard container) to FlashList.
+function listHeight(available: number) {
+  const editor = document.querySelector("textarea")!;
+  const send = document.getElementById("composer.send") as HTMLButtonElement;
+  const card = editor.parentElement!;
+  const composer = card.parentElement!;
+  const toolbar = send.parentElement!;
+  const history = composer.previousElementSibling as HTMLElement;
+  const scroll = document.getElementById("history")!;
+  expect(history.contains(scroll)).toBe(true);
+  expect(history.style.overflow).toBe("hidden");
+  expect(scroll.parentElement!.style.flexGrow).toBe("1");
+  expect(composer.style.flexShrink).toBe("1");
+  expect(send.disabled).toBe(false);
+  const padding = (element: HTMLElement) => parseFloat(element.style.paddingTop) + parseFloat(element.style.paddingBottom);
+  const chips = document.getElementById("chips");
+  const chipHeight = chips && !toolbar.contains(chips) ? 32 + padding(chips.parentElement!) : 0;
+  const controls = 32 + padding(toolbar);
+  const single = card.style.flexDirection === "row";
+  const fixed = padding(composer) + 2 + chipHeight + (single ? 0 : controls);
+  const minimum = parseFloat(editor.style.minHeight);
+  const reserved = parseFloat(history.style.minHeight);
+  const natural = Math.min(parseFloat(editor.style.maxHeight), Math.max(minimum, editor.value.split("\n").length * 20));
+  const line = Math.min(natural, available - fixed - reserved);
+  expect(line).toBeGreaterThanOrEqual(minimum);
+  if (single) expect(line).toBeGreaterThanOrEqual(controls);
+  return available - fixed - line;
+}
+
+function scrollAt(height: number, y: number, content = 2000) {
+  list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: content }, layoutMeasurement: { height } } });
+}
+
+it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport during edits, IME frames and split resize", async screen => {
+  const comment = screen === "comment";
+  const tab = screen === "agent";
+  const route = () => {
+    if (comment) return createElement(IssueDetail);
+    if (tab) return createElement(ChatTab);
+    if (screen === "lead") return createElement(ProjectDetail);
+    return createElement(IssueChat);
+  };
+  if (screen === "side") {
+    await openIssue();
+    await composeWithChips();
+    await act(async () => document.getElementById("composer.send")!.click());
+  } else {
+    await render(route());
+  }
+  const measureScreen = async (bottom: number) => {
+    if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
+    return measure(bottom, tab ? frame.top : 0);
+  };
+  const outer = document.getElementById("keyboard")!.parentElement!;
+  const bottom = tab ? 72 : parseFloat(outer.style.paddingBottom);
+  if (!tab) expect(bottom).toBe(frame.safe);
+  let container = await measureScreen(bottom);
+  const closed = await keyboard(0, container);
+  expect(closed).toBe(frame.height - frame.top - bottom);
+  const pill = comment ? "comments.composer_pill" : "composer.message";
+  await act(async () => document.getElementById(pill)!.click());
+  await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  const editor = document.querySelector("textarea")!;
+  expect(document.activeElement).toBe(editor);
+  await act(async () => host.typeText("first"));
+  const scroll = document.getElementById("history")!;
+  expect(scroll.querySelectorAll("article")).toHaveLength(comment ? 5 : 12);
+  if (comment) expect(scroll.textContent).toContain(issue.description);
+  const last = comment ? "Comment 4" : "hello 11";
+  expect(scroll.textContent).toContain(last);
+  // The project header is fixed only in standard mode.
+  const fixed = screen === "lead" ? 52 + 37 : 0;
+  let height = listHeight(closed - fixed);
+  list.onLayout(layoutEvent(height));
+  list.onContentSizeChange(360, 2000);
+  scrollAt(height, 2000 - height);
+  const draft = "first\nsecond\n".repeat(14) + "last line";
+  await act(async () => host.typeText(draft));
+  const multiline = listHeight(closed - fixed);
+  expect(multiline).toBeLessThan(height);
+  list.onLayout(layoutEvent(multiline));
+  expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  height = multiline;
+  await act(async () => document.getElementById("composer.upload_file")!.click());
+  await act(async () => {
+    const scope = Object.keys(useChatDraftsStore.getState().drafts)[0];
+    useMentionDraftStore.getState().toggle({ type: "issue", name: "EX-2", id: "other" }, scope);
+  });
+  const withChips = listHeight(closed - fixed);
+  expect(withChips).toBeLessThan(height);
+  list.onLayout(layoutEvent(withChips));
+  height = withChips;
+  const resize = (available: number) => {
+    const next = listHeight(available);
+    expect(next).toBeGreaterThan(0);
+    scrollToEnd.mockClear();
+    list.onLayout(layoutEvent(next));
+    expect(scrollToEnd).toHaveBeenCalledTimes(next < height ? 1 : 0);
+    height = next;
+    scrollAt(next, 2000 - next);
+    expect(document.getElementById("history")).toBe(scroll);
+    expect(scroll.textContent).toContain(last);
+    expect(document.querySelector("textarea")).toBe(editor);
+    expect(editor.value).toBe(draft);
+    expect(document.getElementById("chips")?.textContent).toContain("EX-2");
+    expect(document.getElementById("chips")?.textContent).toContain("a.txt");
+  };
+  if (tab) container = await measureScreen(0);
+  for (const handler of handlers) handler.onStart({ height: 320, progress: 1 });
+  for (const progress of [0.125, 0.5, 0.875]) {
+    for (const handler of handlers) handler.onMove({ height: 320 * progress, progress });
+    const remaining = container - animatedPadding().paddingBottom;
+    expect(remaining).toBe(container - progress * (320 - (tab ? 0 : bottom)));
+    await act(async () => measureContent!(layoutEvent(remaining)));
+    const fixedTabs = screen === "lead" && !scroll.contains(document.getElementById("tabs")) ? 52 : 0;
+    const fixedHeader = screen === "lead" && !scroll.textContent?.includes("chat.private") ? 37 : 0;
+    resize(remaining - fixedTabs - fixedHeader);
+  }
+  for (const ime of [320, 384, 410, 350]) {
+    const remaining = await keyboard(ime, container);
+    expect(remaining).toBe(frame.height - frame.top - ime);
+    resize(remaining);
+  }
+  Object.assign(frame, { height: 520, top: 72, origin: 136, safe: 16 });
+  await render(route());
+  container = await measureScreen(tab ? 0 : frame.safe);
+  expect(container - animatedPadding().paddingBottom).toBe(98);
+  await act(async () => measureContent!(layoutEvent(container - animatedPadding().paddingBottom)));
+  resize(98);
+  expect(await keyboard(350, await measureScreen(350))).toBe(98);
+  expect(position).not.toHaveBeenCalled();
+  const restored = await keyboard(0, await measureScreen(tab ? 58 : frame.safe));
+  expect(restored).toBe(tab ? 390 : 432);
+  resize(restored - fixed);
+  // Reading older content must survive a resize and asynchronous row growth.
+  scrollAt(height, 120);
+  scrollToEnd.mockClear();
+  list.onContentSizeChange(360, 2070);
+  list.onLayout(layoutEvent(height - 40));
+  expect(scrollToEnd).not.toHaveBeenCalled();
+  if (comment) {
+    await act(async () => useReplyTargetStore.getState().setTarget({ commentId: "c4", actorName: "Author", preview: last }));
+    expect(document.getElementById("chips")?.textContent).not.toContain("composer.replying_to");
+    const short = await keyboard(375, await measureScreen(frame.safe));
+    expect(listHeight(short)).toBeGreaterThan(0);
+    expect(document.getElementById("chips")?.textContent).toContain("composer.replying_to");
+    await act(async () => document.getElementById("composer.send")!.click());
+    expect(createComment).toHaveBeenCalledWith({
+      content: expect.stringContaining(draft), parentId: "c4", attachmentIds: ["file"],
+    });
+    expect(createComment.mock.calls[0][0].content).toContain("mention://issue/other");
+  }
+  await render(null);
+  expect(handlers.size).toBe(0);
+  if (screen === "side") await openIssue();
+  else await render(route());
+  expect(await keyboard(0, await measureScreen(tab ? 58 : frame.safe))).toBe(restored);
+  expect(await keyboard(320, await measureScreen(tab ? 0 : frame.safe))).toBe(128);
+});
+
+it("follows a previously fitting timeline and ignores scroll events from a pending resize", async () => {
+  await render(createElement(IssueDetail));
+  list.onLayout(layoutEvent(420));
+  list.onContentSizeChange(360, 380);
+  list.onLayout(layoutEvent(280));
+  expect(scrollToEnd).toHaveBeenCalledTimes(1);
+  scrollAt(280, 100, 380);
+  scrollAt(200, 100, 380);
+  list.onLayout(layoutEvent(200));
+  expect(scrollToEnd).toHaveBeenCalledTimes(2);
+  list.onContentSizeChange(360, 800);
+  list.onLayout(layoutEvent(180));
+  expect(scrollToEnd).toHaveBeenCalledTimes(2);
 });
