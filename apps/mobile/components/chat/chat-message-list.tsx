@@ -119,7 +119,7 @@ export function ChatMessageList({
   const lastId = messages.at(-1)?.id;
   const lastQueued = queuedMessages.at(-1)?.task_id;
   const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
-  const { listRef, viewport, followAppend } = useListViewport<ChatMessage>(
+  const { listRef, viewport, followAppend, trackConfirmation } = useListViewport<ChatMessage>(
     messages[0]?.chat_session_id, layout, rowsKey, true, messages,
   );
   // A server snapshot can acknowledge the optimistic tail and append a
@@ -128,17 +128,28 @@ export function ChatMessageList({
   useLayoutEffect(() => {
     const prior = previous.current;
     previous.current = { messages, lastQueued, queueSize: queuedMessages.length };
-    const oldLast = prior.messages.at(-1)?.id;
+    const oldTail = prior.messages.at(-1);
     if (lastQueued !== prior.lastQueued && queuedMessages.length > prior.queueSize) {
       followAppend();
-    } else if (oldLast && lastId && lastId !== oldLast) {
-      const first = messages.findIndex(message => message.id === prior.messages[0].id);
-      if (messages.length - Math.max(0, first) > prior.messages.length ||
-          messages.some(message => message.id === oldLast)) {
-        followAppend();
-      }
+      return;
     }
-  }, [messages, lastId, queuedMessages.length, lastQueued, followAppend]);
+    if (!oldTail || !lastId || lastId === oldTail.id) return;
+
+    // reconcileAcceptedChatSend replaces the optimistic ID in place.
+    const index = messages.length - 1;
+    const confirmed = oldTail.id.startsWith("optimistic-") && !lastId.startsWith("optimistic-") &&
+      prior.messages.length === messages.length && oldTail.content === messages[index].content &&
+      messages.every((message, i) => i === index || message.id === prior.messages[i].id);
+    if (confirmed) {
+      trackConfirmation(index);
+      return;
+    }
+    const first = messages.findIndex(message => message.id === prior.messages[0].id);
+    if (messages.length - Math.max(0, first) > prior.messages.length ||
+        messages.some(message => message.id === oldTail.id)) {
+      followAppend();
+    }
+  }, [messages, lastId, queuedMessages.length, lastQueued, followAppend, trackConfirmation]);
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.

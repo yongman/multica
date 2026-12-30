@@ -115,7 +115,7 @@ function withIssueReference(content: string, issue: ChatIssue) {
 
 export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerHeight?: number }) {
   const insets = useSafeAreaInsets();
-  const { layout, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
   const adaptive = !!issue || Platform.OS === "android";
   const qc = useQueryClient();
   const { t } = useT("chat");
@@ -759,7 +759,7 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"
       >
-        {adaptive ? <View className="flex-1" onLayout={measureContent}>{content}</View> : content}
+        {adaptive ? <View ref={contentRef} className="flex-1" onLayout={measureContent}>{content}</View> : content}
       </KeyboardAvoidingView>
 
       <AgentPickerSheet

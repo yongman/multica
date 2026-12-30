@@ -2,24 +2,45 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import type { FlashListRef } from "@shopify/flash-list";
 
+type WidthSource = "layout" | "content";
+
 function initialMetrics() {
   return {
     height: 0, width: 0, content: 0, contentWidth: 0, offset: 0,
     hidden: false, pinned: false, reflow: false, rowsChanged: false,
-    widthSource: null as "layout" | "content" | null,
-    confirmedTail: null as { index: number; height: number } | null,
+    gutter: 0,
+    pendingWidths: new Map<number, { source: WidthSource; follow: boolean }>(),
+    confirmedTail: null as { index: number; bottom: number } | null,
   };
 }
 
-// Layout and content widths can differ by the list gutters. Only the first
-// observation starts a resize. A late counterpart must respect cancellation.
-function observeWidth(state: ReturnType<typeof initialMetrics>, source: "layout" | "content") {
-  if (state.widthSource && state.widthSource !== source) {
-    state.widthSource = null;
+type Metrics = ReturnType<typeof initialMetrics>;
+
+function cancelResize(state: Metrics) {
+  state.reflow = false;
+  for (const pending of state.pendingWidths.values()) pending.follow = false;
+}
+
+// Several outer layouts may arrive before any of their content measurements
+// (or vice versa). Pair them in outer coordinates using the last settled gap.
+function observeWidth(state: Metrics, source: WidthSource, width: number) {
+  const pending = state.pendingWidths;
+  if (!pending.size) state.gutter = state.width && state.contentWidth ? state.width - state.contentWidth : 0;
+  const outer = Math.round(source === "layout" ? width : width + state.gutter);
+  const first = pending.get(outer);
+  if (first && first.source !== source) {
+    pending.delete(outer);
+    if (source === "content") state.reflow = first.follow;
+    // The native event stream may coalesce intermediate widths. Once both
+    // sides reach the same width, older unmatched entries are obsolete.
+    const other = source === "content" ? state.width : state.contentWidth + state.gutter;
+    if (outer === Math.round(other)) pending.clear();
     return;
   }
-  state.widthSource = source;
-  state.reflow = state.pinned && !state.rowsChanged;
+  // A previous data commit may have coalesced into a row of the same
+  // height, with no content callback. Start from the current pin.
+  pending.set(outer, { source, follow: state.pinned });
+  state.reflow = state.pinned;
 }
 
 /** Keep the last visible anchor while Android resizes the list. Only a chat
@@ -39,28 +60,29 @@ export function useListViewport<Item>(
 
   // Keep a width reflow pinned across all card measurements for this
   // snapshot. A new thread, fold or edit ends the timeline resize policy.
-  const previous = useRef({ rowsKey, layout, count: data?.length });
+  const previous = useRef({ rowsKey, layout });
   useLayoutEffect(() => {
     const state = metrics.current;
     const prior = previous.current;
-    previous.current = { rowsKey, layout, count: data?.length };
+    previous.current = { rowsKey, layout };
     // Scope suppression to the structural update. An equal-size ID change
     // emits no size callback, but the next data revision can grow normally.
     state.rowsChanged = prior.rowsKey !== rowsKey && state.content > 0;
+    cancelResize(state);
     state.reflow = !state.rowsChanged && state.pinned && prior.layout !== layout;
     state.confirmedTail = null;
-    // A same-height ID confirmation produces no ScrollView size event.
-    // Capture the committed row height so child-only image layout can grow
-    // later without a new messages array or a timer.
-    if (followGrowth && state.rowsChanged && data?.length && data.length === prior.count) {
-      const index = data.length - 1;
-      const row = listRef.current?.getLayout?.(index);
-      if (row) state.confirmedTail = { index, height: row.height };
-    }
-  }, [layout, rowsKey, data, followGrowth]);
+  }, [layout, rowsKey, data]);
+
+  // Images in earlier cells can move the last row without resizing it.
+  const trackConfirmation = useCallback((index: number) => {
+    const state = metrics.current;
+    if (!state.pinned || !state.rowsChanged) return;
+    const row = listRef.current?.getLayout?.(index);
+    if (row) state.confirmedTail = { index, bottom: row.y + row.height };
+  }, []);
 
   const cancelReflow = useCallback(() => {
-    metrics.current.reflow = false;
+    cancelResize(metrics.current);
   }, []);
 
   const onContentSizeChange = useCallback((width: number, height: number) => {
@@ -70,13 +92,14 @@ export function useListViewport<Item>(
     // Compare like measurements. A split resize can deliver the rewrapped
     // content before the outer layout, and FlashList has its own gutters.
     if (state.contentWidth > 0 && width > 0 && width !== state.contentWidth) {
-      observeWidth(state, "content");
+      observeWidth(state, "content", width);
     }
     const tail = state.confirmedTail;
-    const tailGrew = tail && (listRef.current?.getLayout(tail.index)?.height ?? 0) > tail.height;
+    const row = tail && listRef.current?.getLayout(tail.index);
+    const tailGrew = tail && row && row.y + row.height > tail.bottom;
     const follow = state.reflow || (followGrowth && (!state.rowsChanged || tailGrew) && height > state.content);
     state.confirmedTail = null;
-    state.contentWidth = width;
+    if (width > 0) state.contentWidth = width;
     state.content = height;
     state.rowsChanged = false;
     if (state.hidden) return;
@@ -96,7 +119,7 @@ export function useListViewport<Item>(
     state.content = contentSize.height;
     if (!state.contentWidth) state.contentWidth = contentSize.width;
     state.pinned = state.offset + state.height >= state.content - 1;
-    if (!state.pinned) state.reflow = false;
+    if (!state.pinned) cancelResize(state);
   }, []);
   const onLayout = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const next = nativeEvent.layout.height;
@@ -107,9 +130,9 @@ export function useListViewport<Item>(
     }
     const width = nativeEvent.layout.width;
     if (width > 0 && state.width > 0 && width !== state.width) {
-      observeWidth(state, "layout");
+      observeWidth(state, "layout", width);
     }
-    state.width = width;
+    if (width > 0) state.width = width;
     const end = Math.max(0, state.content - next);
     if (state.pinned && end > 0 && (state.hidden || next < state.height)) {
       // The native end includes headers, footers and padding. FlashList's
@@ -130,5 +153,5 @@ export function useListViewport<Item>(
     }
   }, []);
   const viewport = Platform.OS === "android" ? { onLayout, onContentSizeChange, onScroll } : {};
-  return { listRef, viewport, followAppend, cancelReflow };
+  return { listRef, viewport, followAppend, cancelReflow, trackConfirmation };
 }

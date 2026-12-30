@@ -31,7 +31,8 @@ function history(session: string) {
 const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
 const createComment = vi.fn();
 const scrollToEnd = vi.fn();
-const getLayout = vi.fn<() => { height: number } | undefined>();
+const getLayout = vi.fn<() => { y: number; height: number } | undefined>();
+const measureInner = vi.fn<(receive: (x: number, y: number, width: number, height: number) => void) => void>();
 const dismissKeyboard = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
@@ -134,7 +135,8 @@ vi.doMock("react-native-keyboard-controller", async () => {
 });
 vi.doMock("react-native", () => ({
   Platform: { OS: "android" },
-  View: ({ children, style, className, onLayout }: Box) => {
+  View: function TestView({ ref, children, style, className, onLayout }: Box & { ref?: Ref<unknown> }) {
+    useImperativeHandle(ref, () => ({ measure: measureInner }));
     if (onLayout && className === "flex-1") measureContent = onLayout;
     else if (onLayout) measureTabs = onLayout;
     const flatStyle = Array.isArray(style) ? Object.assign({}, ...style) : style;
@@ -264,6 +266,7 @@ beforeEach(() => {
   navigate.mockReset();
   position.mockReset();
   getLayout.mockReset();
+  measureInner.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
   stackHidden = false;
@@ -874,23 +877,72 @@ it.each(["offline", "unstable"] as const)("fits the queued line, caption and %s 
   expect(90 - 32 - tail).toBeGreaterThanOrEqual(20);
 });
 
-it.each(["new data", "image layout", "unchanged row"])("handles %s after a size-neutral ID confirmation", async update => {
+it.each(["new data", "image layout", "earlier image", "unchanged row", "replacement"])("handles %s across a tail ID change", async update => {
   const { ChatMessageList } = await import("@/components/chat/chat-message-list");
   const draw = (id: string, content: string) => render(createElement(ChatMessageList, {
     messages: [{ id, content, chat_session_id: "chat", role: "user", task_id: null, created_at: "2026-01-01" }],
     loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(),
   }));
-  await draw("pending", "original");
+  await draw(update === "replacement" ? "previous" : "optimistic-1", "original");
   list.onLayout(layoutEvent(160));
   list.onContentSizeChange(360, 2028);
   scrollAt(160, 1868, 2028);
-  getLayout.mockReturnValue({ height: 100 });
+  getLayout.mockReturnValue({ y: 1900, height: 100 });
   await draw("confirmed", "original");
   expect(scrollToEnd).not.toHaveBeenCalled();
   if (update === "new data") await draw("confirmed", "longer message".repeat(20));
-  if (update === "image layout") getLayout.mockReturnValue({ height: 200 });
+  if (update === "image layout") getLayout.mockReturnValue({ y: 1900, height: 200 });
+  if (update === "earlier image" || update === "replacement") getLayout.mockReturnValue({ y: 2000, height: 100 });
   list.onContentSizeChange(360, 2128);
-  expect(scrollToEnd.mock.calls).toEqual(update === "unchanged row" ? [] : [[{ animated: false }]]);
+  const follow = update !== "unchanged row" && update !== "replacement";
+  expect(scrollToEnd.mock.calls).toEqual(follow ? [[{ animated: false }]] : []);
+});
+
+it.each(["same window", "shorter split", "larger inset", "newer layout"])("restores the Lead draft on focus with %s", async change => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  try {
+    if (change === "larger inset") frame.height = 368;
+    await render(createElement(ProjectDetail));
+    await act(async () => measureTabs(layoutEvent(52)));
+    const container = await measure(frame.safe);
+    const draft = await composeWithChips();
+    const ime = frame.height - frame.top - 44;
+    await keyboard(ime, container);
+    await applyHeaderChange("lead", true, ime);
+    const editor = document.querySelector("textarea")!;
+    const scrollingTabs = () => !!document.querySelector("#history #tabs");
+    expect(editor.style.maxHeight).toBe("32px");
+    expect(scrollingTabs()).toBe(true);
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await render(createElement(ProjectDetail));
+    keyboardEventsOnly(0);
+    if (change === "larger inset") frame.safe = 56;
+    focused.mockReturnValue(true);
+    await render(createElement(ProjectDetail));
+    // No fresh layout or native measurement has arrived.
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(scrollingTabs()).toBe(change === "larger inset");
+    expect(measureInner).toHaveBeenCalledOnce();
+    const [receive] = measureInner.mock.lastCall!;
+    if (change === "shorter split") {
+      await act(async () => measureTabs(layoutEvent(74)));
+      await act(async () => receive(0, 0, 250, 240));
+      expect(scrollingTabs()).toBe(true);
+      expect(editor.style.maxHeight).toBe("140px");
+    }
+    if (change === "newer layout") {
+      await act(async () => measureContent!(layoutEvent(120)));
+      await act(async () => receive(0, 0, 360, 456));
+      expect(editor.style.maxHeight).toBe("32px");
+      expect(scrollingTabs()).toBe(true);
+    }
+    expect(editor.value).toBe(draft);
+    expect(document.getElementById("chips")!.textContent).toContain("EX-2");
+    expect(document.getElementById("chips")!.textContent).toContain("a.txt");
+  } finally {
+    focused.mockRestore();
+  }
 });
 
 it.each(["comment", "agent"].flatMap(screen =>
@@ -920,7 +972,33 @@ it.each(["comment", "agent"].flatMap(screen =>
   }
 });
 
-it.each(["prepend", "expand before measurement", "expand after measurement"])(
+it.each(["layout", "content"])("starts a fresh split after an equal-height activity merge, %s first", async first => {
+  const { TimelineList } = await import("@/components/issue/timeline-list");
+  const activity = {
+    type: "activity" as const, action: "task_completed", actor_type: "agent", actor_id: "one",
+    created_at: "2026-01-06T00:00:00Z", id: "a1",
+  };
+  const draw = (entries: typeof activity[]) => render(createElement(TimelineList, {
+    issue, entries, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+  }));
+  const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+  await draw([activity]);
+  resize(360);
+  list.onContentSizeChange(328, 2000);
+  scrollAt(160, 1840);
+  await draw([activity, { ...activity, id: "a2" }]);
+  expect(list.data).toHaveLength(1);
+  expect(scrollToEnd).not.toHaveBeenCalled();
+  if (first === "layout") resize(250);
+  list.onContentSizeChange(218, 2020);
+  if (first === "content") resize(250);
+  expect(scrollToEnd).toHaveBeenCalledOnce();
+  scrollAt(160, 1860, 2020);
+  list.onContentSizeChange(218, 2120);
+  expect(scrollToEnd).toHaveBeenCalledTimes(2);
+});
+
+it.each(["prepend", "expand before measurement", "expand after measurement", "two layouts"])(
   "cancels a pending comment reflow on %s", async change => {
     const { TimelineList } = await import("@/components/issue/timeline-list");
     const entries = comments.map(entry => ({
@@ -935,7 +1013,13 @@ it.each(["prepend", "expand before measurement", "expand after measurement"])(
     resize(360);
     list.onContentSizeChange(328, 2000);
     scrollAt(160, 1840);
+    if (change === "two layouts") resize(300);
     resize(250);
+    if (change === "two layouts") {
+      list.onContentSizeChange(268, 2020);
+      expect(scrollToEnd).toHaveBeenCalledOnce();
+      scrollAt(160, 1860, 2020);
+    }
     if (change === "expand after measurement") {
       list.onContentSizeChange(218, 2120);
       expect(scrollToEnd).toHaveBeenCalledOnce();

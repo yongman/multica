@@ -72,7 +72,7 @@ export default function IssueDetail() {
   const timeline = useQuery(issueTimelineOptions(wsId, id));
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
-  const { layout, measureContent, keyboardStyle } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
   const android = Platform.OS === "android";
   const timelineRef = useRef<TimelineHandle>(null);
   const openedID = detail.data?.id;
@@ -249,7 +249,7 @@ export default function IssueDetail() {
   }), [identifier, hasIssue, id, guest, t]);
 
   const content = issue && (
-    <View className="flex-1" onLayout={android ? measureContent : undefined}>
+    <View ref={contentRef} className="flex-1" onLayout={android ? measureContent : undefined}>
       <View className="flex-1" style={android ? { minHeight: layout.historyHeight, overflow: "hidden" } : undefined}>
         <ActorAvatarProvider key={`${wsId}:${issue.id}`}>
           <TimelineList
@@ -292,7 +292,7 @@ export default function IssueDetail() {
         </View>
       ) : android ? (
         <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
-          <KeyboardAvoidingView className="flex-1" style={keyboardStyle} keyboardVerticalOffset={headerHeight}>
+          <KeyboardAvoidingView className="flex-1" style={keyboardStyle} onLayout={measureHeader} keyboardVerticalOffset={headerHeight}>
             {content}
           </KeyboardAvoidingView>
         </View>
