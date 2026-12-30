@@ -72,7 +72,7 @@ export default function IssueDetail() {
   const timeline = useQuery(issueTimelineOptions(wsId, id));
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
-  const { layout, measureContent } = useChatLayout();
+  const { layout, measureContent, keyboardStyle } = useChatLayout(headerHeight);
   const android = Platform.OS === "android";
   const timelineRef = useRef<TimelineHandle>(null);
   const openedID = detail.data?.id;
@@ -292,7 +292,7 @@ export default function IssueDetail() {
         </View>
       ) : android ? (
         <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
-          <KeyboardAvoidingView className="flex-1" keyboardVerticalOffset={headerHeight}>
+          <KeyboardAvoidingView className="flex-1" style={keyboardStyle} keyboardVerticalOffset={headerHeight}>
             {content}
           </KeyboardAvoidingView>
         </View>

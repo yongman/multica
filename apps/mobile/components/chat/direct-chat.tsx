@@ -115,7 +115,7 @@ function withIssueReference(content: string, issue: ChatIssue) {
 
 export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerHeight?: number }) {
   const insets = useSafeAreaInsets();
-  const { layout, measureContent } = useChatLayout();
+  const { layout, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
   const adaptive = !!issue || Platform.OS === "android";
   const qc = useQueryClient();
   const { t } = useT("chat");
@@ -643,12 +643,15 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
   }
 
   const notice = runtimeBound ? (
-    <OfflineBanner agentName={currentAgent?.name} availability={presenceAvailability} />
+    <OfflineBanner compact={layout.composer !== "standard"} agentName={currentAgent?.name} availability={presenceAvailability} />
   ) : currentAgent ? (
     <RuntimeRequiredBanner agentName={currentAgent.name} />
   ) : null;
   // A fixed notice can consume the entire transcript in compact layouts.
   const scrollNotice = adaptive && layout.composer !== "standard";
+  // The standard transcript needs 78dp for a timed paragraph and its
+  // trailing space, plus the fixed 34dp connection notice.
+  const historyHeight = layout.composer === "standard" ? 78 + 34 : layout.historyHeight;
   const history = (
     <>
       <ChatMessageList
@@ -674,7 +677,7 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
   const content = (
     <>
       {adaptive ? (
-        <View style={{ flex: 1, minHeight: layout.historyHeight, overflow: "hidden" }}>
+        <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>
           {history}
         </View>
       ) : history}
@@ -714,7 +717,7 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
             );
           },
         }} />
-      ) : (
+      ) : hideHeader ? null : (
         <Header
           center={
             <ChatTitleButton
@@ -750,6 +753,8 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
       <KeyboardAvoidingView
         // Add only the native header to the local layout. Android's automatic
         // offset also counts the window's position on the display in split view.
+        style={keyboardStyle}
+        onLayout={measureHeader}
         keyboardVerticalOffset={headerHeight}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1"

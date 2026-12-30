@@ -19,6 +19,7 @@ import { Text } from "@/components/ui/text";
 import { useT } from "@/lib/i18n";
 
 interface Props {
+  compact?: boolean;
   /** Display name for the copy. */
   agentName?: string;
   /**
@@ -29,14 +30,15 @@ interface Props {
   availability: AgentAvailability | undefined;
 }
 
-export function OfflineBanner({ agentName, availability }: Props) {
+export function OfflineBanner({ agentName, availability, compact }: Props) {
   const { t } = useT("chat");
   if (availability !== "offline" && availability !== "unstable") return null;
   const name = agentName?.trim() || t("title.this_agent");
 
+  const spacing = compact ? "py-0.5" : "mx-3 mb-1.5 py-1.5";
   if (availability === "unstable") {
     return (
-      <View className="mx-3 mb-1.5 flex-row items-center gap-1.5 rounded-md bg-warning/15 px-2.5 py-1.5">
+      <View className={`flex-row items-center gap-1.5 rounded-md bg-warning/15 px-2.5 ${spacing}`}>
         <Ionicons name="alert-circle-outline" size={14} color="#a16207" />
         <Text
           className="flex-1 text-xs text-warning"
@@ -49,7 +51,7 @@ export function OfflineBanner({ agentName, availability }: Props) {
   }
 
   return (
-    <View className="mx-3 mb-1.5 flex-row items-center gap-1.5 rounded-md bg-muted px-2.5 py-1.5">
+    <View className={`flex-row items-center gap-1.5 rounded-md bg-muted px-2.5 ${spacing}`}>
       <Ionicons name="cloud-offline-outline" size={14} color="#71717a" />
       <Text
         className="flex-1 text-xs text-muted-foreground"

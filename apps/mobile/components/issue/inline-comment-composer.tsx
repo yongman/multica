@@ -35,20 +35,15 @@ export function InlineCommentComposer({ issueId, layout }: { issueId: string; la
       content: string;
       attachmentIds: string[];
     }) => {
-      try {
-        await createComment.mutateAsync({
-          content,
-          parentId: replyTarget?.commentId,
-          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
-        });
-      } catch (err) {
-        // Rethrow so MessageComposer's catch path restores text + chips.
-        // The optimistic timeline row stays with its inline
-        // Failed · Retry · Discard affordance.
-        throw err;
-      }
+      // Rejections propagate to MessageComposer to restore the draft.
+      await createComment.mutateAsync({
+        content,
+        parentId: replyTarget?.commentId,
+        attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+      });
+      if (replyTarget && useReplyTargetStore.getState().target === replyTarget) clearReplyTarget();
     },
-    [createComment, replyTarget],
+    [createComment, replyTarget, clearReplyTarget],
   );
 
   return (
@@ -64,16 +59,9 @@ export function InlineCommentComposer({ issueId, layout }: { issueId: string; la
       placeholder={t("comments.composer_placeholder")}
       pillLabel={t("comments.composer_pill")}
       pillIcon="chatbubble-ellipses-outline"
-      replyTarget={
-        replyTarget
-          ? {
-              actorName: replyTarget.actorName,
-              preview: replyTarget.preview,
-            }
-          : null
-      }
+      replyTarget={replyTarget}
       onClearReplyTarget={clearReplyTarget}
-      expandTrigger={replyTarget?.commentId ?? null}
+      expandTrigger={replyTarget}
     />
   );
 }

@@ -104,13 +104,14 @@ function findButton(node: ReactNode, label: string) {
   )!;
 }
 
-function renderComposer(disabled = false) {
+function renderComposer(disabled = false, replyTarget?: { actorName: string; preview: string }) {
   const onClearReplyTarget = vi.fn();
   const tree = MessageComposer({
     onSubmit: async () => {},
     mentionPickerPath: "/select-workspace",
     manageKeyboard: false,
     disabled,
+    replyTarget,
     onClearReplyTarget,
   });
   const input = findElement<{
@@ -171,6 +172,15 @@ it("keeps an empty composer expanded and resumes focus after each mention picker
   input.props.onBlur();
   vi.advanceTimersByTime(80);
   expect(hooks.setters[0]).toHaveBeenCalledWith(false);
+});
+
+it("keeps the selected reply expanded on blur before typing", () => {
+  vi.useFakeTimers();
+  const { input, onClearReplyTarget } = renderComposer(false, { actorName: "Author", preview: "Comment" });
+  input.props.onBlur();
+  vi.advanceTimersByTime(80);
+  expect(hooks.setters[0]).not.toHaveBeenCalledWith(false);
+  expect(onClearReplyTarget).not.toHaveBeenCalled();
 });
 
 it("cancels pending focus if the composer leaves before the next frame", () => {

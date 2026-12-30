@@ -28,7 +28,7 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: Container }));
 vi.mock("expo-router/react-navigation", () => ({ useHeaderHeight: () => 0 }));
 vi.mock("expo-router", () => ({
-  router: {}, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
+  useNavigation: () => ({}), router: {}, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
   useLocalSearchParams: () => ({ workspace: "test", id: host.issueId }),
 }));
 vi.mock("@/components/ui/button", () => ({ Button }));

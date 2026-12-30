@@ -19,9 +19,13 @@ const comments = Array.from({ length: 5 }, (_, index) => ({
   id: `c${index}`, type: "comment", content: `Comment ${index}`, created_at: `2026-01-0${index + 1}`,
 }));
 let messageCount = 12;
+let timedReply = false;
 function history(session: string) {
   return Array.from({ length: messageCount }, (_, index) => ({
     id: `m${index}`, chat_session_id: session, role: "user", content: `hello ${index}`,
+    ...(timedReply && index === messageCount - 1 && {
+      role: "assistant", elapsed_ms: 3000, created_at: "2026-01-01T09:00:00Z",
+    }),
   }));
 }
 const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
@@ -31,7 +35,8 @@ const dismissKeyboard = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
 let availability = "online";
-type Layout = (event: { nativeEvent: { layout: { y: number; height: number } } }) => void;
+let stackHidden = false;
+type Layout = (event: { nativeEvent: { layout: { y: number; height: number; width?: number } } }) => void;
 type Event = { height: number; progress: number };
 type Handler = { onStart(event: Event): void; onMove(event: Event): void; onEnd(event: Event): void };
 const handlers = new Set<Handler>();
@@ -57,18 +62,24 @@ let list: ListProps;
 let animatedPadding: () => { paddingBottom: number };
 // The Android controller uses getLocationOnScreen, including the split's origin.
 const position = vi.fn(async () => ({ x: 0, y: frame.origin + frame.top }));
+const navigation = { isFocused: () => true, setOptions: vi.fn() };
 const navigate = vi.fn();
 const menu = vi.fn();
 
+vi.doMock("@/components/ui/header", () => ({ Header: () => createElement("header") }));
+vi.doMock("@/lib/i18n", () => ({ useLocale: () => "en", useT: () => ({ t: (key: string) => key }) }));
+vi.doMock("@/components/ui/text", () => ({
+  Text: ({ children, className }: Box) => createElement("span", { className }, children),
+}));
 vi.doUnmock("@/components/ui/keyboard-avoiding-view");
 vi.doUnmock("@/components/chat/agent-picker-sheet");
 vi.doUnmock("@/components/chat/offline-banner");
 vi.doMock("@/lib/use-agent-presence", () => ({ useAgentPresence: () => ({ availability }) }));
-vi.doMock("expo-router/react-navigation", () => ({ useHeaderHeight: () => frame.top }));
+vi.doMock("expo-router/react-navigation", () => ({ useHeaderHeight: () => stackHidden ? 0 : frame.top }));
 vi.doUnmock("@/components/issue/composer-attachment-row");
 vi.doMock("nativewind", () => ({ cssInterop: vi.fn() }));
 vi.doMock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ bottom: frame.safe }),
+  useSafeAreaInsets: () => ({ bottom: frame.safe, top: 24 }),
   SafeAreaView: ({ children, edges }: Box & { edges: string[] }) => createElement("div", {
     style: { paddingBottom: edges.includes("bottom") ? frame.safe : 0 },
   }, children),
@@ -95,7 +106,7 @@ vi.doMock("react-native-reanimated", () => ({
     View: ({ ref, children, onLayout, style }: Box & { ref: Ref<HTMLDivElement>; onLayout: Layout; style: [object, typeof animatedPadding] }) => {
       measureKeyboardView = onLayout;
       animatedPadding = style[1];
-      return createElement("div", { ref, id: "keyboard" }, children);
+      return createElement("div", { ref, id: "keyboard", style: style[0] }, children);
     },
   },
 }));
@@ -133,7 +144,7 @@ vi.doMock("react-native", () => ({
   Keyboard: { dismiss: dismissKeyboard }, Alert: { alert: vi.fn() }, ActivityIndicator: () => null,
 }));
 vi.doMock("expo-router", () => ({
-  router: { navigate }, useNavigation: () => ({ isFocused: () => true }),
+  router: { navigate }, useNavigation: () => navigation,
   Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() },
   useFocusEffect: vi.fn(), useIsFocused: () => true,
   useLocalSearchParams: () => navigate.mock.lastCall?.[0].params ?? { workspace: "test", id: issue.id, tab: "chat" },
@@ -235,7 +246,9 @@ beforeEach(() => {
   position.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
+  stackHidden = false;
   messageCount = 12;
+  timedReply = false;
   useWorkspaceStore.setState({ currentWorkspaceId: "test", currentWorkspaceSlug: "test" });
   useChatDraftsStore.setState(useChatDraftsStore.getInitialState());
   useMentionDraftStore.setState(useMentionDraftStore.getInitialState());
@@ -397,11 +410,11 @@ it.each(["offline", "unstable"])("scrolls the %s notice with starters and messag
         expect(viewport.style.flexGrow).toBe("1");
         expect(history.children).toHaveLength(1);
         expect(parseFloat(history.style.minHeight)).toBe(Math.min(72, remaining - 32));
-        // One banner line, 6dp padding on each side and 6dp bottom margin.
-        const banner = scroll.querySelector(".py-1\\.5");
+        // One banner line and 2dp padding on each side.
+        const banner = scroll.querySelector(".py-0\\.5");
         expect(banner?.textContent).toContain("banners.offline");
         if (populated) {
-          const aboveNotice = listHeight(remaining) - list.contentContainerStyle.paddingBottom - (16 + 12 + 6);
+          const aboveNotice = listHeight(remaining) - list.contentContainerStyle.paddingBottom - (16 + 4);
           expect(aboveNotice).toBeGreaterThanOrEqual(20 + 10);
         }
       } else {
@@ -483,6 +496,29 @@ function scrollAt(height: number, y: number, content = 2000) {
   list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: content }, layoutMeasurement: { height } } });
 }
 
+// The navigator and Yoga are native. Apply the header change requested by
+// the mounted route, then deliver the resulting local frame to the controller.
+async function applyHeaderChange(screen: string, hidden: boolean, ime: number) {
+  const tab = screen === "agent";
+  if (tab) {
+    expect(!!document.querySelector("header")).toBe(!hidden);
+  } else {
+    expect(navigation.setOptions).toHaveBeenLastCalledWith({ headerShown: !hidden });
+    stackHidden = hidden;
+    await render(createElement(screen === "comment" ? IssueDetail : screen === "lead" ? ProjectDetail : IssueChat));
+  }
+  const margin = parseFloat(document.getElementById("keyboard")!.style.marginTop) || 0;
+  expect(margin).toBe(hidden ? 24 : 0);
+  const top = hidden ? margin : frame.top;
+  const localY = tab ? top : margin;
+  const height = frame.height - top - (tab ? 0 : frame.safe);
+  await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: localY, height } } }));
+  const space = await keyboard(ime, height);
+  expect(space + top).toBe(frame.height - Math.max(ime, tab ? 0 : frame.safe));
+  expect(document.getElementById("keyboard")!.style.marginTop).toBe(hidden ? "24px" : "");
+  return space;
+}
+
 it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport during edits, IME frames and split resize", async screen => {
   const comment = screen === "comment";
   const tab = screen === "agent";
@@ -562,22 +598,22 @@ it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport duri
   // Body paragraphs use 24dp lines and 12dp spacing, compact ones 20dp and 0.
   const lastRow = scroll.querySelector("article:last-of-type")!;
   for (const space of [160, 152, 151, 100, 99, 64, 60, 44]) {
-    const remaining = await keyboard(frame.height - frame.top - space, container);
-    resize(remaining);
+    const ime = frame.height - frame.top - space;
+    const initial = await keyboard(ime, container);
+    resize(space < 90 ? await applyHeaderChange(screen, true, ime) : initial);
     const card = lastRow.querySelector(".border-2")!;
     const compact = card.querySelector("[data-compact]")?.getAttribute("data-compact") === "true";
     const bottom = card.classList.contains("pb-1") ? 4 : comment ? 12 : 8;
     const tail = list.contentContainerStyle.paddingBottom + bottom + 2 + (compact ? 0 : 12);
+    expect(height - tail).toBeGreaterThanOrEqual(compact ? 20 : 24);
     if (space === 44) {
-      expect(height).toBe(12);
       await act(async () => document.getElementById("composer.hide_keyboard")!.click());
       expect(dismissKeyboard).toHaveBeenCalled();
       expect(editor.value).toBe(draft);
-    } else {
-      expect(height - tail).toBeGreaterThanOrEqual(compact ? 20 : 24);
     }
   }
-  resize(await keyboard(0, container) - fixed);
+  await keyboard(0, container);
+  resize(await applyHeaderChange(screen, false, 0) - fixed);
   if (tab) container = await measureScreen(0);
   for (const handler of handlers) handler.onStart({ height: 320, progress: 1 });
   for (const progress of [0.125, 0.5, 0.875]) {
@@ -687,4 +723,76 @@ it.each([true, false])("keeps a pinned comment through card reflow (content firs
   list.onLayout(layoutEvent(72));
   if (!contentFirst) list.onContentSizeChange(360, 2024);
   expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+});
+
+it.each(["agent", "side", "lead"])("keeps the timed answer and connection notice readable in %s", async screen => {
+  timedReply = true;
+  availability = "offline";
+  frame.origin = 96;
+  const tab = screen === "agent";
+  if (tab) frame.top = 72;
+  if (screen === "side") {
+    await openIssue();
+    await composeWithChips();
+    await act(async () => document.getElementById("composer.send")!.click());
+  } else await render(createElement(tab ? ChatTab : ProjectDetail));
+  if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
+  const draft = await composeWithChips();
+  const editor = document.querySelector("textarea")!;
+  for (const status of ["offline", "unstable"]) {
+    availability = status;
+    await render(createElement(tab ? ChatTab : screen === "side" ? IssueChat : ProjectDetail));
+    const container = await measure(tab ? 0 : frame.safe, tab ? frame.top : 0);
+    for (const space of [99, 100, 160, 44]) {
+      const ime = frame.height - frame.top - space;
+      const initial = await keyboard(ime, container);
+      const available = space === 44 ? await applyHeaderChange(screen, true, ime) : initial;
+      const inner = listHeight(available);
+      list.onLayout(layoutEvent(inner));
+      const last = document.querySelector("#history article:last-of-type")!;
+      const paragraph = last.querySelector('[data-compact="true"]')!;
+      expect(paragraph.textContent).toContain("hello 11");
+      expect(paragraph.parentElement!.classList.contains("gap-0.5")).toBe(true);
+      const caption = last.querySelector(".text-xs")!;
+      expect(caption.textContent).toContain("elapsed.replied");
+      expect(caption.classList.contains("mt-1")).toBe(false);
+      const notice = last.nextElementSibling!;
+      expect(notice.textContent).toContain(status === "offline" ? "banners.offline" : "banners.offline_unstable");
+      expect(notice.classList.contains("py-0.5")).toBe(true);
+      expect(notice.classList.contains("mb-1.5")).toBe(false);
+      const tail = list.contentContainerStyle.paddingBottom + 2 + 16 + (16 + 4);
+      expect(inner - tail).toBeGreaterThanOrEqual(20);
+      expect(document.querySelector("textarea")).toBe(editor);
+      expect(editor.value).toBe(draft);
+    }
+    await keyboard(0, container);
+    await applyHeaderChange(screen, false, 0);
+  }
+});
+
+it.each(["comment", "agent"])("keeps the %s anchor when the width alone changes", async screen => {
+  await render(createElement(screen === "comment" ? IssueDetail : ChatTab));
+  const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { y: 0, height: 160, width } } });
+  for (const order of ["content-first", "layout-first", "user-scroll"]) {
+    resize(360);
+    list.onContentSizeChange(360, 2000);
+    scrollAt(160, 1840);
+    scrollToEnd.mockClear();
+    if (order !== "content-first") resize(250);
+    if (order === "user-scroll") scrollAt(160, 120);
+    list.onContentSizeChange(250, 2000);
+    list.onContentSizeChange(250, 2120);
+    if (order === "content-first") resize(250);
+    expect(scrollToEnd.mock.calls).toEqual(order === "user-scroll" ? [] : [[{ animated: false }]]);
+  }
+});
+
+it.each([1868, 120])("follows same-ID chat growth only while pinned at y=%i", async offset => {
+  await render(createElement(ChatTab));
+  list.onLayout(layoutEvent(160));
+  list.onContentSizeChange(360, 2028);
+  scrollAt(160, offset, 2028);
+  scrollAt(160, offset, 2128);
+  list.onContentSizeChange(360, 2128);
+  expect(scrollToEnd.mock.calls).toEqual(offset === 1868 ? [[{ animated: false }]] : []);
 });

@@ -126,10 +126,9 @@ interface Props {
   replyTarget?: MessageComposerReplyTarget | null;
   onClearReplyTarget?: () => void;
 
-  /** Composer enters "auto-expanded + focused" mode when this changes to
-   *  a truthy stable key. Comment uses it to react to long-press → reply
-   *  flow. Chat doesn't pass it. */
-  expandTrigger?: string | null;
+  /** A new reply selection or starter press expands and focuses the editor.
+   *  Keep the selection object stable until the next explicit action. */
+  expandTrigger?: string | MessageComposerReplyTarget | null;
 
   /** When `isSending` is true AND `renderStop` is provided, the trailing
    *  send button is replaced by whatever `renderStop` returns. Chat uses
@@ -200,7 +199,7 @@ export function MessageComposer({
   onChangeText: controlledOnChange,
   replyTarget = null,
   onClearReplyTarget,
-  expandTrigger,
+  expandTrigger = null,
   isSending = false,
   renderStop,
   allowSubmitWhileSending = false,
@@ -295,14 +294,10 @@ export function MessageComposer({
 
   // Auto-expand + focus when an `expandTrigger` changes. Comment uses
   // this to react to the long-press → reply flow setting a reply target.
-  const [triggerSeen, setTriggerSeen] = useState<string | null>(null);
-  if (
-    expandTrigger &&
-    triggerSeen !== expandTrigger &&
-    !disabled
-  ) {
+  const [triggerSeen, setTriggerSeen] = useState<Props["expandTrigger"]>(null);
+  if (triggerSeen !== expandTrigger && !disabled) {
     setTriggerSeen(expandTrigger);
-    setExpanded(true);
+    if (expandTrigger) setExpanded(true);
   }
   useEffect(() => {
     if (!expanded || !triggerSeen || disabled) return;
@@ -578,17 +573,16 @@ export function MessageComposer({
    *  trigger a collapse before its onPress runs. */
   const onBlur = useCallback(() => {
     setTimeout(() => {
-      if (mentionPickerOpen.current) return;
+      if (mentionPickerOpen.current || replyTarget) return;
       const empty =
         text.trim().length === 0 &&
         attachments.length === 0 &&
         mentions.length === 0;
       if (empty && !inputRef.current?.isFocused()) {
         setExpanded(false);
-        onClearReplyTarget?.();
       }
     }, 80);
-  }, [text, attachments.length, mentions.length, onClearReplyTarget]);
+  }, [text, attachments.length, mentions.length, replyTarget]);
 
   const compact = layout !== "standard";
   const singleRow = layout === "singleRow";
@@ -676,12 +670,11 @@ export function MessageComposer({
 
   const expandedContent = (
     <View
-      className="bg-background px-3 gap-2"
+      className={singleRow ? "bg-background px-1" : "bg-background px-3 gap-2"}
       style={{
         flexShrink: manageKeyboard ? 0 : 1,
         paddingTop: compact ? 0 : 8,
         paddingBottom: (manageKeyboard ? insets.bottom : 0) + (singleRow ? 0 : compact ? 2 : 4),
-        ...(singleRow && { paddingHorizontal: 4 }),
       }}
     >
       {!compact && replyTarget && (
@@ -741,22 +734,23 @@ export function MessageComposer({
           placeholderTextColor={theme.mutedForeground}
           multiline
           editable={!disabled}
-          className={compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
+          className={singleRow ? "px-1.5 py-0 text-base text-foreground"
+            : compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
           style={{
             flexShrink: 1,
             minHeight: singleRow ? 32 : 40,
             maxHeight: singleRow ? 32 : 140,
             textAlignVertical: singleRow ? "center" : "top",
-            ...(singleRow && { flex: 1, paddingHorizontal: 6, paddingVertical: 0 }),
+            ...(singleRow && { flex: 1 }),
           }}
         />
 
         <View
-          className="flex-row items-center px-2"
+          className={singleRow ? "flex-row items-center px-0" : "flex-row items-center px-2"}
           // Yoga resolves this against the actual card width, including in
           // split view. Only the secondary tools and chips scroll horizontally.
           style={singleRow
-            ? { width: "66%", paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 }
+            ? { width: "66%", paddingTop: 0, paddingBottom: 0 }
             : { paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
         >
           {!inlineAttachments && tools}

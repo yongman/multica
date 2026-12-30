@@ -117,19 +117,28 @@ export function ChatMessageList({
   );
 
   const lastId = messages.at(-1)?.id;
+  const lastQueued = queuedMessages.at(-1)?.task_id;
+  const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
   const { listRef, viewport, followAppend } = useListViewport<ChatMessage>(
-    messages[0]?.chat_session_id, layout, lastId,
+    messages[0]?.chat_session_id, layout, rowsKey, true,
   );
-  // FlashList's built-in threshold also fires as the viewport grows. Only
-  // follow additions after the previous tail, excluding prepends and retries.
-  const tail = useRef<string | undefined>(undefined);
+  // A server snapshot can acknowledge the optimistic tail and append a
+  // reply together. Discount older pages inserted before the previous head.
+  const previous = useRef({ messages, lastQueued, queueSize: queuedMessages.length });
   useLayoutEffect(() => {
-    const previous = tail.current;
-    tail.current = lastId;
-    if (previous && previous !== lastId && messages.some(message => message.id === previous)) {
+    const prior = previous.current;
+    previous.current = { messages, lastQueued, queueSize: queuedMessages.length };
+    const oldLast = prior.messages.at(-1)?.id;
+    if (lastQueued !== prior.lastQueued && queuedMessages.length > prior.queueSize) {
       followAppend();
+    } else if (oldLast && lastId && lastId !== oldLast) {
+      const first = messages.findIndex(message => message.id === prior.messages[0].id);
+      if (messages.length - Math.max(0, first) > prior.messages.length ||
+          messages.some(message => message.id === oldLast)) {
+        followAppend();
+      }
     }
-  }, [messages, lastId, followAppend]);
+  }, [messages, lastId, queuedMessages.length, lastQueued, followAppend]);
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.
@@ -212,7 +221,7 @@ export function ChatMessageList({
       renderItem={({ item }) => (
         <MessageRow
           message={item}
-          tight={layout === "singleRow" && item === messages.at(-1)}
+          tight={layout !== "standard" && item === messages.at(-1)}
           onSelectText={setSelection}
           onQuickAction={onQuickAction}
           quickActionsDisabled={quickActionsDisabled}
@@ -418,6 +427,7 @@ const MessageRow = memo(function MessageRow({
   return (
     <AssistantRow
       message={message}
+      tight={tight}
       isSelecting={isSelecting}
       longPress={longPress}
       onQuickAction={onQuickAction}
@@ -443,12 +453,14 @@ const MessageRow = memo(function MessageRow({
  */
 function AssistantRow({
   message,
+  tight,
   isSelecting,
   longPress,
   onQuickAction,
   quickActionsDisabled,
 }: {
   message: ChatMessage;
+  tight: boolean;
   isSelecting: boolean;
   longPress: ReturnType<typeof useChatMessageLongPress>;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
@@ -469,7 +481,7 @@ function AssistantRow({
   const isNoResponse = message.message_kind === "no_response";
   const { t } = useT("chat");
   const body = (
-    <View className="min-w-0 w-full gap-1.5">
+    <View className={tight ? "min-w-0 w-full gap-0.5" : "min-w-0 w-full gap-1.5"}>
       {timeline.length > 0 ? (
         <ChatTimeline items={timeline} />
       ) : null}
@@ -482,6 +494,7 @@ function AssistantRow({
           content={message.content}
           attachments={message.attachments}
           selectable={isSelecting}
+          compact={tight}
         />
       )}
       {/* Standalone attachment cards for anything not referenced inline. An
@@ -493,6 +506,7 @@ function AssistantRow({
         content={message.content}
       />
       <ReplyTimingCaption
+        tight={tight}
         variant={isNoResponse ? "finished" : "replied"}
         elapsedMs={message.elapsed_ms ?? null}
         createdAt={message.created_at}
@@ -591,10 +605,12 @@ function QuickActions({
 // the time. Mirrors web's MessageFooter caption in packages/views/chat/
 // components/chat-message-list.tsx.
 function ReplyTimingCaption({
+  tight,
   variant,
   elapsedMs,
   createdAt,
 }: {
+  tight?: boolean;
   variant: "replied" | "failed" | "finished";
   elapsedMs: number | null;
   createdAt: string;
@@ -615,7 +631,7 @@ function ReplyTimingCaption({
   if (timeLabel) parts.push(timeLabel);
   if (parts.length === 0) return null;
   return (
-    <Text className="text-xs text-muted-foreground/80 mt-1">
+    <Text className={cn("text-xs text-muted-foreground/80", !tight && "mt-1")} numberOfLines={tight ? 1 : undefined}>
       {parts.join(" · ")}
     </Text>
   );

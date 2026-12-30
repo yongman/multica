@@ -53,7 +53,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
   const headerHeight = useHeaderHeight();
-  const { layout, measureContent, measureTabs } = useChatLayout();
+  const { layout, measureContent, measureTabs, keyboardStyle } = useChatLayout(headerHeight);
   const { composer, scrollTabs, historyHeight } = layout;
   const compact = composer !== "standard";
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");
@@ -170,7 +170,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
     </>
   );
   const notice = !archived && allowed && (runtimeBound ? (
-    <OfflineBanner agentName={agent.name} availability={availability} />
+    <OfflineBanner compact={compact} agentName={agent.name} availability={availability} />
   ) : <RuntimeRequiredBanner agentName={agent.name} />);
   const older = history.hasNextPage ? (
     <Button variant="ghost" disabled={history.isFetching} onPress={() => void history.fetchNextPage()}>
@@ -199,7 +199,6 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
     <>
       {scrollTabs && tabStrip}
       {header}
-      {notice}
       {older}
       {empty && emptyState}
     </>
@@ -210,6 +209,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
       // The controller uses window height. Screen coordinates also include
       // the split window's origin and can arrive after the keyboard opens.
       behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={keyboardStyle}
       keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : headerHeight}
     >
       <View className="flex-1" onLayout={Platform.OS === "android" ? measureContent : undefined}>
@@ -230,6 +230,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
             queuedMessages={queue}
             availability={availability}
             historyHeader={historyHeader}
+            historyFooter={compact && notice ? notice : null}
             emptyState={emptyState}
           />
         </View>
