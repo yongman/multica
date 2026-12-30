@@ -635,8 +635,35 @@ export function MessageComposer({
       <Ionicons name="close-circle" size={16} color={theme.mutedForeground} />
     </Pressable>
   );
-  const chips = compactReply || mentions.length || attachments.length ? (
+  const tools = (
+    <>
+      <IconButton
+        name="at"
+        iconSize={20}
+        color={mentions.length > 0 ? theme.primary : undefined}
+        onPress={onAtPress}
+        accessibilityLabel={t("composer.mention")}
+        className={toolSize}
+      />
+      <IconButton
+        name="image-outline"
+        iconSize={20}
+        onPress={onImagePress}
+        accessibilityLabel={t("composer.upload_image")}
+        className={toolSize}
+      />
+      <IconButton
+        name="attach-outline"
+        iconSize={20}
+        onPress={onFilePress}
+        accessibilityLabel={t("composer.upload_file")}
+        className={toolSize}
+      />
+    </>
+  );
+  const chips = inlineAttachments || compactReply || mentions.length || attachments.length ? (
     <ComposerAttachmentRow
+      tools={inlineAttachments ? tools : undefined}
       mentions={mentions}
       attachments={attachments}
       onRemoveMention={(type, id) => removeMention(type, id, mentionScope)}
@@ -653,7 +680,8 @@ export function MessageComposer({
       style={{
         flexShrink: manageKeyboard ? 0 : 1,
         paddingTop: compact ? 0 : 8,
-        paddingBottom: (manageKeyboard ? insets.bottom : 0) + (compact ? 2 : 4),
+        paddingBottom: (manageKeyboard ? insets.bottom : 0) + (singleRow ? 0 : compact ? 2 : 4),
+        ...(singleRow && { paddingHorizontal: 4 }),
       }}
     >
       {!compact && replyTarget && (
@@ -696,7 +724,7 @@ export function MessageComposer({
 
       <View
         className="shrink rounded-2xl border border-border bg-secondary"
-        style={[continuousCorners, singleRow && { flexDirection: "row", alignItems: "center" }]}
+        style={[continuousCorners, singleRow && { flexDirection: "row", alignItems: "center", borderWidth: 0 }]}
       >
         {chips && !inlineAttachments && (
           <View className="px-2" style={{ paddingTop: compact ? 0 : 8, paddingBottom: compact ? 0 : 4 }}>
@@ -715,43 +743,35 @@ export function MessageComposer({
           editable={!disabled}
           className={compact ? "px-4 py-1 text-base text-foreground" : "px-4 pt-3 pb-1 text-base text-foreground"}
           style={{
-            flexShrink: 1, minHeight: 40, maxHeight: singleRow ? 40 : 140, textAlignVertical: "top",
-            ...(singleRow && { flex: 1, paddingHorizontal: 6 }),
+            flexShrink: 1,
+            minHeight: singleRow ? 32 : 40,
+            maxHeight: singleRow ? 32 : 140,
+            textAlignVertical: singleRow ? "center" : "top",
+            ...(singleRow && { flex: 1, paddingHorizontal: 6, paddingVertical: 0 }),
           }}
         />
 
         <View
           className="flex-row items-center px-2"
-          style={{ paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
+          // Yoga resolves this against the actual card width, including in
+          // split view. Only the secondary tools and chips scroll horizontally.
+          style={singleRow
+            ? { width: "66%", paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 }
+            : { paddingTop: compact ? 2 : 4, paddingBottom: compact ? 2 : 8 }}
         >
-          {/* @ leads the toolbar — highest-signal attachment (only one
-           *  that drives notifications) and cross-resource (people +
-           *  issues), pride-of-place left. */}
-          <IconButton
-            name="at"
-            iconSize={20}
-            color={mentions.length > 0 ? theme.primary : undefined}
-            onPress={onAtPress}
-            accessibilityLabel={t("composer.mention")}
-            className={toolSize}
-          />
-          <IconButton
-            name="image-outline"
-            iconSize={20}
-            onPress={onImagePress}
-            accessibilityLabel={t("composer.upload_image")}
-            className={toolSize}
-          />
-          <IconButton
-            name="attach-outline"
-            iconSize={20}
-            onPress={onFilePress}
-            accessibilityLabel={t("composer.upload_file")}
-            className={toolSize}
-          />
-          <View style={singleRow ? { width: chips ? 56 : 0 } : { flex: 1, minWidth: 0 }}>
+          {!inlineAttachments && tools}
+          <View style={{ flex: 1, minWidth: 0 }}>
             {inlineAttachments && chips}
           </View>
+          {singleRow && (
+            <IconButton
+              name="chevron-down"
+              iconSize={20}
+              onPress={() => Keyboard.dismiss()}
+              accessibilityLabel={t("composer.hide_keyboard")}
+              className={toolSize}
+            />
+          )}
           {showQueue && queueAction ? (
             <IconButton
               name="time-outline"
@@ -760,7 +780,7 @@ export function MessageComposer({
               disabled={!canSend}
               // No trailing slop: Send's 12pt slop already reaches into the
               // gap, and an overlap would let a Queue tap land on Send.
-              hitSlop={{ top: 12, bottom: 12, left: 8, right: 0 }}
+              hitSlop={{ top: 12, bottom: 12, left: singleRow ? 0 : 8, right: 0 }}
               className={`mr-4 ${toolSize}`}
               accessibilityLabel={queueAction.accessibilityLabel}
               accessibilityState={{ disabled: !canSend }}
@@ -776,7 +796,7 @@ export function MessageComposer({
               variant="default"
               onPress={() => void handleSubmit(false)}
               disabled={!canSend}
-              hitSlop={12}
+              hitSlop={singleRow ? 0 : 12}
               className={`${toolSize} rounded-full`}
               accessibilityLabel={t("composer.send")}
               accessibilityState={{ disabled: !canSend }}

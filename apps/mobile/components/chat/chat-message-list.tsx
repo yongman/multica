@@ -7,7 +7,7 @@
  * inline appear as standalone cards. Long-press actions highlight the target
  * without adding a border that would shift the layout.
  */
-import { memo, useMemo, useState, type ReactElement } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,6 +20,7 @@ import type {
   TaskMessagePayload,
 } from "@multica/core/types";
 import type { AgentAvailability } from "@multica/core/agents";
+import type { ComposerLayout } from "@/components/composer/message-composer";
 import { useListViewport } from "@/lib/use-list-viewport";
 import { continuousCorners } from "@/lib/radius";
 import { THEME } from "@/lib/theme";
@@ -51,6 +52,7 @@ import { useLocale, useT } from "@/lib/i18n";
 
 interface Props {
   messages: ChatMessage[];
+  layout?: ComposerLayout;
   historyHeader?: ReactElement;
   historyFooter?: ReactElement | null;
   emptyState?: ReactElement;
@@ -84,6 +86,7 @@ interface Props {
 
 export function ChatMessageList({
   messages: allMessages,
+  layout = "standard",
   historyHeader,
   historyFooter,
   emptyState,
@@ -99,7 +102,6 @@ export function ChatMessageList({
   queuedMessages = [],
   availability,
 }: Props) {
-  const { listRef, viewport } = useListViewport<ChatMessage>();
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to the list cells / bubble long-press wrappers normally.
@@ -113,6 +115,21 @@ export function ChatMessageList({
     () => allMessages.filter((m) => m.message_kind !== "wakeup"),
     [allMessages],
   );
+
+  const lastId = messages.at(-1)?.id;
+  const { listRef, viewport, followAppend } = useListViewport<ChatMessage>(
+    messages[0]?.chat_session_id, layout, lastId,
+  );
+  // FlashList's built-in threshold also fires as the viewport grows. Only
+  // follow additions after the previous tail, excluding prepends and retries.
+  const tail = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previous = tail.current;
+    tail.current = lastId;
+    if (previous && previous !== lastId && messages.some(message => message.id === previous)) {
+      followAppend();
+    }
+  }, [messages, lastId, followAppend]);
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.
@@ -195,6 +212,7 @@ export function ChatMessageList({
       renderItem={({ item }) => (
         <MessageRow
           message={item}
+          tight={layout === "singleRow" && item === messages.at(-1)}
           onSelectText={setSelection}
           onQuickAction={onQuickAction}
           quickActionsDisabled={quickActionsDisabled}
@@ -228,14 +246,10 @@ export function ChatMessageList({
       contentContainerStyle={{
         paddingHorizontal: 16,
         paddingTop: 12,
-        paddingBottom: 16,
+        paddingBottom: layout === "standard" ? 16 : 0,
       }}
-      // Chat behavior: initial render at the bottom; when new messages
-      // arrive AND the user is within 20% of the bottom, auto-scroll.
-      // Reading history (further than 20% up) is preserved. This single
-      // prop replaces the entire FlatList-era guard ref dance.
       maintainVisibleContentPosition={{
-        autoscrollToBottomThreshold: 0.2,
+        autoscrollToBottomThreshold: Platform.OS === "android" ? undefined : 0.2,
         startRenderingFromBottom: true,
       }}
       // Any user-initiated scroll exits message text-selection mode —
@@ -320,11 +334,13 @@ function QueuedMessageRow({
 
 const MessageRow = memo(function MessageRow({
   message,
+  tight,
   onSelectText,
   onQuickAction,
   quickActionsDisabled,
 }: {
   message: ChatMessage;
+  tight: boolean;
   onSelectText: (content: string) => void;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
@@ -365,6 +381,7 @@ const MessageRow = memo(function MessageRow({
       <View
         className={cn(
           "self-end max-w-[80%] gap-1.5 rounded-xl border-2 px-3.5 py-2 transition-colors",
+          tight && "pb-1",
           isSelecting
             ? "bg-primary/5 border-primary/30"
             : longPress.isPressed

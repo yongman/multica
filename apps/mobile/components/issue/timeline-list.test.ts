@@ -90,6 +90,7 @@ const runner = vi.hoisted(() => {
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
   ...runner.hooks,
+  useLayoutEffect: runner.hooks.useEffect,
   memo: (component: unknown) => component,
 }));
 vi.mock("react-native", () => ({

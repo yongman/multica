@@ -20,6 +20,7 @@ import {
   type NativeSyntheticEvent,
   type ViewToken,
 } from "react-native";
+import type { ComposerLayout } from "@/components/composer/message-composer";
 import { useListViewport } from "@/lib/use-list-viewport";
 import { FlashList, useRecyclingState } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
@@ -54,6 +55,7 @@ export interface TimelineHandle {
 
 interface Props {
   ref?: Ref<TimelineHandle>;
+  layout?: ComposerLayout;
   issue: Issue;
   entries: TimelineEntry[] | undefined;
   timelineLoading: boolean;
@@ -88,6 +90,7 @@ const RECENT_THREADS = 3;
 
 const headerStyle = { marginBottom: 4 };
 const contentStyle = { paddingBottom: 16 };
+const compactContentStyle = { paddingBottom: 0 };
 
 function itemKey(item: TimelineItem) {
   return "kind" in item ? item.kind : item.entry.id;
@@ -109,6 +112,7 @@ function middleThreads(rows: TimelineRow[]) {
 
 export const TimelineList = memo(function TimelineList({
   ref,
+  layout = "standard",
   issue,
   entries,
   timelineLoading,
@@ -155,8 +159,6 @@ export const TimelineList = memo(function TimelineList({
     return blocks;
   }, [issue.description, issueAttachments, data]);
 
-  const { listRef, viewport } = useListViewport<TimelineItem>();
-  const trackScroll = viewport.onScroll;
   // Gates single-shot per (commentId, nonce) tuple. Re-tap from inbox
   // bumps the nonce → ref no longer matches → effect re-fires.
   const lastStampRef = useRef<string | null>(null);
@@ -195,6 +197,17 @@ export const TimelineList = memo(function TimelineList({
       : undefined,
     [data, highlightTarget],
   );
+  // FlashList applies its initial position once. Re-arm it if a refresh
+  // resolves an inbox target that was missing from the cached timeline.
+  const flashListKey =
+    highlightCommentId && data.length
+      ? `hl-${highlightNonce ?? "0"}-${targetRow?.entry.id ?? "end"}`
+      : "list";
+
+  const { listRef, viewport } = useListViewport<TimelineItem>(
+    `${issue.id}:${flashListKey}`, layout, entries?.at(-1)?.id,
+  );
+  const trackScroll = viewport.onScroll;
   // Only fold threads from the opening snapshot. Appending a new root must
   // not remove a recent thread from under the reader.
   // Capture both cached and cold openings without a second render. Reuse the
@@ -266,8 +279,9 @@ export const TimelineList = memo(function TimelineList({
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      trackScroll?.(e);
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      if (layoutMeasurement.height <= 0) return;
+      trackScroll?.(e);
       const distFromBottom =
         contentSize.height - (contentOffset.y + layoutMeasurement.height);
       const wasAtBottom = isAtBottomRef.current;
@@ -426,6 +440,7 @@ export const TimelineList = memo(function TimelineList({
       )}
     </View>
   ), [issue, children, description, showLoading, t]);
+  const tightTail = layout === "singleRow" ? items.at(-1) : undefined;
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     if ("kind" in item) {
       if (item.kind === "divider") return <UnreadDivider />;
@@ -445,6 +460,7 @@ export const TimelineList = memo(function TimelineList({
     return (
       <CommentCard
         entry={item.entry}
+        tight={item === tightTail}
         replies={item.replies}
         issueId={issue.id}
         issueIdentifier={issue.identifier}
@@ -452,19 +468,12 @@ export const TimelineList = memo(function TimelineList({
         highlightedCommentId={highlighted ? highlightedId : null}
       />
     );
-  }, [t, issue.id, issue.identifier, issueAttachments, highlightedId, setFoldedIds]);
+  }, [t, issue.id, issue.identifier, issueAttachments, highlightedId, setFoldedIds, tightTail]);
   const fromBottom = !!highlightCommentId && !targetRow;
   const positioning = useMemo(() => ({ startRenderingFromBottom: fromBottom }), [fromBottom]);
   const refreshControl = useMemo(() => (
     <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
   ), [refreshing, onRefresh]);
-
-  // FlashList applies its initial position once. Re-arm it if a refresh
-  // resolves an inbox target that was missing from the cached timeline.
-  const flashListKey =
-    highlightCommentId && items.length
-      ? `hl-${highlightNonce ?? "0"}-${targetRow?.entry.id ?? "end"}`
-      : "list";
 
   return (
     <ImageSequenceProvider blocks={imageBlocks}>
@@ -520,7 +529,7 @@ export const TimelineList = memo(function TimelineList({
         onMomentumScrollBegin={clearSelection}
         viewabilityConfigCallbackPairs={viewabilityCallbackPairs}
         refreshControl={refreshControl}
-        contentContainerStyle={contentStyle}
+        contentContainerStyle={layout === "standard" ? contentStyle : compactContentStyle}
       />
       </Pressable>
       {newCount > 0 ? (

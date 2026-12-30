@@ -61,6 +61,7 @@ import { useCommentLongPress } from "./comment-context-menu";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 
 interface Props {
+  tight?: boolean;
   entry: TimelineEntry;
   /** Flattened descendant replies. Rendered inline below the parent inside
    *  the same bubble, separated by a hairline divider. */
@@ -81,6 +82,7 @@ interface Props {
 }
 
 export const CommentCard = memo(function CommentCard({
+  tight,
   entry,
   replies,
   attachments,
@@ -171,6 +173,7 @@ export const CommentCard = memo(function CommentCard({
         <View
           className={cn(
             "min-w-0 max-w-full bg-surface-1 rounded-xl px-4 py-3 gap-3 border-2 border-transparent",
+            tight && "pb-1",
             resolved && "opacity-70",
             isHighlighted && "border-primary/30",
             isSelectingHere && "bg-primary/5 border-primary/30",
@@ -185,6 +188,7 @@ export const CommentCard = memo(function CommentCard({
           ) : null}
           <CommentBody
             entry={entry}
+            tight={tight && !visibleReplies.length}
             attachments={attachments}
             issueId={issueId}
             issueIdentifier={issueIdentifier}
@@ -199,6 +203,7 @@ export const CommentCard = memo(function CommentCard({
             <View key={reply.id} className="min-w-0 max-w-full border-t border-border/60 pt-3">
               <CommentBody
                 entry={reply}
+                tight={tight && reply === visibleReplies.at(-1)}
                 attachments={attachments}
                 issueId={issueId}
                 issueIdentifier={issueIdentifier}
@@ -214,7 +219,7 @@ export const CommentCard = memo(function CommentCard({
   );
 }, (prev, next) =>
   // Thread grouping creates new reply arrays even for untouched rows on append.
-  prev.entry === next.entry && prev.issueId === next.issueId &&
+  prev.tight === next.tight && prev.entry === next.entry && prev.issueId === next.issueId &&
   prev.issueIdentifier === next.issueIdentifier && prev.attachments === next.attachments &&
   prev.highlightedCommentId === next.highlightedCommentId &&
   prev.replies.length === next.replies.length &&
@@ -413,12 +418,14 @@ function ReplyHighlightOverlay() {
 }
 
 const CommentBody = memo(function CommentBody({
+  tight,
   entry,
   attachments,
   issueId,
   issueIdentifier,
   onPressChange,
 }: {
+  tight?: boolean;
   entry: TimelineEntry;
   attachments?: Attachment[];
   issueId: string;
@@ -544,6 +551,7 @@ const CommentBody = memo(function CommentBody({
       {entry.content ? (
         <Markdown
           content={entry.content}
+          compact={tight}
           attachments={attachments}
           selectable={isSelecting}
         />

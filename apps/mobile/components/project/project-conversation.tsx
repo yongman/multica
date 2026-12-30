@@ -217,6 +217,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
         {!compact && header}
         <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>
           <ChatMessageList
+            layout={composer}
             messages={visibleMessages}
             loading={false}
             hasSessions

@@ -543,7 +543,7 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     const controls = padding(toolbar.props) + 32;
     const line = editor.props.style.minHeight;
     const body = horizontal ? Math.max(line, controls) : line + controls;
-    const minimum = padding(tree.props) + 2 + body + (inline ? 0 : padding(chipBox.props) + 32);
+    const minimum = padding(tree.props) + (horizontal ? 0 : 2) + body + (inline ? 0 : padding(chipBox.props) + 32);
     const fixed = (layout.scrollTabs ? 0 : 52) + (layout.composer === "standard" ? 37 : 0);
     expect(minimum + layout.historyHeight + fixed).toBeLessThanOrEqual(available);
     expect(layout.historyHeight).toBeGreaterThanOrEqual(20);
@@ -555,4 +555,28 @@ it.each([568, 600, 640, 780])("reserves Send and preserves the project draft as 
     if (!keyboard) expect(layout.scrollTabs).toBe(false);
   }
   expect(onSend).not.toHaveBeenCalled();
+});
+
+it.each([240, 250, 280, 320])("keeps an editable line, queue and send at %i dp", width => {
+  const store = useChatDraftsStore.getState();
+  store.setDraft(scope, "first\nlast");
+  store.setAttachments(scope, [{
+    localId: "file", localUri: "file:///report", filename: "report", mimeType: "text/plain",
+    status: "completed", id: "file",
+  }]);
+  useMentionDraftStore.getState().toggle(issue, scope);
+  const task = { task_id: "active", supports_queue: true, can_supplement: true };
+  const { tree, chips } = renderChat(vi.fn(), task, scope, chatLayout(99).composer);
+  const toolbar = findElement<{ style?: { width?: string } }>(tree, element => !!element.props.style?.width)!;
+  const toolbarWidth = Math.round((width - 8) * parseFloat(toolbar.props.style!.width!) / 100);
+  expect(width - 8 - toolbarWidth - 12).toBeGreaterThanOrEqual(60);
+  // Fixed hide, queue and send buttons plus the queue gap leave at least
+  // one button's worth of horizontally scrollable space for the other tools.
+  expect(toolbarWidth - 3 * 32 - 16).toBeGreaterThanOrEqual(32);
+  expect(chips?.mentions).toEqual([issue]);
+  expect(chips?.attachments[0].id).toBe("file");
+  expect(findButton(chips?.tools, "composer.upload_file")).toBeDefined();
+  expect(findButton(toolbar, "composer.hide_keyboard")).toBeDefined();
+  expect(findButton(toolbar, "composer.queue").props).toMatchObject({ disabled: false });
+  expect(findButton(toolbar, "composer.send").props).toMatchObject({ disabled: false });
 });

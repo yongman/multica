@@ -653,6 +653,7 @@ export function DirectChat({ issue, headerHeight }: { issue?: ChatIssue; headerH
     <>
       <ChatMessageList
         key={activeSessionId}
+        layout={layout.composer}
         scrollEmptyState={adaptive}
         historyFooter={scrollNotice ? notice : null}
         messages={visibleMessages}

@@ -18,14 +18,16 @@ const issue = { ...EMPTY_ISSUE_FALLBACK, workspace_id: "test", id: host.issueId,
 const comments = Array.from({ length: 5 }, (_, index) => ({
   id: `c${index}`, type: "comment", content: `Comment ${index}`, created_at: `2026-01-0${index + 1}`,
 }));
+let messageCount = 12;
 function history(session: string) {
-  return Array.from({ length: 12 }, (_, index) => ({
+  return Array.from({ length: messageCount }, (_, index) => ({
     id: `m${index}`, chat_session_id: session, role: "user", content: `hello ${index}`,
   }));
 }
 const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
 const createComment = vi.fn();
 const scrollToEnd = vi.fn();
+const dismissKeyboard = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
 let availability = "online";
@@ -43,6 +45,8 @@ type ListProps = {
   data: unknown[];
   keyExtractor(item: unknown): string;
   renderItem(args: { item: unknown }): ReactNode;
+  contentContainerStyle: { paddingBottom: number };
+  maintainVisibleContentPosition: { autoscrollToBottomThreshold?: number };
   onLayout: Layout;
   onContentSizeChange(width: number, height: number): void;
   onScroll(event: { nativeEvent: {
@@ -126,7 +130,7 @@ vi.doMock("react-native", () => ({
     });
   },
   RefreshControl: () => null,
-  Keyboard: { dismiss: vi.fn() }, Alert: { alert: vi.fn() }, ActivityIndicator: () => null,
+  Keyboard: { dismiss: dismissKeyboard }, Alert: { alert: vi.fn() }, ActivityIndicator: () => null,
 }));
 vi.doMock("expo-router", () => ({
   router: { navigate }, useNavigation: () => ({ isFocused: () => true }),
@@ -167,7 +171,7 @@ vi.mock("@/data/api", () => ({
   },
 }));
 vi.mock("@/data/realtime/use-chat-session-realtime", () => ({ useChatSessionRealtime: vi.fn() }));
-vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: () => null, ActorAvatarProvider: ({ children }: Box) => children }));
+vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: () => null, useSharedActors: () => ({ getName: () => "Author" }), ActorAvatarProvider: ({ children }: Box) => children }));
 vi.mock("expo-clipboard", () => ({}));
 vi.mock("@/lib/use-action-sheet", () => ({ useActionSheet: () => ({ showActionSheetWithOptions: menu }) }));
 vi.mock("@/lib/use-ws-subscriptions", () => ({ useWSSubscriptions: vi.fn() }));
@@ -185,17 +189,21 @@ vi.mock("@/components/ui/tabs", () => ({
   TabsTrigger: ({ children }: Box) => children,
 }));
 vi.mock("@/data/realtime/use-issue-realtime", () => ({ useIssueRealtime: vi.fn() }));
-vi.mock("@/data/mutations/issues", () => ({ useDeleteIssue: vi.fn(), useCreateComment: () => ({ mutateAsync: createComment }) }));
+vi.mock("@/data/mutations/issues", () => ({ useDeleteIssue: vi.fn(), useToggleCommentReaction: () => ({}), useCreateComment: () => ({ mutateAsync: createComment }) }));
 vi.mock("@/data/mutations/pins", () => ({ useCreatePin: vi.fn(), useDeletePin: vi.fn() }));
 vi.mock("@/components/issue/agent-header-badge", () => ({ AgentHeaderBadge: () => null }));
 vi.mock("@/components/issue/issue-header-card", () => ({ IssueHeaderCard: () => null }));
 vi.mock("@/components/issue/issue-children", () => ({ IssueChildren: () => null }));
 vi.mock("@/components/issue/issue-reaction-row", () => ({ IssueReactionRow: () => null }));
 vi.mock("@/components/issue/activity-row", () => ({ ActivityRow: () => null }));
-vi.mock("@/components/issue/comment-card", () => ({ CommentCard: ({ entry }: { entry: { content: string } }) => entry.content }));
+vi.mock("@/components/issue/comment-context-menu", () => ({ useCommentLongPress: () => ({ isPressed: false }) }));
+vi.mock("@/lib/time-ago", () => ({ timeAgo: () => "now" }));
 vi.mock("@/data/attachment-media", () => ({}));
 vi.mock("@/lib/markdown/lightbox-provider", () => ({ useLightbox: () => ({}) }));
-vi.mock("@/lib/markdown", () => ({ Markdown: ({ content }: { content: string }) => content }));
+vi.mock("@/lib/markdown", () => ({
+  Markdown: ({ content, compact }: { content: string; compact?: boolean }) =>
+    createElement("span", { "data-compact": !!compact }, content),
+}));
 vi.mock("@/lib/markdown/image-sequence", () => ({ ImageSequenceProvider: ({ children }: Box) => children }));
 vi.mock("@/components/ui/collapsible", () => ({}));
 vi.mock("@/components/issue/comment-attachment-list", () => ({ CommentAttachmentList: () => null }));
@@ -207,7 +215,7 @@ vi.mock("@shopify/flash-list", () => ({
   useRecyclingState: useState,
   FlashList: function TestList(props: ListProps) {
     list = props;
-    useImperativeHandle(props.ref, () => ({ getNativeScrollRef: () => ({ scrollToEnd }) }));
+    useImperativeHandle(props.ref, () => ({ scrollToEnd, getNativeScrollRef: () => ({ scrollToEnd }) }));
     return createElement("div", { id: "history" }, props.ListHeaderComponent,
       props.data.map(item => createElement("article", { key: props.keyExtractor(item) }, props.renderItem({ item }))),
       props.ListFooterComponent);
@@ -227,6 +235,7 @@ beforeEach(() => {
   position.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
+  messageCount = 12;
   useWorkspaceStore.setState({ currentWorkspaceId: "test", currentWorkspaceSlug: "test" });
   useChatDraftsStore.setState(useChatDraftsStore.getInitialState());
   useMentionDraftStore.setState(useMentionDraftStore.getInitialState());
@@ -295,7 +304,7 @@ it.each([[568, 88, 24], [640, 103, 0], [780, 80, 48]])("fits the issue composer 
   expect(measureContent).toBeDefined();
   const text = await composeWithChips();
   const editor = document.querySelector("textarea")!;
-  const boundaries = [320, 319, 144, 143, 100, 99, 76, 75, 64, 44];
+  const boundaries = [320, 319, 184, 183, 152, 151, 144, 143, 100, 99, 76, 75, 64, 44];
   const keyboards = boundaries.map(remaining => height - top - remaining);
   for (const ime of [0, 320, 354, 410, 320, 0, ...keyboards, 0]) {
     const available = await keyboard(ime, container);
@@ -318,18 +327,18 @@ it.each([[568, 88, 24], [640, 103, 0], [780, 80, 48]])("fits the issue composer 
     expect(chips.textContent).toContain("a.txt");
     const inline = toolbar.contains(chips);
     const single = card.style.flexDirection === "row";
-    expect(single).toBe(available < 100);
-    expect(inline).toBe(available < 144);
+    expect(single).toBe(available < 152);
+    expect(inline).toBe(available < 184);
     const padding = (box: HTMLElement) => parseFloat(box.style.paddingTop) + parseFloat(box.style.paddingBottom);
-    expect(padding(composer)).toBe(available < 320 ? 2 : 12);
+    expect(padding(composer)).toBe(single ? 0 : available < 320 ? 2 : 12);
     // Minimum extent from the rendered hierarchy. 32dp toolbar buttons,
     // 28dp chips plus 4dp scroll padding and a 1dp border on either side.
     const line = parseFloat(editor.style.minHeight);
     const controls = 32 + padding(toolbar);
     const body = single ? Math.max(line, controls) : line + controls;
-    const minimum = padding(composer) + 2 + body + (inline ? 0 : 32 + padding(chips.parentElement!));
+    const minimum = padding(composer) + (single ? 0 : 2) + body + (inline ? 0 : 32 + padding(chips.parentElement!));
     const reserved = parseFloat(history.style.minHeight);
-    expect(reserved).toBeGreaterThanOrEqual(Math.min(20, available - 44));
+    expect(reserved).toBeGreaterThanOrEqual(Math.min(72, available - 32));
     expect(top + reserved + minimum).toBeLessThanOrEqual(height - Math.max(ime, safe));
   }
   // A parent that already ends at the IME must not pay for it again.
@@ -387,7 +396,14 @@ it.each(["offline", "unstable"])("scrolls the %s notice with starters and messag
         expect(scroll.textContent).toContain("banners.offline");
         expect(viewport.style.flexGrow).toBe("1");
         expect(history.children).toHaveLength(1);
-        expect(parseFloat(history.style.minHeight)).toBe(remaining === 100 ? 20 : 32);
+        expect(parseFloat(history.style.minHeight)).toBe(Math.min(72, remaining - 32));
+        // One banner line, 6dp padding on each side and 6dp bottom margin.
+        const banner = scroll.querySelector(".py-1\\.5");
+        expect(banner?.textContent).toContain("banners.offline");
+        if (populated) {
+          const aboveNotice = listHeight(remaining) - list.contentContainerStyle.paddingBottom - (16 + 12 + 6);
+          expect(aboveNotice).toBeGreaterThanOrEqual(20 + 10);
+        }
       } else {
         expect(scroll.textContent).not.toContain("banners.offline");
       }
@@ -419,11 +435,11 @@ it.each([38, 52, 74])("moves measured %i dp project tabs with the notice into th
   await act(async () => measureTabs(layoutEvent(tabs)));
   const text = await composeWithChips();
   const editor = document.querySelector("textarea")!;
-  for (const remaining of [tabs + 144, tabs + 143, 96, 64, 160, tabs + 144, container]) {
+  for (const remaining of [tabs + 184, tabs + 183, 96, 64, 160, tabs + 184, container]) {
     const ime = frame.height - frame.top - remaining;
     expect(await keyboard(ime, container)).toBe(remaining);
     const scroll = document.getElementById("history")!;
-    expect(scroll.contains(document.getElementById("tabs"))).toBe(remaining < tabs + 144);
+    expect(scroll.contains(document.getElementById("tabs"))).toBe(remaining < tabs + 184);
     expect(scroll.textContent).toContain("hello 11");
     expect(scroll.textContent?.includes("banners.offline")).toBe(remaining < tabs + 320);
     expect(document.querySelectorAll("#tabs")).toHaveLength(1);
@@ -452,7 +468,8 @@ function listHeight(available: number) {
   const chipHeight = chips && !toolbar.contains(chips) ? 32 + padding(chips.parentElement!) : 0;
   const controls = 32 + padding(toolbar);
   const single = card.style.flexDirection === "row";
-  const fixed = padding(composer) + 2 + chipHeight + (single ? 0 : controls);
+  const border = card.style.borderWidth === "0px" ? 0 : 2;
+  const fixed = padding(composer) + border + chipHeight + (single ? 0 : controls);
   const minimum = parseFloat(editor.style.minHeight);
   const reserved = parseFloat(history.style.minHeight);
   const natural = Math.min(parseFloat(editor.style.maxHeight), Math.max(minimum, editor.value.split("\n").length * 20));
@@ -525,6 +542,8 @@ it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport duri
   expect(withChips).toBeLessThan(height);
   list.onLayout(layoutEvent(withChips));
   height = withChips;
+  // Do not synthesize bottom offsets after each resize. The list must
+  // carry the anchor forward even if native scroll events are coalesced.
   const resize = (available: number) => {
     const next = listHeight(available);
     expect(next).toBeGreaterThan(0);
@@ -532,7 +551,6 @@ it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport duri
     list.onLayout(layoutEvent(next));
     expect(scrollToEnd).toHaveBeenCalledTimes(next < height ? 1 : 0);
     height = next;
-    scrollAt(next, 2000 - next);
     expect(document.getElementById("history")).toBe(scroll);
     expect(scroll.textContent).toContain(last);
     expect(document.querySelector("textarea")).toBe(editor);
@@ -540,6 +558,26 @@ it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport duri
     expect(document.getElementById("chips")?.textContent).toContain("EX-2");
     expect(document.getElementById("chips")?.textContent).toContain("a.txt");
   };
+  // Resolve the final line from the actual bubble/card and Markdown props.
+  // Body paragraphs use 24dp lines and 12dp spacing, compact ones 20dp and 0.
+  const lastRow = scroll.querySelector("article:last-of-type")!;
+  for (const space of [160, 152, 151, 100, 99, 64, 60, 44]) {
+    const remaining = await keyboard(frame.height - frame.top - space, container);
+    resize(remaining);
+    const card = lastRow.querySelector(".border-2")!;
+    const compact = card.querySelector("[data-compact]")?.getAttribute("data-compact") === "true";
+    const bottom = card.classList.contains("pb-1") ? 4 : comment ? 12 : 8;
+    const tail = list.contentContainerStyle.paddingBottom + bottom + 2 + (compact ? 0 : 12);
+    if (space === 44) {
+      expect(height).toBe(12);
+      await act(async () => document.getElementById("composer.hide_keyboard")!.click());
+      expect(dismissKeyboard).toHaveBeenCalled();
+      expect(editor.value).toBe(draft);
+    } else {
+      expect(height - tail).toBeGreaterThanOrEqual(compact ? 20 : 24);
+    }
+  }
+  resize(await keyboard(0, container) - fixed);
   if (tab) container = await measureScreen(0);
   for (const handler of handlers) handler.onStart({ height: 320, progress: 1 });
   for (const progress of [0.125, 0.5, 0.875]) {
@@ -606,4 +644,47 @@ it("follows a previously fitting timeline and ignores scroll events from a pendi
   list.onContentSizeChange(360, 800);
   list.onLayout(layoutEvent(180));
   expect(scrollToEnd).toHaveBeenCalledTimes(2);
+});
+
+it.each([1840, 120])("keeps the last positive timeline anchor at y=%i across zero height", async y => {
+  await render(createElement(IssueDetail));
+  list.onLayout(layoutEvent(160));
+  list.onContentSizeChange(360, 2000);
+  scrollAt(160, y);
+  list.onContentSizeChange(360, 0);
+  list.onLayout(layoutEvent(0));
+  scrollAt(0, 0, 0);
+  list.onContentSizeChange(360, 0);
+  list.onLayout(layoutEvent(80));
+  list.onLayout(layoutEvent(64));
+  expect(scrollToEnd).toHaveBeenCalledTimes(y === 1840 ? 2 : 0);
+  if (y === 1840) expect(scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
+});
+
+it.each([1488, 120])("follows only an actual chat append near the end at y=%i", async y => {
+  await render(createElement(ChatTab));
+  expect(list.maintainVisibleContentPosition.autoscrollToBottomThreshold).toBeUndefined();
+  list.onLayout(layoutEvent(160));
+  scrollAt(160, y, 2028);
+  for (const height of [300, 420, 460, 480]) list.onLayout(layoutEvent(height));
+  await render(createElement(ChatTab));
+  expect(scrollToEnd).not.toHaveBeenCalled();
+  messageCount++;
+  await render(createElement(ChatTab));
+  expect(scrollToEnd).toHaveBeenCalledTimes(y === 1488 ? 1 : 0);
+  if (y === 1488) expect(scrollToEnd).toHaveBeenCalledWith({ animated: true });
+});
+
+it.each([true, false])("keeps a pinned comment through card reflow (content first=%s)", async contentFirst => {
+  await render(createElement(IssueDetail));
+  const container = await measure(frame.safe);
+  await keyboard(380, container);
+  list.onLayout(layoutEvent(68));
+  scrollAt(68, 1932);
+  // Restore the stacked layout and the taller final paragraph in one commit.
+  await keyboard(328, container);
+  if (contentFirst) list.onContentSizeChange(360, 2024);
+  list.onLayout(layoutEvent(72));
+  if (!contentFirst) list.onContentSizeChange(360, 2024);
+  expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
 });

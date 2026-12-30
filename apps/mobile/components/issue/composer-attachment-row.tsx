@@ -81,6 +81,7 @@ export interface ComposerAttachmentItem {
 
 interface Props {
   children?: ReactNode;
+  tools?: ReactNode;
   mentions: MentionChip[];
   attachments: ComposerAttachmentItem[];
   onRemoveMention: (type: MentionChipType, id: string) => void;
@@ -90,20 +91,21 @@ interface Props {
 
 export function ComposerAttachmentRow({
   children,
+  tools,
   mentions,
   attachments,
   onRemoveMention,
   onRemoveAttachment,
   onRetryAttachment,
 }: Props) {
-  if (!children && mentions.length === 0 && attachments.length === 0) return null;
+  if (!tools && !children && mentions.length === 0 && attachments.length === 0) return null;
 
   return (
     <ScrollView
       horizontal
       style={{ flexGrow: 0, flexShrink: 0 }}
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ gap: 6, paddingHorizontal: 2, paddingVertical: 2 }}
+      showsHorizontalScrollIndicator={!!tools}
+      contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 2, paddingVertical: tools ? 0 : 2 }}
       keyboardShouldPersistTaps="handled"
     >
       {children}
@@ -122,6 +124,7 @@ export function ComposerAttachmentRow({
           onRetry={onRetryAttachment}
         />
       ))}
+      {tools}
     </ScrollView>
   );
 }

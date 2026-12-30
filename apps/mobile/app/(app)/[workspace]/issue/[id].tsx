@@ -254,6 +254,7 @@ export default function IssueDetail() {
         <ActorAvatarProvider key={`${wsId}:${issue.id}`}>
           <TimelineList
             ref={timelineRef}
+            layout={layout.composer}
             issue={issue}
             entries={timeline.data}
             timelineLoading={timeline.isLoading}

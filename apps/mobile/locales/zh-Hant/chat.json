@@ -9,6 +9,7 @@
     "archived": "該聊天已歸檔",
     "runtime_required": "AI 代理需要執行時",
     "replying_to": "回覆 {{name}}",
+    "hide_keyboard": "收起鍵盤查看歷史紀錄",
     "cancel_reply": "取消回覆",
     "mention": "提及成員或任務",
     "upload_image": "上傳圖片",
