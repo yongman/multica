@@ -66,10 +66,11 @@ export function useListViewport<Item>(
     const prior = previous.current;
     previous.current = { rowsKey, layout, data };
     if (prior.rowsKey === rowsKey && prior.data === data) {
-      // A composer transition can land between the two width callbacks.
-      // Keep both eligible and cancelled pairs intact for these same rows.
+      // An earlier row change may have committed without a size event.
+      // A new mode starts from the live pin unless a width pair already
+      // owns the decision (including a cancellation).
       if (prior.layout !== layout && !state.pendingWidths.size) {
-        state.reflow = state.pinned && !state.rowsChanged;
+        state.reflow = state.pinned;
       }
       return;
     }

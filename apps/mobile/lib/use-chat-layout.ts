@@ -35,31 +35,52 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   const contentRef = useRef<View>(null);
   const wasFocused = useRef(focused);
   const pendingMeasurement = useRef<{ hideHeader: boolean } | null>(null);
-  const closedFrame = useRef<{ height: number; insets: number } | null>(null);
-  const outerHeight = useRef<number | null>(null);
+  // Store the latest local bounds in one coordinate system. A split can
+  // resize while the IME is open, invalidating an earlier closed sample.
+  const bounds = useRef<{ height: number; measuredClosed: boolean } | null>(null);
+  const possibleResize = useRef<{ outer: number; window: number } | null>(null);
   const bottomSpace = tabBarHeight ?? bottom;
-  const insets = (headerHeight || top) + bottomSpace;
   const measureHeader = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const { height, y } = nativeEvent.layout;
     if (height <= 0) return;
     // The tab's header is a sibling in the same coordinate system.
     if (!nativeHeader && !hideHeader) titleHeight.current = Math.max(0, y - top);
-    if (KeyboardController.isVisible()) {
-      // The outer view includes keyboard padding. Its local y includes the
-      // page title or top margin. Only stack screens reserve a bottom inset
-      // outside this view while the tab bar is hidden.
-      const stackHeight = hideHeader ? 0 : headerHeight ?? 0;
-      outerHeight.current = height + y + stackHeight + (nativeHeader ? bottom : 0);
-    } else if (!hideHeader) {
-      closedFrame.current = { height, insets };
+    // Local y includes the in-page title or safe margin. Account only for
+    // chrome outside the view. The outer bounds already include IME padding
+    // and Android may have resized the view to the keyboard edge.
+    const visible = KeyboardController.isVisible();
+    const outerBottom = height + y + (hideHeader ? 0 : headerHeight ?? 0);
+    const nextHeight = outerBottom + (!nativeHeader && visible ? 0 : bottomSpace);
+    const previous = bounds.current;
+    possibleResize.current = null;
+    // adjustResize can move the view's bottom exactly to the IME edge.
+    // Keep a known closed measurement in that case, without adding IME
+    // height to a potentially resized split.
+    if (visible && previous?.measuredClosed &&
+        Math.abs(previous.height - KeyboardController.state().height - outerBottom) < 1) {
+      possibleResize.current = { outer: height, window: nextHeight };
+      return;
     }
-  }, [hideHeader, nativeHeader, headerHeight, top, bottom, insets]);
+    if (!visible || previous?.height !== nextHeight) {
+      bounds.current = { height: nextHeight, measuredClosed: !visible };
+    }
+  }, [hideHeader, nativeHeader, headerHeight, top, bottomSpace]);
 
   const applyHeight = useCallback((height: number) => {
     frame.current.height = height;
     if (Platform.OS === "android") {
       frame.current.keyboardVisible = KeyboardController.isVisible();
-      if (!hideHeader && !frame.current.keyboardVisible && height > 0) closedFrame.current = { height, insets };
+      // A split can coincidentally end at the old IME edge. Padding inside
+      // the new outer view proves the split itself changed height.
+      const resize = possibleResize.current;
+      if (resize && frame.current.keyboardVisible && height > 0 && height < resize.outer - 1) {
+        bounds.current = { height: resize.window, measuredClosed: false };
+      }
+      if (height > 0) possibleResize.current = null;
+      if (!hideHeader && !frame.current.keyboardVisible && height > 0) {
+        const title = headerHeight || top + titleHeight.current;
+        bounds.current = { height: height + title + bottomSpace, measuredClosed: true };
+      }
       if (focused || nativeHeader) {
         // Remember the space we borrowed before the stack reports zero.
         if (!hideHeader && headerHeight) titleHeight.current = Math.max(0, headerHeight - top);
@@ -67,7 +88,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
       }
     }
     update();
-  }, [update, hideHeader, headerHeight, top, insets, focused, nativeHeader]);
+  }, [update, hideHeader, headerHeight, top, bottomSpace, focused, nativeHeader]);
   const measureContent = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     pendingMeasurement.current = null;
     applyHeight(nativeEvent.layout.height);
@@ -76,17 +97,12 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   // Sample the latest insets on return. Header height itself changes when
   // the stack hides, so it must not restart the navigation effect.
   const restoreClosedFrame = useEffectEvent(() => {
-    const closed = closedFrame.current;
-    // IME-first entry has no closed sample. Use the measured outer bounds
-    // directly because Android may already have resized the window.
     const title = headerHeight || top + titleHeight.current;
-    let available = closed ? closed.height + closed.insets - insets : null;
-    if (available === null && outerHeight.current !== null) {
-      available = outerHeight.current - title - bottomSpace;
-    }
+    const available = bounds.current ? bounds.current.height - title - bottomSpace : null;
     const reclaim = available !== null && available < minimumHeight;
     if (available !== null) frame.current.height = Math.max(0, available + (reclaim ? title - top : 0));
     frame.current.keyboardVisible = false;
+    possibleResize.current = null;
     pendingMeasurement.current = { hideHeader: reclaim };
     update();
     setNeedsSpace(reclaim);

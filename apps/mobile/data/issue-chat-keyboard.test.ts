@@ -948,7 +948,50 @@ it.each([
   }
 });
 
-it.each(["same window", "shorter split", "larger inset", "newer layout"])("restores the Lead draft on focus with %s", async change => {
+it.each(["lead", "agent"].flatMap(screen =>
+  ["grow", "shrink", "shrink to the previous IME edge"].map(direction => ({ screen, direction })),
+))("uses the latest split bounds on $screen after $direction without a measurement reply", async ({ screen, direction }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(createElement(tab ? ChatTab : ProjectDetail));
+  const short = frame.top + 144 + (tab ? 72 : frame.safe);
+  const growing = direction === "grow";
+  try {
+    frame.height = growing ? short : 568;
+    if (direction === "shrink to the previous IME edge") {
+      const nextIme = short - frame.top - 52;
+      frame.height = short - (tab ? 0 : frame.safe) + nextIme;
+    }
+    await draw();
+    if (!tab) await act(async () => measureTabs(layoutEvent(52)));
+    const draft = await composeWithChips();
+    await keyboard(0, await measure(tab ? 72 : frame.safe, tab ? frame.top : 0));
+    const ime = frame.height - frame.top - 44;
+    keyboardEventsOnly(ime);
+    await keyboard(ime, await measure(tab ? 0 : frame.safe, tab ? frame.top : 0));
+    await applyHeaderChange(screen, true, ime);
+    Object.assign(frame, { height: growing ? 568 : short, origin: 136 });
+    await draw();
+    const nextIme = frame.height - frame.top - 52;
+    keyboardEventsOnly(nextIme);
+    await applyHeaderChange(screen, true, nextIme);
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(growing ? "140px" : "32px");
+    expect(!!document.querySelector("#history #tabs")).toBe(!tab && !growing);
+    expect(measureInner).toHaveBeenCalledOnce();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["same window", "native IME resize", "shorter split", "larger inset", "newer layout"])("restores the Lead draft on focus with %s", async change => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   try {
     if (change === "larger inset") frame.height = 368;
@@ -959,6 +1002,10 @@ it.each(["same window", "shorter split", "larger inset", "newer layout"])("resto
     const ime = frame.height - frame.top - 44;
     await keyboard(ime, container);
     await applyHeaderChange("lead", true, ime);
+    if (change === "native IME resize") {
+      const height = frame.height - ime - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+    }
     const editor = document.querySelector("textarea")!;
     const scrollingTabs = () => !!document.querySelector("#history #tabs");
     expect(editor.style.maxHeight).toBe("32px");
@@ -1022,29 +1069,43 @@ it.each(["comment", "agent"].flatMap(screen =>
   }
 });
 
-it.each(["layout", "content"])("starts a fresh split after an equal-height activity merge, %s first", async first => {
+it.each(["layout", "content"].flatMap(first =>
+  [false, true].map(changeMode => ({ first, changeMode })),
+))("starts a fresh split after an equal-height activity merge, $first first, mode change $changeMode", async ({ first, changeMode }) => {
   const { TimelineList } = await import("@/components/issue/timeline-list");
   const activity = {
     type: "activity" as const, action: "task_completed", actor_type: "agent", actor_id: "one",
     created_at: "2026-01-06T00:00:00Z", id: "a1",
   };
-  const draw = (entries: typeof activity[]) => render(createElement(TimelineList, {
-    issue, entries, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+  const draw = (entries: typeof activity[], layout: "standard" | "compact" = "compact") => render(createElement(TimelineList, {
+    issue, entries, layout, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
   }));
   const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
   await draw([activity]);
   resize(360);
   list.onContentSizeChange(328, 2000);
   scrollAt(160, 1840);
-  await draw([activity, { ...activity, id: "a2" }]);
+  const merged = [activity, { ...activity, id: "a2" }];
+  await draw(merged);
   expect(list.data).toHaveLength(1);
   expect(scrollToEnd).not.toHaveBeenCalled();
+  if (changeMode) {
+    const snapshot = list.data;
+    await draw(merged, "standard");
+    expect(list.data).toBe(snapshot);
+    expect(list.contentContainerStyle.paddingBottom).toBe(16);
+    list.onContentSizeChange(328, 2016);
+    expect(scrollToEnd).toHaveBeenCalledOnce();
+    scrollAt(160, 1856, 2016);
+    scrollToEnd.mockClear();
+  }
+  const start = changeMode ? 2016 : 2000;
   if (first === "layout") resize(250);
-  list.onContentSizeChange(218, 2020);
+  list.onContentSizeChange(218, start + 20);
   if (first === "content") resize(250);
   expect(scrollToEnd).toHaveBeenCalledOnce();
-  scrollAt(160, 1860, 2020);
-  list.onContentSizeChange(218, 2120);
+  scrollAt(160, start + 20 - 160, start + 20);
+  list.onContentSizeChange(218, start + 120);
   expect(scrollToEnd).toHaveBeenCalledTimes(2);
 });
 
