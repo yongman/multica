@@ -1073,15 +1073,20 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
   }
 });
 
+const splitMoves = [
+  { start: 368, delta: 0, delivery: "early" },
+  { start: 352, delta: 0, delivery: "early" },
+  { start: 368, delta: 8, delivery: "early" },
+  { start: 368, delta: 0, delivery: "at focus" },
+  { start: 368, delta: 0, delivery: "after focus" },
+  { start: 368, delta: 0, delivery: "two moves" },
+  { start: 352, delta: 0, delivery: "two moves" },
+];
+
 it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
-  [
-    { start: 368, delta: 0, late: false },
-    { start: 352, delta: 0, late: false },
-    { start: 368, delta: 8, late: false },
-    { start: 368, delta: 0, late: true },
-  ].map(test => ({ screen, ...test })),
-))("restores $screen after moving a system-resized split from $start, IME delta $delta, late dimensions $late", async ({
-  screen, start, delta, late,
+  [true, false].flatMap(cold => splitMoves.map(move => ({ screen, cold, ...move }))),
+))("restores $screen after moving a system-resized split from $start, IME delta $delta, $delivery, cold $cold", async ({
+  screen, start, delta, delivery, cold,
 }) => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   const tab = screen === "agent";
@@ -1091,10 +1096,12 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
   try {
     const draft = await openChatDraft(screen);
     const y = tab ? frame.top : 0;
-    await keyboard(0, await measure(tab ? 72 : frame.safe, y));
+    if (!cold) await keyboard(0, await measure(tab ? 72 : frame.safe, y));
     // Android resizes both rectangles directly, before the divider moves.
-    for (const [height, ime] of [[start, finalIme - delta], [360, finalIme]]) {
-      if (!late) frame.height = height;
+    const heights = delivery === "two moves" ? [start, (start + 360) / 2, 360] : [start, 360];
+    for (const height of heights) {
+      const ime = height === start ? finalIme - delta : finalIme;
+      if (delivery === "early" || delivery === "two moves") frame.height = height;
       await draw();
       keyboardEventsOnly(ime);
       const outer = height - frame.top - ime;
@@ -1107,10 +1114,17 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
     await draw();
     keyboardEventsOnly(0);
     // Only the controller's window sample catches up. Neither view fires again.
-    frame.height = 360;
+    if (delivery === "at focus") frame.height = 360;
     focused.mockReturnValue(true);
     await draw();
     expect(measureInner).toHaveBeenCalledOnce();
+    if (delivery === "after focus") {
+      frame.height = 360;
+      await draw();
+      expect(measureInner).toHaveBeenCalledOnce();
+      const [stale] = measureInner.mock.calls[0];
+      await act(async () => stale(0, 0, 360, 120));
+    }
     const editor = document.querySelector("textarea")!;
     expect(editor.value).toBe(draft);
     expect(editor.style.maxHeight).toBe("140px");
@@ -1118,6 +1132,45 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
     expect(document.querySelector("#history #tabs")).toBeNull();
     expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
     if (tab) expect(document.querySelector("header")).toBeTruthy();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["layout", "reply", "reopen", "leave"])("retires a pending Lead window after a newer %s", async change => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen("lead"));
+  frame.height = 368;
+  try {
+    await openChatDraft("lead");
+    await keyboard(0, await measure(frame.safe));
+    keyboardEventsOnly(124);
+    for (const height of [156, 148]) {
+      await act(async () => measureKeyboardView(layoutEvent(height)));
+      await act(async () => measureContent!(layoutEvent(height)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const [reply] = measureInner.mock.calls[0];
+    if (change === "layout") await act(async () => measureContent!(layoutEvent(120)));
+    if (change === "reply") await act(async () => reply(0, 0, 360, 120));
+    if (change === "reopen") {
+      keyboardEventsOnly(124);
+      keyboardEventsOnly(0);
+    }
+    if (change === "leave") {
+      focused.mockReturnValue(false);
+      await draw();
+      focused.mockReturnValue(true);
+    }
+    frame.height = 360;
+    await draw();
+    await act(async () => reply(0, 0, 360, 248));
+    expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    expect(document.querySelector("#history #tabs")).toBeTruthy();
   } finally {
     focused.mockRestore();
   }
