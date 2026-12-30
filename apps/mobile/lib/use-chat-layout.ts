@@ -1,6 +1,6 @@
 import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Platform, type LayoutChangeEvent, type View } from "react-native";
-import { KeyboardController } from "react-native-keyboard-controller";
+import { KeyboardController, useWindowDimensions } from "react-native-keyboard-controller";
 import { useIsFocused, useNavigation } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { chatLayout } from "./chat-layout";
@@ -16,8 +16,8 @@ function needsTitleSpace(height: number, hidden: boolean, titleHeight: number) {
 type KeyboardEdge = {
   outer: number;
   inset: number;
-  fullHeight: number;
-  splitHeight: number;
+  bottom: number;
+  ime: number;
 };
 
 type WindowBounds = {
@@ -26,14 +26,14 @@ type WindowBounds = {
   edge?: KeyboardEdge;
 };
 
-// adjustResize lets the child fill the outer view. A shorter split still
-// has padding for the current IME, which may change without an outer layout.
-function windowHeightAtEdge(edge: KeyboardEdge, inner: number, ime: number) {
+// Use the same window as KeyboardAvoidingView. A divider move changes the
+// IME edge even if the keyboard height and the screen's local origin stay put.
+function windowHeightAtEdge(edge: KeyboardEdge, inner: number, windowHeight: number) {
   // With the IME below the inset both layouts can fill the outer view.
-  if (ime <= edge.inset || inner <= 0) return;
+  if (edge.ime <= edge.inset || inner <= 0) return;
   const padding = edge.outer - inner;
-  if (Math.abs(padding) < 1) return edge.fullHeight;
-  if (Math.abs(padding - (ime - edge.inset)) < 1) return edge.splitHeight;
+  if (Math.abs(padding) < 1 && Math.abs(windowHeight - edge.ime - edge.bottom) < 1) return windowHeight;
+  if (Math.abs(padding - (edge.ime - edge.inset)) < 1) return edge.bottom + edge.inset;
 }
 
 /** Measure inside keyboard padding. Moving the tabs into history must not
@@ -42,6 +42,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   const navigation = useNavigation();
   const focused = useIsFocused();
   const { top, bottom = 0 } = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const nativeHeader = headerHeight !== undefined;
   const [needsSpace, setNeedsSpace] = useState(false);
   const hideHeader = needsSpace && (!nativeHeader || focused);
@@ -76,13 +77,14 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     const nextHeight = outerBottom + inset;
     const previous = bounds.current;
     const ime = visible ? KeyboardController.state().height : 0;
-    if (previous && !previous.initialWithIme && ime > inset &&
-        Math.abs(previous.height - ime - outerBottom) < 1) {
-      // Fabric can omit an unchanged inner rectangle. Use its last height
-      // provisionally and let the next actual child measurement settle it.
-      const edge = { outer: height, inset, fullHeight: previous.height, splitHeight: nextHeight };
+    if (previous && !previous.initialWithIme && ime > inset) {
+      // Fabric can omit an unchanged child. Keep the outer sample even if
+      // the new window dimensions or child layout have yet to arrive.
+      const edge = { outer: height, inset, bottom: outerBottom, ime };
+      const atPreviousEdge = Math.abs(previous.height - ime - outerBottom) < 1;
       bounds.current = {
-        height: windowHeightAtEdge(edge, frame.current.height, ime) ?? previous.height,
+        height: windowHeightAtEdge(edge, frame.current.height, windowHeight) ??
+          (atPreviousEdge ? previous.height : nextHeight),
         initialWithIme: false,
         edge,
       };
@@ -93,16 +95,16 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     const initialWithIme = visible && (!previous ||
       (previous.initialWithIme && Math.abs(previous.height - nextHeight) < 1));
     bounds.current = { height: nextHeight, initialWithIme };
-  }, [hideHeader, nativeHeader, headerHeight, top, bottomSpace]);
+  }, [hideHeader, nativeHeader, headerHeight, top, bottomSpace, windowHeight]);
 
   const applyHeight = useCallback((height: number) => {
     frame.current.height = height;
     if (Platform.OS === "android") {
       frame.current.keyboardVisible = KeyboardController.isVisible();
-      const edge = bounds.current?.edge;
-      if (edge && frame.current.keyboardVisible) {
-        const measured = windowHeightAtEdge(edge, height, KeyboardController.state().height);
-        if (measured !== undefined) bounds.current = { height: measured, initialWithIme: false };
+      const current = bounds.current;
+      if (current?.edge && frame.current.keyboardVisible) {
+        current.edge.ime = KeyboardController.state().height;
+        current.height = windowHeightAtEdge(current.edge, height, windowHeight) ?? current.height;
       }
       if (!hideHeader && !frame.current.keyboardVisible && height > 0) {
         const title = headerHeight || top + titleHeight.current;
@@ -115,7 +117,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
       }
     }
     update();
-  }, [update, hideHeader, headerHeight, top, bottomSpace, focused, nativeHeader]);
+  }, [update, hideHeader, headerHeight, top, bottomSpace, focused, nativeHeader, windowHeight]);
   const measureContent = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     pendingMeasurement.current = null;
     applyHeight(nativeEvent.layout.height);
@@ -125,8 +127,14 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   // the stack hides, so it must not restart the navigation effect.
   const restoreClosedFrame = useEffectEvent(() => {
     const title = headerHeight || top + titleHeight.current;
-    if (bounds.current) bounds.current.edge = undefined;
-    const available = bounds.current ? bounds.current.height - title - bottomSpace : null;
+    // The controller's window event may have followed both layout events.
+    // Check the last open rectangle before replacing it with closed geometry.
+    const current = bounds.current;
+    if (current?.edge) {
+      current.height = windowHeightAtEdge(current.edge, frame.current.height, windowHeight) ?? current.height;
+      current.edge = undefined;
+    }
+    const available = current ? current.height - title - bottomSpace : null;
     const reclaim = available !== null && available < minimumHeight;
     if (available !== null) frame.current.height = Math.max(0, available + (reclaim ? title - top : 0));
     frame.current.keyboardVisible = false;

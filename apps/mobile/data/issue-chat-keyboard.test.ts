@@ -131,7 +131,12 @@ vi.doMock("react-native-reanimated", () => ({
 vi.doMock("react-native-keyboard-controller", async () => {
   const controller = await vi.importActual<{ default: unknown }>("react-native-keyboard-controller/src/components/KeyboardAvoidingView/index.tsx");
   const { KeyboardController } = await vi.importActual("react-native-keyboard-controller/src/module");
-  return { KeyboardController, KeyboardAvoidingView: controller.default, KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); } };
+  return {
+    KeyboardController,
+    useWindowDimensions: () => frame,
+    KeyboardAvoidingView: controller.default,
+    KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); },
+  };
 });
 vi.doMock("react-native", () => ({
   Platform: { OS: "android" },
@@ -550,6 +555,16 @@ function chatScreen(screen: string) {
   if (screen === "agent") return createElement(ChatTab);
   if (screen === "lead") return createElement(ProjectDetail);
   return createElement(IssueChat);
+}
+
+async function openChatDraft(screen: string) {
+  if (screen === "side") {
+    await openIssue();
+    await composeWithChips();
+    await act(async () => document.getElementById("composer.send")!.click());
+  } else await render(chatScreen(screen));
+  if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
+  return composeWithChips(screen === "comment" ? "comments.composer_pill" : "composer.message");
 }
 
 it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport during edits, IME frames and split resize", async screen => {
@@ -1012,13 +1027,7 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
   const finalIme = short - frame.top - (shrink ? 52 : 44);
   frame.height = shrink ? short - bottom + finalIme : short;
   try {
-    if (screen === "side") {
-      await openIssue();
-      await composeWithChips();
-      await act(async () => document.getElementById("composer.send")!.click());
-    } else await draw();
-    if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
-    const draft = await composeWithChips(screen === "comment" ? "comments.composer_pill" : "composer.message");
+    const draft = await openChatDraft(screen);
     await keyboard(0, await measure(closedBottom, tab ? frame.top : 0));
     const ime = frame.height - frame.top - (shrink ? 52 : 44);
     keyboardEventsOnly(ime);
@@ -1059,6 +1068,56 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
     expect(!!document.getElementById("composer.hide_keyboard")).toBe(shrink);
     expect(!!document.querySelector("#history #tabs")).toBe(screen === "lead" && shrink);
     expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  [
+    { start: 368, delta: 0, late: false },
+    { start: 352, delta: 0, late: false },
+    { start: 368, delta: 8, late: false },
+    { start: 368, delta: 0, late: true },
+  ].map(test => ({ screen, ...test })),
+))("restores $screen after moving a system-resized split from $start, IME delta $delta, late dimensions $late", async ({
+  screen, start, delta, late,
+}) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(chatScreen(screen));
+  const finalIme = tab ? 172 : 124;
+  Object.assign(frame, { top: tab ? 73 : 88, height: start, origin: 136 });
+  try {
+    const draft = await openChatDraft(screen);
+    const y = tab ? frame.top : 0;
+    await keyboard(0, await measure(tab ? 72 : frame.safe, y));
+    // Android resizes both rectangles directly, before the divider moves.
+    for (const [height, ime] of [[start, finalIme - delta], [360, finalIme]]) {
+      if (!late) frame.height = height;
+      await draw();
+      keyboardEventsOnly(ime);
+      const outer = height - frame.top - ime;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y, height: outer } } }));
+      expect(animatedPadding().paddingBottom).toBe(0);
+      await act(async () => measureContent!(layoutEvent(outer)));
+    }
+    expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    // Only the controller's window sample catches up. Neither view fires again.
+    frame.height = 360;
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeNull();
+    expect(document.querySelector("#history #tabs")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    if (tab) expect(document.querySelector("header")).toBeTruthy();
   } finally {
     focused.mockRestore();
   }
