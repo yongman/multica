@@ -119,7 +119,6 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
   tabBarHeight?: number;
 }) {
   const insets = useSafeAreaInsets();
-  const { layout, contentRef, measureContent, hideHeader, keyboardStyle, measureHeader } = useChatLayout(headerHeight, tabBarHeight);
   const adaptive = !!issue || Platform.OS === "android";
   const qc = useQueryClient();
   const { t } = useT("chat");
@@ -261,6 +260,8 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
   const screenId = useId();
   const issueOwner = issue ? `issue:${issue.workspace_id}:${issue.id}:${screenId}` : null;
   const draftOwner = activeSessionId ?? issueOwner ?? `new:${wsId}:${currentAgent?.id}`;
+  const { layout, contentRef, measureContent, hideHeader, keyboardStyle, measureHeader } =
+    useChatLayout(draftOwner, headerHeight, tabBarHeight);
   useLayoutEffect(() => () => {
     if (issueOwner) useChatDraftsStore.getState().discardDirectDrafts(issueOwner);
   }, [issueOwner]);

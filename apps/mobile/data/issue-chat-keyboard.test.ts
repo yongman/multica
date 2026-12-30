@@ -189,7 +189,7 @@ vi.doMock("@tanstack/react-query", async () => ({
     if (queryKey[0] === "members") return { isFetchedAfterMount: true, data: [{ user_id: "owner", role: "member" }] };
     if (queryKey[2] === "detail") return { data: issue };
     if (queryKey[2] === "timeline") return { data: comments };
-    if (queryKey[2] === "sessions") return { data: [directSession] };
+    if (queryKey[2] === "sessions") return { data: [directSession, { ...directSession, id: "second" }] };
     if (queryKey[1] === "messages" && queryKey[2]) {
       return { data: history(queryKey[2]) };
     }
@@ -1133,6 +1133,111 @@ it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
     expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
     if (tab) expect(document.querySelector("header")).toBeTruthy();
   } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  ["early", "between", "late", "IME first", "window first"].map(order => ({ screen, order })),
+))("keeps the confirmed $screen split with $order delivery and no closed seed", async ({ screen, order }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen(screen));
+  const tab = screen === "agent";
+  const ime = tab ? 172 : 124;
+  const y = tab ? 73 : 0;
+  const start = order === "IME first" ? 368 : order === "window first" ? 352 : 360;
+  const deliver = async (height: number) => {
+    frame.height = height;
+    await draw();
+  };
+  const outer = (height: number) => act(async () => measureKeyboardView({
+    nativeEvent: { layout: { y, height: height - frame.top - ime } },
+  }));
+  const inner = (height: number) => act(async () => measureContent!(layoutEvent(height - frame.top - ime)));
+  try {
+    Object.assign(frame, { height: start, top: tab ? 73 : 88, origin: 136 });
+    const draft = await openChatDraft(screen);
+    keyboardEventsOnly(ime + start - 360);
+    await outer(360);
+    await inner(360);
+    if (start === 360) {
+      if (order === "early") await deliver(352);
+      await outer(352);
+      if (order === "between") await deliver(352);
+      await inner(352);
+      if (order === "late") await deliver(352);
+      await deliver(360);
+      await outer(360);
+      await inner(360);
+    } else {
+      // The two deltas cancel. Neither view delivers another layout.
+      if (order === "IME first") keyboardEventsOnly(ime);
+      await deliver(360);
+      if (order === "window first") keyboardEventsOnly(ime);
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeNull();
+    expect(document.querySelector("#history #tabs")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["retained", "blurred", "focused"].flatMap(session =>
+  ["window", "reply"].map(delivery => ({ session, delivery })),
+))("uses the current Agent split after a stale $delivery, session $session", async ({ session, delivery }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const { useChatSessionPickerStore: picker } = await import("@/data/stores/chat-session-picker-store");
+  const draw = () => render(chatScreen("agent"));
+  const secondDraft = "second\n".repeat(12);
+  const select = () => act(async () => {
+    useChatDraftsStore.getState().setDraft("second", secondDraft);
+    useMentionDraftStore.getState().toggle({ type: "issue", name: "EX-9", id: "next" }, "second");
+    picker.getState().requestSelect("second");
+  });
+  try {
+    Object.assign(frame, { height: 368, top: 73, origin: 136 });
+    const draft = await openChatDraft("agent");
+    await keyboard(0, await measure(72, 73));
+    keyboardEventsOnly(172);
+    for (const height of [123, 115]) {
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 73, height } } }));
+      await act(async () => measureContent!(layoutEvent(height)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    if (session === "blurred") await select();
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const [reply] = measureInner.mock.calls[0];
+    if (session === "focused") await select();
+    if (delivery === "reply") await act(async () => reply(0, 0, 360, 264));
+    else {
+      frame.height = 360;
+      await draw();
+    }
+    if (session === "focused") expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    frame.height = 224;
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(session === "retained" ? draft : secondDraft);
+    expect(editor.style.maxHeight).toBe("32px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeTruthy();
+    expect(document.querySelector("header")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("24px");
+  } finally {
+    picker.getState().reset();
     focused.mockRestore();
   }
 });

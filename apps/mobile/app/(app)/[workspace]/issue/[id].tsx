@@ -72,7 +72,7 @@ export default function IssueDetail() {
   const timeline = useQuery(issueTimelineOptions(wsId, id));
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
-  const { layout, contentRef, measureContent, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, keyboardStyle, measureHeader } = useChatLayout(id, headerHeight);
   const android = Platform.OS === "android";
   const timelineRef = useRef<TimelineHandle>(null);
   const openedID = detail.data?.id;

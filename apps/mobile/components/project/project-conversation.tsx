@@ -53,7 +53,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
   const headerHeight = useHeaderHeight();
-  const { layout, contentRef, measureContent, measureTabs, keyboardStyle, measureHeader } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, measureTabs, keyboardStyle, measureHeader } = useChatLayout(sessionId, headerHeight);
   const { composer, scrollTabs, historyHeight } = layout;
   const compact = composer !== "standard";
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");

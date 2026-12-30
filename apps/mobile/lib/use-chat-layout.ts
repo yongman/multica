@@ -26,11 +26,14 @@ type WindowBounds = {
   edge?: KeyboardEdge;
 };
 
-type PendingMeasurement = {
-  hideHeader: boolean;
+type Recovery = {
   closedEvent: ReturnType<typeof KeyboardController.state>;
-  open?: { edge: KeyboardEdge; inner: number };
-};
+  windowHeight: number;
+} & (
+  | { source: "pending"; hideHeader: boolean; open?: { edge: KeyboardEdge; inner: number } }
+  | { source: "window" }
+  | { source: "measurement"; height: number }
+);
 
 // Use the same window as KeyboardAvoidingView. A divider move changes the
 // IME edge even if the keyboard height and the screen's local origin stay put.
@@ -48,9 +51,23 @@ function windowHeightAtEdge(edge: KeyboardEdge, inner: number, windowHeight: num
   if (Math.abs(padding - (edge.ime - edge.inset)) < 1) return edge.bottom + edge.inset;
 }
 
+function refreshOpenBounds(bounds: WindowBounds, inner: number, windowHeight: number) {
+  const edge = bounds.edge;
+  if (!edge || !KeyboardController.isVisible()) return;
+  edge.ime = KeyboardController.state().height;
+  const height = windowHeightAtEdge(edge, inner, windowHeight);
+  if (height === undefined) return;
+  bounds.height = height;
+  // Once a different window is confirmed, returning to the initial height
+  // is a real divider move, regardless of which layout arrived first.
+  if (edge.initialWindow !== undefined && Math.abs(windowHeight - edge.initialWindow) >= 1) {
+    edge.initialWindow = undefined;
+  }
+}
+
 /** Measure inside keyboard padding. Moving the tabs into history must not
  * change the measured frame or the height used to decide when they fit. */
-export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
+export function useChatLayout(owner: string, headerHeight?: number, tabBarHeight?: number) {
   const navigation = useNavigation();
   const focused = useIsFocused();
   const { top, bottom = 0 } = useSafeAreaInsets();
@@ -70,7 +87,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   }, []);
   const contentRef = useRef<View>(null);
   const wasFocused = useRef(focused);
-  const pendingMeasurement = useRef<PendingMeasurement | null>(null);
+  const recovery = useRef<Recovery | null>(null);
   // Store the latest local bounds in one coordinate system. A split can
   // resize while the IME is open, invalidating an earlier closed sample.
   const bounds = useRef<WindowBounds | null>(null);
@@ -78,7 +95,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   const measureHeader = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const { height, y } = nativeEvent.layout;
     if (height <= 0) return;
-    pendingMeasurement.current = null;
+    recovery.current = null;
     // The tab's header is a sibling in the same coordinate system.
     if (!nativeHeader && !hideHeader) titleHeight.current = Math.max(0, y - top);
     // Local y includes the in-page title or safe margin. Account only for
@@ -95,17 +112,13 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     // Retain the first open rectangle too. The controller event can arrive
     // before, between or after the view layouts for the first divider move.
     const previous = bounds.current;
-    const initial = previous ? previous.edge?.initialWindow : windowHeight;
-    const initialWindow = initial !== undefined && Math.abs(initial - windowHeight) < 1 ? initial : undefined;
+    const initialWindow = previous ? previous.edge?.initialWindow : windowHeight;
     const ime = KeyboardController.state().height;
     const edge = { outer: height, inset, bottom: outerBottom, ime, initialWindow };
     const atPreviousEdge = previous && initialWindow === undefined && ime > inset &&
       Math.abs(previous.height - ime - outerBottom) < 1;
-    bounds.current = {
-      height: windowHeightAtEdge(edge, frame.current.height, windowHeight) ??
-        (atPreviousEdge ? previous.height : nextHeight),
-      edge,
-    };
+    bounds.current = { height: atPreviousEdge ? previous.height : nextHeight, edge };
+    refreshOpenBounds(bounds.current, frame.current.height, windowHeight);
   }, [hideHeader, nativeHeader, headerHeight, top, bottomSpace, windowHeight]);
 
   const applyHeight = useCallback((height: number) => {
@@ -113,10 +126,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     if (Platform.OS === "android") {
       frame.current.keyboardVisible = KeyboardController.isVisible();
       const current = bounds.current;
-      if (current?.edge && frame.current.keyboardVisible) {
-        current.edge.ime = KeyboardController.state().height;
-        current.height = windowHeightAtEdge(current.edge, height, windowHeight) ?? current.height;
-      }
+      if (current) refreshOpenBounds(current, height, windowHeight);
       if (!hideHeader && !frame.current.keyboardVisible && height > 0) {
         const title = headerHeight || top + titleHeight.current;
         bounds.current = { height: height + title + bottomSpace };
@@ -130,7 +140,7 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     update();
   }, [update, hideHeader, headerHeight, top, bottomSpace, focused, nativeHeader, windowHeight]);
   const measureContent = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
-    pendingMeasurement.current = null;
+    recovery.current = null;
     applyHeight(nativeEvent.layout.height);
   }, [applyHeight]);
 
@@ -147,22 +157,40 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     setNeedsSpace(reclaim);
     return reclaim;
   });
+  const requestMeasurement = useEffectEvent((hidden: boolean, open?: { edge: KeyboardEdge; inner: number }) => {
+    recovery.current = {
+      source: "pending", windowHeight, hideHeader: hidden, closedEvent: KeyboardController.state(), open,
+    };
+  });
   const restoreClosedFrame = useEffectEvent(() => {
     const current = bounds.current;
     const edge = current?.edge;
     const inner = frame.current.height;
     const measured = edge && windowHeightAtEdge(edge, inner, windowHeight);
     const reclaim = applyClosedFrame(measured ?? current?.height);
-    pendingMeasurement.current = {
-      hideHeader: reclaim,
-      closedEvent: KeyboardController.state(),
-      open: edge && measured === undefined ? { edge, inner } : undefined,
-    };
+    requestMeasurement(reclaim, edge && measured === undefined ? { edge, inner } : undefined);
     return reclaim;
   });
   useLayoutEffect(() => () => {
-    pendingMeasurement.current = null;
+    bounds.current = null;
+    recovery.current = null;
   }, [navigation]);
+
+  // The session picker can replace the editor without unmounting the route.
+  const previousOwner = useRef(owner);
+  useLayoutEffect(() => {
+    if (previousOwner.current === owner) return;
+    previousOwner.current = owner;
+    bounds.current = null;
+    if (recovery.current && focused && !KeyboardController.isVisible()) requestMeasurement(hideHeader);
+    else recovery.current = null;
+  }, [owner, focused, hideHeader]);
+
+  // Equal IME and window deltas can leave both rectangles unchanged. Pair
+  // them again on window delivery and on blur, while the IME is still open.
+  useLayoutEffect(() => {
+    if (bounds.current) refreshOpenBounds(bounds.current, frame.current.height, windowHeight);
+  }, [focused, windowHeight]);
 
   useLayoutEffect(() => {
     const returning = focused && !wasFocused.current;
@@ -174,8 +202,8 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
       } else {
         // A previous visit may have ended before the native read completed.
         // Give this visit its own request without reusing the old geometry.
-        if (pendingMeasurement.current && !KeyboardController.isVisible()) {
-          pendingMeasurement.current = { hideHeader, closedEvent: KeyboardController.state() };
+        if (recovery.current?.source === "pending" && !KeyboardController.isVisible()) {
+          requestMeasurement(hideHeader);
         }
         if (!nativeHeader) setNeedsSpace(needsTitleSpace(last.height, hideHeader, titleHeight.current));
       }
@@ -188,23 +216,37 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
   // A split window or bottom bar can change while navigation freezes a
   // route. Read the inner height once the expected title state is mounted.
   useLayoutEffect(() => {
-    const request = pendingMeasurement.current;
+    const request = recovery.current;
     if (!request) return;
     if (!focused) {
-      request.open = undefined;
+      if (request.source === "pending") request.open = undefined;
+      else recovery.current = null;
       return;
     }
     // The controller replaces its last event on every show and hide, even
     // if the keyboard reopened and closed between two renders.
     if (request.closedEvent !== KeyboardController.state()) {
-      pendingMeasurement.current = null;
+      recovery.current = null;
       return;
     }
+    const title = headerHeight || top + titleHeight.current;
+    const chrome = (hideHeader ? top : title) + bottomSpace;
+    if (windowHeight > 0 && windowHeight !== request.windowHeight) {
+      // A delayed match can itself precede the current split. A native
+      // reply takes priority unless it no longer fits in the new window.
+      const required = request.source === "measurement" ? request.height : frame.current.height + chrome;
+      if (request.source === "window" || windowHeight < required || windowHeight < title + bottomSpace + minimumHeight) {
+        recovery.current = { source: "window", windowHeight, closedEvent: request.closedEvent };
+        applyClosedFrame(windowHeight);
+        return;
+      }
+    }
+    if (request.source !== "pending") return;
     if (request.open) {
       const { edge, inner } = request.open;
       const height = windowHeightAtEdge(edge, inner, windowHeight);
       if (height !== undefined) {
-        pendingMeasurement.current = null;
+        recovery.current = { source: "window", windowHeight, closedEvent: request.closedEvent };
         applyClosedFrame(height);
         return;
       }
@@ -212,13 +254,16 @@ export function useChatLayout(headerHeight?: number, tabBarHeight?: number) {
     if (request.hideHeader !== hideHeader) return;
     let active = true;
     contentRef.current?.measure((_x, _y, _width, height) => {
-      if (!active || request !== pendingMeasurement.current || height <= 0 ||
+      if (!active || request !== recovery.current || height <= 0 ||
           request.closedEvent !== KeyboardController.state() || KeyboardController.isVisible()) return;
-      pendingMeasurement.current = null;
+      recovery.current = {
+        source: "measurement", windowHeight, closedEvent: request.closedEvent,
+        height: height + chrome,
+      };
       applyHeight(height);
     });
     return () => { active = false; };
-  }, [focused, hideHeader, bottom, applyHeight, windowHeight]);
+  }, [owner, focused, hideHeader, top, headerHeight, bottomSpace, applyHeight, windowHeight]);
   const measureTabs = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     frame.current.tabs = nativeEvent.layout.height;
     update();
