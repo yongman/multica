@@ -31,6 +31,8 @@ function history(session: string) {
 const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
 const createComment = vi.fn();
 const scrollToEnd = vi.fn();
+const getLayout = vi.fn<() => { y: number; height: number } | undefined>();
+const measureInner = vi.fn<(receive: (x: number, y: number, width: number, height: number) => void) => void>();
 const dismissKeyboard = vi.fn();
 const agents = ["one", "two"].map(id => AgentSchema.parse({ id, name: id, runtime_id: "r", owner_id: "owner" }));
 const frame = { height: 568, top: 88, safe: 24, origin: 0 };
@@ -40,6 +42,7 @@ type Layout = (event: { nativeEvent: { layout: { y: number; height: number; widt
 type Event = { height: number; progress: number };
 type Handler = { onStart(event: Event): void; onMove(event: Event): void; onEnd(event: Event): void };
 const handlers = new Set<Handler>();
+const keyboardEvents = new Map<string, (event: Event) => void>();
 let measureKeyboardView: Layout;
 let measureContent: Layout | undefined;
 let measureTabs: Layout;
@@ -85,15 +88,29 @@ vi.doMock("react-native-safe-area-context", () => ({
     style: { paddingBottom: edges.includes("bottom") ? frame.safe : 0 },
   }, children),
 }));
-vi.doMock("react-native-keyboard-controller/src/bindings", () => ({ KeyboardControllerNative: { viewPositionInWindow: position } }));
+vi.doMock("react-native-keyboard-controller/src/bindings", () => ({
+  KeyboardControllerNative: { viewPositionInWindow: position },
+  KeyboardEvents: { addListener: (name: string, listener: (event: Event) => void) => keyboardEvents.set(name, listener) },
+}));
 vi.doMock("react-native-keyboard-controller/src/context", () => ({
   useKeyboardContext: () => ({ reanimated: { height: { value: 0 }, progress: { value: 0 } } }),
 }));
 vi.doMock("react-native-keyboard-controller/src/hooks", () => ({
   useWindowDimensions: () => frame,
   useKeyboardHandler: (handler: Handler) => useEffect(() => {
-    handlers.add(handler);
-    return () => { handlers.delete(handler); };
+    const events = {
+      ...handler,
+      onStart(event: Event) {
+        if (event.height) keyboardEvents.get("keyboardWillShow")?.(event);
+        handler.onStart(event);
+      },
+      onEnd(event: Event) {
+        handler.onEnd(event);
+        if (!event.height) keyboardEvents.get("keyboardDidHide")?.(event);
+      },
+    };
+    handlers.add(events);
+    return () => { handlers.delete(events); };
   }, [handler]),
 }));
 type Box = { children?: ReactNode; style?: object; className?: string; onLayout?: Layout };
@@ -113,11 +130,18 @@ vi.doMock("react-native-reanimated", () => ({
 }));
 vi.doMock("react-native-keyboard-controller", async () => {
   const controller = await vi.importActual<{ default: unknown }>("react-native-keyboard-controller/src/components/KeyboardAvoidingView/index.tsx");
-  return { KeyboardAvoidingView: controller.default, KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); } };
+  const { KeyboardController } = await vi.importActual("react-native-keyboard-controller/src/module");
+  return {
+    KeyboardController,
+    useWindowDimensions: () => frame,
+    KeyboardAvoidingView: controller.default,
+    KeyboardStickyView: () => { throw Error("Duplicate keyboard handler"); },
+  };
 });
 vi.doMock("react-native", () => ({
   Platform: { OS: "android" },
-  View: ({ children, style, className, onLayout }: Box) => {
+  View: function TestView({ ref, children, style, className, onLayout }: Box & { ref?: Ref<unknown> }) {
+    useImperativeHandle(ref, () => ({ measure: measureInner }));
     if (onLayout && className === "flex-1") measureContent = onLayout;
     else if (onLayout) measureTabs = onLayout;
     const flatStyle = Array.isArray(style) ? Object.assign({}, ...style) : style;
@@ -165,7 +189,7 @@ vi.doMock("@tanstack/react-query", async () => ({
     if (queryKey[0] === "members") return { isFetchedAfterMount: true, data: [{ user_id: "owner", role: "member" }] };
     if (queryKey[2] === "detail") return { data: issue };
     if (queryKey[2] === "timeline") return { data: comments };
-    if (queryKey[2] === "sessions") return { data: [directSession] };
+    if (queryKey[2] === "sessions") return { data: [directSession, { ...directSession, id: "second" }] };
     if (queryKey[1] === "messages" && queryKey[2]) {
       return { data: history(queryKey[2]) };
     }
@@ -227,7 +251,7 @@ vi.mock("@shopify/flash-list", () => ({
   useRecyclingState: useState,
   FlashList: function TestList(props: ListProps) {
     list = props;
-    useImperativeHandle(props.ref, () => ({ scrollToEnd, getNativeScrollRef: () => ({ scrollToEnd }) }));
+    useImperativeHandle(props.ref, () => ({ scrollToEnd, getLayout, getNativeScrollRef: () => ({ scrollToEnd }) }));
     return createElement("div", { id: "history" }, props.ListHeaderComponent,
       props.data.map(item => createElement("article", { key: props.keyExtractor(item) }, props.renderItem({ item }))),
       props.ListFooterComponent);
@@ -243,8 +267,11 @@ let client: QueryClient;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  keyboardEvents.get("keyboardDidHide")?.({ height: 0, progress: 0 });
   navigate.mockReset();
   position.mockReset();
+  getLayout.mockReset();
+  measureInner.mockReset();
   Object.assign(frame, { height: 568, top: 88, safe: 24, origin: 0 });
   availability = "online";
   stackHidden = false;
@@ -284,20 +311,23 @@ async function measure(bottomInset: number, localY = 0) {
   await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: localY, height } } }));
   return height;
 }
-async function keyboard(height: number, container: number) {
+function keyboardEventsOnly(height: number) {
   const event = { height, progress: height ? 1 : 0 };
   for (const handler of handlers) {
     handler.onStart(event);
     handler.onMove(event);
     handler.onEnd(event);
   }
+}
+async function keyboard(height: number, container: number) {
+  keyboardEventsOnly(height);
   const available = container - animatedPadding().paddingBottom;
   await act(async () => measureContent?.({ nativeEvent: { layout: { y: 0, height: available } } }));
   return available;
 }
 
-async function composeWithChips() {
-  await act(async () => document.getElementById("composer.message")!.click());
+async function composeWithChips(pill = "composer.message") {
+  await act(async () => document.getElementById(pill)!.click());
   const text = "a line\n".repeat(12);
   await act(async () => host.typeText(text));
   const store = useChatDraftsStore.getState();
@@ -520,15 +550,27 @@ async function applyHeaderChange(screen: string, hidden: boolean, ime: number) {
   return space;
 }
 
+function chatScreen(screen: string) {
+  if (screen === "comment") return createElement(IssueDetail);
+  if (screen === "agent") return createElement(ChatTab);
+  if (screen === "lead") return createElement(ProjectDetail);
+  return createElement(IssueChat);
+}
+
+async function openChatDraft(screen: string) {
+  if (screen === "side") {
+    await openIssue();
+    await composeWithChips();
+    await act(async () => document.getElementById("composer.send")!.click());
+  } else await render(chatScreen(screen));
+  if (screen === "lead") await act(async () => measureTabs(layoutEvent(52)));
+  return composeWithChips(screen === "comment" ? "comments.composer_pill" : "composer.message");
+}
+
 it.each(["comment", "lead", "agent", "side"])("tracks the inner %s viewport during edits, IME frames and split resize", async screen => {
   const comment = screen === "comment";
   const tab = screen === "agent";
-  const route = () => {
-    if (comment) return createElement(IssueDetail);
-    if (tab) return createElement(ChatTab);
-    if (screen === "lead") return createElement(ProjectDetail);
-    return createElement(IssueChat);
-  };
+  const route = () => chatScreen(screen);
   if (screen === "side") {
     await openIssue();
     await composeWithChips();
@@ -852,24 +894,510 @@ it.each(["offline", "unstable"] as const)("fits the queued line, caption and %s 
   expect(90 - 32 - tail).toBeGreaterThanOrEqual(20);
 });
 
-it("follows the next measured chat update after a size-neutral ID confirmation", async () => {
+it.each(["new data", "image layout", "earlier image", "unchanged row", "replacement"])("handles %s across a tail ID change", async update => {
   const { ChatMessageList } = await import("@/components/chat/chat-message-list");
   const draw = (id: string, content: string) => render(createElement(ChatMessageList, {
     messages: [{ id, content, chat_session_id: "chat", role: "user", task_id: null, created_at: "2026-01-01" }],
     loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(),
   }));
-  await draw("pending", "original");
+  await draw(update === "replacement" ? "previous" : "optimistic-1", "original");
   list.onLayout(layoutEvent(160));
   list.onContentSizeChange(360, 2028);
   scrollAt(160, 1868, 2028);
+  getLayout.mockReturnValue({ y: 1900, height: 100 });
   await draw("confirmed", "original");
   expect(scrollToEnd).not.toHaveBeenCalled();
-  await draw("confirmed", "longer message".repeat(20));
+  if (update === "new data") await draw("confirmed", "longer message".repeat(20));
+  if (update === "image layout") getLayout.mockReturnValue({ y: 1900, height: 200 });
+  if (update === "earlier image" || update === "replacement") getLayout.mockReturnValue({ y: 2000, height: 100 });
   list.onContentSizeChange(360, 2128);
-  expect(scrollToEnd.mock.calls).toEqual([[{ animated: false }]]);
+  const follow = update !== "unchanged row" && update !== "replacement";
+  expect(scrollToEnd.mock.calls).toEqual(follow ? [[{ animated: false }]] : []);
 });
 
-it.each(["comment", "agent"])("restores the retained %s title on focus without another layout", async screen => {
+it.each([
+  { screen: "lead", height: 568, single: false, tabsInside: false },
+  { screen: "lead", height: 568, single: true, tabsInside: true, resized: true },
+  { screen: "lead", height: 352, single: false, tabsInside: true },
+  { screen: "lead", height: 232, single: true, tabsInside: true },
+  { screen: "agent", height: 568, single: false, tabsInside: false },
+  { screen: "agent", height: 280, single: true, tabsInside: false },
+])("restores $screen from an IME-first outer frame at $height dp, single row $single", async test => {
+  const { screen, height, single, tabsInside } = test;
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(createElement(tab ? ChatTab : ProjectDetail));
+  try {
+    frame.height = height;
+    await draw();
+    if (!tab) await act(async () => measureTabs(layoutEvent(74)));
+    const draft = await composeWithChips();
+    const ime = height - frame.top - 44;
+    keyboardEventsOnly(ime);
+    const container = await measure(tab ? 0 : frame.safe, tab ? frame.top : 0);
+    expect(await keyboard(ime, container)).toBe(44);
+    await applyHeaderChange(screen, true, ime);
+    if (test.resized) {
+      // The native window already ends at the keyboard. Its measured
+      // outer height includes the 64 dp reclaimed from the stack title.
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height: 108 } } }));
+    }
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(single ? "32px" : "140px");
+    expect(!!document.querySelector("#history #tabs")).toBe(tabsInside);
+    expect(measureInner).toHaveBeenCalledOnce();
+    if (test.resized) {
+      expect(document.getElementById("keyboard")!.style.marginTop).toBe("24px");
+      const [receive] = measureInner.mock.lastCall!;
+      await act(async () => receive(0, 0, 360, 520));
+      expect(editor.style.maxHeight).toBe("140px");
+      expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    }
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "agent"].flatMap(screen =>
+  ["grow", "shrink", "shrink to the previous IME edge"].map(direction => ({ screen, direction })),
+))("uses the latest split bounds on $screen after $direction without a measurement reply", async ({ screen, direction }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(createElement(tab ? ChatTab : ProjectDetail));
+  const short = frame.top + 144 + (tab ? 72 : frame.safe);
+  const growing = direction === "grow";
+  try {
+    frame.height = growing ? short : 568;
+    if (direction === "shrink to the previous IME edge") {
+      const nextIme = short - frame.top - 52;
+      frame.height = short - (tab ? 0 : frame.safe) + nextIme;
+    }
+    await draw();
+    if (!tab) await act(async () => measureTabs(layoutEvent(52)));
+    const draft = await composeWithChips();
+    await keyboard(0, await measure(tab ? 72 : frame.safe, tab ? frame.top : 0));
+    const ime = frame.height - frame.top - 44;
+    keyboardEventsOnly(ime);
+    await keyboard(ime, await measure(tab ? 0 : frame.safe, tab ? frame.top : 0));
+    await applyHeaderChange(screen, true, ime);
+    Object.assign(frame, { height: growing ? 568 : short, origin: 136 });
+    await draw();
+    const nextIme = frame.height - frame.top - 52;
+    keyboardEventsOnly(nextIme);
+    await applyHeaderChange(screen, true, nextIme);
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(growing ? "140px" : "32px");
+    expect(!!document.querySelector("#history #tabs")).toBe(!tab && !growing);
+    expect(measureInner).toHaveBeenCalledOnce();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  [
+    { change: "split at IME edge", shrink: true },
+    { change: "split then taller IME", shrink: true, delta: 8 },
+    { change: "split then shorter IME", shrink: true, delta: -8 },
+    { change: "native resize after split", shrink: false },
+    { change: "native resize without inner event", shrink: false },
+  ].map(test => ({ screen, ...test })),
+))("restores $screen after $change with no measurement reply", async ({ screen, change, shrink, delta }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(chatScreen(screen));
+  const bottom = tab ? 0 : frame.safe;
+  const closedBottom = tab ? 72 : frame.safe;
+  frame.top = tab ? 73 : 88;
+  const short = frame.top + 144 + closedBottom;
+  const finalIme = short - frame.top - (shrink ? 52 : 44);
+  frame.height = shrink ? short - bottom + finalIme : short;
+  try {
+    const draft = await openChatDraft(screen);
+    await keyboard(0, await measure(closedBottom, tab ? frame.top : 0));
+    const ime = frame.height - frame.top - (shrink ? 52 : 44);
+    keyboardEventsOnly(ime);
+    await keyboard(ime, await measure(bottom, tab ? frame.top : 0));
+    const inner = await applyHeaderChange(screen, true, ime);
+    Object.assign(frame, { height: shrink ? short : 360, origin: 136 });
+    await draw();
+    if (shrink) {
+      // The split and keyboard shrink equally. Fabric can omit the unchanged inner frame.
+      keyboardEventsOnly(finalIme);
+      const height = short - bottom - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+      expect(height - animatedPadding().paddingBottom).toBe(inner);
+      // Only the child changes when the keyboard switches height in this split.
+      if (delta) {
+        expect(await keyboard(finalIme + delta, height)).toBe(inner - delta);
+      }
+    } else {
+      // A larger split restores the title before adjustResize removes the padding.
+      const height = frame.height - bottom - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+      await keyboard(ime, height);
+      const available = await applyHeaderChange(screen, false, ime);
+      expect(await measure(ime, tab ? frame.top : 0)).toBe(available);
+      expect(animatedPadding().paddingBottom).toBe(0);
+      if (change === "native resize after split") await keyboard(ime, available);
+    }
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(measureInner).toHaveBeenCalledOnce();
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe(shrink ? "32px" : "140px");
+    expect(!!document.getElementById("composer.hide_keyboard")).toBe(shrink);
+    expect(!!document.querySelector("#history #tabs")).toBe(screen === "lead" && shrink);
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+const splitMoves = [
+  { start: 368, delta: 0, delivery: "early" },
+  { start: 352, delta: 0, delivery: "early" },
+  { start: 368, delta: 8, delivery: "early" },
+  { start: 368, delta: 0, delivery: "at focus" },
+  { start: 368, delta: 0, delivery: "after focus" },
+  { start: 368, delta: 0, delivery: "two moves" },
+  { start: 352, delta: 0, delivery: "two moves" },
+];
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  [true, false].flatMap(cold => splitMoves.map(move => ({ screen, cold, ...move }))),
+))("restores $screen after moving a system-resized split from $start, IME delta $delta, $delivery, cold $cold", async ({
+  screen, start, delta, delivery, cold,
+}) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const tab = screen === "agent";
+  const draw = () => render(chatScreen(screen));
+  const finalIme = tab ? 172 : 124;
+  Object.assign(frame, { top: tab ? 73 : 88, height: start, origin: 136 });
+  try {
+    const draft = await openChatDraft(screen);
+    const y = tab ? frame.top : 0;
+    if (!cold) await keyboard(0, await measure(tab ? 72 : frame.safe, y));
+    // Android resizes both rectangles directly, before the divider moves.
+    const heights = delivery === "two moves" ? [start, (start + 360) / 2, 360] : [start, 360];
+    for (const height of heights) {
+      const ime = height === start ? finalIme - delta : finalIme;
+      if (delivery === "early" || delivery === "two moves") frame.height = height;
+      await draw();
+      keyboardEventsOnly(ime);
+      const outer = height - frame.top - ime;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y, height: outer } } }));
+      expect(animatedPadding().paddingBottom).toBe(0);
+      await act(async () => measureContent!(layoutEvent(outer)));
+    }
+    expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    // Only the controller's window sample catches up. Neither view fires again.
+    if (delivery === "at focus") frame.height = 360;
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    if (delivery === "after focus") {
+      frame.height = 360;
+      await draw();
+      expect(measureInner).toHaveBeenCalledOnce();
+      const [stale] = measureInner.mock.calls[0];
+      await act(async () => stale(0, 0, 360, 120));
+    }
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeNull();
+    expect(document.querySelector("#history #tabs")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    if (tab) expect(document.querySelector("header")).toBeTruthy();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen =>
+  ["early", "between", "late", "IME first", "window first"].map(order => ({ screen, order })),
+))("keeps the confirmed $screen split with $order delivery and no closed seed", async ({ screen, order }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen(screen));
+  const tab = screen === "agent";
+  const ime = tab ? 172 : 124;
+  const y = tab ? 73 : 0;
+  const start = order === "IME first" ? 368 : order === "window first" ? 352 : 360;
+  const deliver = async (height: number) => {
+    frame.height = height;
+    await draw();
+  };
+  const outer = (height: number) => act(async () => measureKeyboardView({
+    nativeEvent: { layout: { y, height: height - frame.top - ime } },
+  }));
+  const inner = (height: number) => act(async () => measureContent!(layoutEvent(height - frame.top - ime)));
+  try {
+    Object.assign(frame, { height: start, top: tab ? 73 : 88, origin: 136 });
+    const draft = await openChatDraft(screen);
+    keyboardEventsOnly(ime + start - 360);
+    await outer(360);
+    await inner(360);
+    if (start === 360) {
+      if (order === "early") await deliver(352);
+      await outer(352);
+      if (order === "between") await deliver(352);
+      await inner(352);
+      if (order === "late") await deliver(352);
+      await deliver(360);
+      await outer(360);
+      await inner(360);
+    } else {
+      // The two deltas cancel. Neither view delivers another layout.
+      if (order === "IME first") keyboardEventsOnly(ime);
+      await deliver(360);
+      if (order === "window first") keyboardEventsOnly(ime);
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(draft);
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeNull();
+    expect(document.querySelector("#history #tabs")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["lead", "comment", "agent", "side"].flatMap(screen => {
+  const threshold = screen === "agent" ? 235 : 260;
+  return [
+    [threshold, 360], [threshold - 1, 360], [224, 360], [360, 224, 360], [224, 400],
+  ].map(windows => ({ screen, windows }));
+}))("restores $screen across $windows before any measurement reply", async ({ screen, windows }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen(screen));
+  const tab = screen === "agent";
+  const ime = tab ? 172 : 124;
+  const y = tab ? 73 : 0;
+  Object.assign(frame, { height: 368, top: tab ? 73 : 88, origin: 136 });
+  try {
+    const draft = await openChatDraft(screen);
+    await keyboard(0, await measure(tab ? 72 : frame.safe, y));
+    keyboardEventsOnly(ime);
+    // Both layouts move before the controller reports the new window.
+    for (const height of [368, 360]) {
+      const inner = height - frame.top - ime;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y, height: inner } } }));
+      await act(async () => measureContent!(layoutEvent(inner)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const editor = document.querySelector("textarea")!;
+    for (const height of windows) {
+      frame.height = height;
+      await draw();
+      const short = height < 360;
+      expect(editor.style.maxHeight).toBe(short ? "32px" : "140px");
+      expect(!!document.getElementById("composer.hide_keyboard")).toBe(short);
+      expect(!!document.querySelector("#history #tabs")).toBe(short && screen === "lead");
+      if (tab) expect(!!document.querySelector("header")).toBe(height >= 235);
+    }
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
+    expect(editor.value).toBe(draft);
+    // A matching edge resolves the visit immediately. A different expansion
+    // gets a fresh read, but already uses the larger window.
+    const matched = frame.height === 360;
+    expect(measureInner).toHaveBeenCalledTimes(matched ? 2 : 3);
+    for (const [stale] of measureInner.mock.calls.slice(0, 2)) {
+      await act(async () => stale(0, 0, 360, 120));
+      expect(editor.style.maxHeight).toBe("140px");
+    }
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["retained", "blurred", "focused"].flatMap(session =>
+  ["window", "reply"].map(delivery => ({ session, delivery })),
+))("uses the current Agent split after a stale $delivery, session $session", async ({ session, delivery }) => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const { useChatSessionPickerStore: picker } = await import("@/data/stores/chat-session-picker-store");
+  const draw = () => render(chatScreen("agent"));
+  const secondDraft = "second\n".repeat(12);
+  const select = () => act(async () => {
+    useChatDraftsStore.getState().setDraft("second", secondDraft);
+    useMentionDraftStore.getState().toggle({ type: "issue", name: "EX-9", id: "next" }, "second");
+    picker.getState().requestSelect("second");
+  });
+  try {
+    Object.assign(frame, { height: 368, top: 73, origin: 136 });
+    const draft = await openChatDraft("agent");
+    await keyboard(0, await measure(72, 73));
+    keyboardEventsOnly(172);
+    for (const height of [123, 115]) {
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 73, height } } }));
+      await act(async () => measureContent!(layoutEvent(height)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    if (session === "blurred") await select();
+    focused.mockReturnValue(true);
+    await draw();
+    expect(measureInner).toHaveBeenCalledOnce();
+    const [reply] = measureInner.mock.calls[0];
+    if (session === "focused") await select();
+    if (delivery === "reply") await act(async () => reply(0, 0, 360, 264));
+    else {
+      frame.height = 360;
+      await draw();
+    }
+    if (session === "focused") expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    frame.height = 224;
+    await draw();
+    const editor = document.querySelector("textarea")!;
+    expect(editor.value).toBe(session === "retained" ? draft : secondDraft);
+    expect(editor.style.maxHeight).toBe("32px");
+    expect(document.getElementById("composer.hide_keyboard")).toBeTruthy();
+    expect(document.querySelector("header")).toBeNull();
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe("24px");
+  } finally {
+    picker.getState().reset();
+    focused.mockRestore();
+  }
+});
+
+it.each(["layout", "reply", "reopen", "leave"])("retires a pending Lead window after a newer %s", async change => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  const draw = () => render(chatScreen("lead"));
+  frame.height = 368;
+  try {
+    await openChatDraft("lead");
+    await keyboard(0, await measure(frame.safe));
+    keyboardEventsOnly(124);
+    for (const height of [156, 148]) {
+      await act(async () => measureKeyboardView(layoutEvent(height)));
+      await act(async () => measureContent!(layoutEvent(height)));
+    }
+    focused.mockReturnValue(false);
+    await draw();
+    keyboardEventsOnly(0);
+    focused.mockReturnValue(true);
+    await draw();
+    const [reply] = measureInner.mock.calls[0];
+    if (change === "layout") await act(async () => measureContent!(layoutEvent(120)));
+    if (change === "reply") await act(async () => reply(0, 0, 360, 120));
+    if (change === "reopen") {
+      keyboardEventsOnly(124);
+      keyboardEventsOnly(0);
+    }
+    if (change === "leave") {
+      focused.mockReturnValue(false);
+      await draw();
+      focused.mockReturnValue(true);
+    }
+    frame.height = 360;
+    await draw();
+    await act(async () => reply(0, 0, 360, 248));
+    expect(document.querySelector("textarea")!.style.maxHeight).toBe("32px");
+    expect(document.querySelector("#history #tabs")).toBeTruthy();
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["same window", "native IME resize", "shorter split", "larger inset", "newer layout", "new window"])("restores the Lead draft on focus with %s", async change => {
+  const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
+  try {
+    if (change === "larger inset") frame.height = 368;
+    await render(createElement(ProjectDetail));
+    await act(async () => measureTabs(layoutEvent(52)));
+    const container = await measure(frame.safe);
+    const draft = await composeWithChips();
+    const ime = frame.height - frame.top - 44;
+    await keyboard(ime, container);
+    await applyHeaderChange("lead", true, ime);
+    if (change === "native IME resize") {
+      const height = frame.height - ime - 24;
+      await act(async () => measureKeyboardView({ nativeEvent: { layout: { y: 24, height } } }));
+    }
+    const editor = document.querySelector("textarea")!;
+    const scrollingTabs = () => !!document.querySelector("#history #tabs");
+    expect(editor.style.maxHeight).toBe("32px");
+    expect(scrollingTabs()).toBe(true);
+    focused.mockReturnValue(false);
+    stackHidden = false;
+    await render(createElement(ProjectDetail));
+    keyboardEventsOnly(0);
+    if (change === "larger inset") frame.safe = 56;
+    focused.mockReturnValue(true);
+    await render(createElement(ProjectDetail));
+    // No fresh layout or native measurement has arrived.
+    expect(editor.style.maxHeight).toBe("140px");
+    expect(scrollingTabs()).toBe(change === "larger inset");
+    expect(measureInner).toHaveBeenCalledOnce();
+    const [receive] = measureInner.mock.lastCall!;
+    if (change === "new window") {
+      Object.assign(frame, { height: 392, top: 96, safe: 56 });
+      await render(createElement(ProjectDetail));
+      expect(measureInner).toHaveBeenCalledTimes(2);
+      await act(async () => receive(0, 0, 360, 120));
+      expect(editor.style.maxHeight).toBe("140px");
+      const [current] = measureInner.mock.lastCall!;
+      await act(async () => current(0, 0, 250, 144));
+      expect(editor.style.maxHeight).toBe("32px");
+    }
+    if (change === "shorter split") {
+      await act(async () => measureTabs(layoutEvent(74)));
+      await act(async () => receive(0, 0, 250, 240));
+      expect(scrollingTabs()).toBe(true);
+      expect(editor.style.maxHeight).toBe("140px");
+    }
+    if (change === "newer layout") {
+      await act(async () => measureContent!(layoutEvent(120)));
+      await act(async () => receive(0, 0, 360, 456));
+      expect(editor.style.maxHeight).toBe("32px");
+      expect(scrollingTabs()).toBe(true);
+    }
+    expect(editor.value).toBe(draft);
+    expect(document.getElementById("chips")!.textContent).toContain("EX-2");
+    expect(document.getElementById("chips")!.textContent).toContain("a.txt");
+  } finally {
+    focused.mockRestore();
+  }
+});
+
+it.each(["comment", "agent"].flatMap(screen =>
+  ["large layout", "IME closed", "IME open"].map(event => ({ screen, event })),
+))("resumes the retained $screen after $event without another layout", async ({ screen, event }) => {
   const focused = vi.spyOn(await import("expo-router"), "useIsFocused");
   const draw = () => render(createElement(screen === "agent" ? ChatTab : IssueDetail));
   try {
@@ -880,14 +1408,122 @@ it.each(["comment", "agent"])("restores the retained %s title on focus without a
     focused.mockReturnValue(false);
     stackHidden = false;
     await draw();
-    await act(async () => measureContent!(layoutEvent(456)));
+    if (event !== "IME open") keyboardEventsOnly(0);
+    if (event === "large layout") await act(async () => measureContent!(layoutEvent(456)));
     navigation.setOptions.mockClear();
     focused.mockReturnValue(true);
     await draw();
-    expect(document.getElementById("keyboard")!.style.marginTop).toBe("");
-    if (screen === "agent") expect(document.querySelector("header")).toBeTruthy();
-    else expect(navigation.setOptions).not.toHaveBeenCalled();
+    const hidden = event === "IME open";
+    expect(document.getElementById("keyboard")!.style.marginTop).toBe(hidden ? "24px" : "");
+    if (screen === "agent") expect(!!document.querySelector("header")).toBe(!hidden);
+    else expect(navigation.setOptions.mock.calls).toEqual(hidden ? [[{ headerShown: false }]] : []);
   } finally {
     focused.mockRestore();
   }
 });
+
+it.each(["layout", "content"].flatMap(first =>
+  [false, true].map(changeMode => ({ first, changeMode })),
+))("starts a fresh split after an equal-height activity merge, $first first, mode change $changeMode", async ({ first, changeMode }) => {
+  const { TimelineList } = await import("@/components/issue/timeline-list");
+  const activity = {
+    type: "activity" as const, action: "task_completed", actor_type: "agent", actor_id: "one",
+    created_at: "2026-01-06T00:00:00Z", id: "a1",
+  };
+  const draw = (entries: typeof activity[], layout: "standard" | "compact" = "compact") => render(createElement(TimelineList, {
+    issue, entries, layout, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+  }));
+  const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+  await draw([activity]);
+  resize(360);
+  list.onContentSizeChange(328, 2000);
+  scrollAt(160, 1840);
+  const merged = [activity, { ...activity, id: "a2" }];
+  await draw(merged);
+  expect(list.data).toHaveLength(1);
+  expect(scrollToEnd).not.toHaveBeenCalled();
+  if (changeMode) {
+    const snapshot = list.data;
+    await draw(merged, "standard");
+    expect(list.data).toBe(snapshot);
+    expect(list.contentContainerStyle.paddingBottom).toBe(16);
+    list.onContentSizeChange(328, 2016);
+    expect(scrollToEnd).toHaveBeenCalledOnce();
+    scrollAt(160, 1856, 2016);
+    scrollToEnd.mockClear();
+  }
+  const start = changeMode ? 2016 : 2000;
+  if (first === "layout") resize(250);
+  list.onContentSizeChange(218, start + 20);
+  if (first === "content") resize(250);
+  expect(scrollToEnd).toHaveBeenCalledOnce();
+  scrollAt(160, start + 20 - 160, start + 20);
+  list.onContentSizeChange(218, start + 120);
+  expect(scrollToEnd).toHaveBeenCalledTimes(2);
+});
+
+it.each(["pinned", "expand", "prepend", "drag"])("preserves a split decision across a composer transition after %s", async change => {
+  const { TimelineList } = await import("@/components/issue/timeline-list");
+  let entries = comments.map(entry => ({
+    ...entry, type: "comment" as const, actor_type: "member", actor_id: "owner",
+    resolved_at: entry.id === "c4" ? "2026-01-10" : null,
+  }));
+  const draw = (layout: "standard" | "compact") => render(createElement(TimelineList, {
+    issue, entries, layout, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+  }));
+  const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+  await draw("standard");
+  resize(360);
+  list.onContentSizeChange(328, 2000);
+  scrollAt(160, 1840);
+  resize(250);
+  if (change === "expand") await act(async () => document.getElementById("resolved.a11y_folded")!.click());
+  if (change === "prepend") entries = [{ ...entries[0], id: "earlier" }, ...entries];
+  if (change === "drag") scrollAt(160, 120);
+  await draw("compact");
+  // Bottom feedback cannot restore eligibility for a cancelled width pair.
+  scrollAt(160, 1840);
+  list.onContentSizeChange(218, 2020);
+  list.onContentSizeChange(218, 2120);
+  expect(scrollToEnd).toHaveBeenCalledTimes(change === "pinned" ? 2 : 0);
+});
+
+it.each(["prepend", "expand before measurement", "expand after measurement", "two layouts"])(
+  "cancels a pending comment reflow on %s", async change => {
+    const { TimelineList } = await import("@/components/issue/timeline-list");
+    const entries = comments.map(entry => ({
+      ...entry, type: "comment" as const, actor_type: "member", actor_id: "owner",
+      resolved_at: entry.id === "c4" ? "2026-01-10" : null,
+    }));
+    const draw = (rows: typeof entries) => render(createElement(TimelineList, {
+      issue, entries: rows, timelineLoading: false, refreshing: false, onRefresh: vi.fn(),
+    }));
+    await draw(entries);
+    const resize = (width: number) => list.onLayout({ nativeEvent: { layout: { width, y: 0, height: 160 } } });
+    resize(360);
+    list.onContentSizeChange(328, 2000);
+    scrollAt(160, 1840);
+    if (change === "two layouts") resize(300);
+    resize(250);
+    if (change === "two layouts") {
+      list.onContentSizeChange(268, 2020);
+      expect(scrollToEnd).toHaveBeenCalledOnce();
+      scrollAt(160, 1860, 2020);
+    }
+    if (change === "expand after measurement") {
+      list.onContentSizeChange(218, 2120);
+      expect(scrollToEnd).toHaveBeenCalledOnce();
+      scrollAt(160, 1960, 2120);
+    }
+    scrollToEnd.mockClear();
+    if (change === "prepend") {
+      await draw([{ ...entries[0], id: "earlier" }, ...entries]);
+    } else {
+      await act(async () => document.getElementById("resolved.a11y_folded")!.click());
+      expect(document.getElementById("resolved.collapse_a11y")).toBeTruthy();
+    }
+    list.onContentSizeChange(218, 2320);
+    list.onContentSizeChange(218, 2420);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  },
+);

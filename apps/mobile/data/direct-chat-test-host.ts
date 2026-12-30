@@ -25,8 +25,12 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({}));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("react-native-keyboard-controller", () => ({ KeyboardStickyView: Container }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardStickyView: Container,
+  useWindowDimensions: () => ({ width: 360, height: 568 }),
+}));
 vi.mock("expo-router/react-navigation", () => ({ useHeaderHeight: () => 0 }));
+vi.mock("expo-router/tabs", () => ({ useBottomTabBarHeight: () => 72 }));
 vi.mock("expo-router", () => ({
   useNavigation: () => ({}), router: {}, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
   useLocalSearchParams: () => ({ workspace: "test", id: host.issueId }),

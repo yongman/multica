@@ -53,7 +53,7 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
   const focused = useIsFocused();
   const [starterPress, setStarterPress] = useState(0);
   const headerHeight = useHeaderHeight();
-  const { layout, measureContent, measureTabs, keyboardStyle } = useChatLayout(headerHeight);
+  const { layout, contentRef, measureContent, measureTabs, keyboardStyle, measureHeader } = useChatLayout(sessionId, headerHeight);
   const { composer, scrollTabs, historyHeight } = layout;
   const compact = composer !== "standard";
   const draft = useChatDraftsStore((s) => s.drafts[scope] ?? "");
@@ -210,9 +210,10 @@ export function ProjectConversation({ binding, agent, archived, onFailure, tabs 
       // the split window's origin and can arrive after the keyboard opens.
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       style={keyboardStyle}
+      onLayout={measureHeader}
       keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 : headerHeight}
     >
-      <View className="flex-1" onLayout={Platform.OS === "android" ? measureContent : undefined}>
+      <View ref={contentRef} className="flex-1" onLayout={Platform.OS === "android" ? measureContent : undefined}>
         {!scrollTabs && tabStrip}
         {!compact && header}
         <View style={{ flex: 1, minHeight: historyHeight, overflow: "hidden" }}>

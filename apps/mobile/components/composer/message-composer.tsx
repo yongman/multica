@@ -585,8 +585,11 @@ export function MessageComposer({
    *  IconButton tap (which briefly resigns first responder) doesn't
    *  trigger a collapse before its onPress runs. */
   const onBlur = useCallback(() => {
+    const blurredInput = inputRef.current;
     const revision = localRevision.current;
     setTimeout(() => {
+      // A successful send can unmount this input before the next one gets focus.
+      if (inputRef.current !== blurredInput) return;
       if (mentionPickerOpen.current || replyTarget) return;
       if (revision !== localRevision.current || isReplyCurrent?.() === false) return;
       const empty =
