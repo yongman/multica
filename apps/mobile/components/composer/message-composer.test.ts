@@ -174,6 +174,18 @@ it("keeps an empty composer expanded and resumes focus after each mention picker
   expect(hooks.setters[0]).toHaveBeenCalledWith(false);
 });
 
+it("ignores the previous input's blur while a reopened composer waits for focus", () => {
+  vi.useFakeTimers();
+  const { input, nativeInput } = renderComposer();
+  input.props.onBlur();
+  input.props.ref.current = { ...nativeInput };
+  vi.advanceTimersByTime(80);
+  expect(hooks.setters[0]).not.toHaveBeenCalledWith(false);
+  input.props.onBlur();
+  vi.advanceTimersByTime(80);
+  expect(hooks.setters[0]).toHaveBeenCalledWith(false);
+});
+
 it("keeps the selected reply expanded on blur before typing", () => {
   vi.useFakeTimers();
   const { input, onClearReplyTarget } = renderComposer(false, { actorName: "Author", preview: "Comment" });
