@@ -5,6 +5,8 @@
  * My Issues stores one Issue array per scope/filter and patches all matching keys;
  * the workspace list stores a single client-filtered Issue array.
  */
+import { questionFields } from "../question";
+import { questionScope, reconcileQuestion, useQuestionDrafts } from "../stores/question-drafts-store";
 import {
   hashKey,
   type Query,
@@ -378,6 +380,18 @@ export function replaceCommentTimelineEntry(
           }
         : current,
   );
+  if (entry.question && entry.revision !== undefined) {
+    const accepted = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(wsId, issueId))
+      ?.find(row => row.type === "comment" && row.id === entry.id);
+    if (accepted?.revision !== entry.revision) return;
+    const scope = questionScope(wsId, issueId, entry.id);
+    if (useQuestionDrafts.getState().cards[scope]?.checking === "verifying") {
+      // A comment event alone may omit the winning reply. Read both rows.
+      void refreshQuery(qc, issueKeys.timeline(wsId, issueId));
+    } else {
+      reconcileQuestion(wsId, issueId, accepted);
+    }
+  }
 }
 
 export function advanceCommentRevision(
@@ -726,6 +740,7 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
   return {
     type: "comment",
     id: comment.id,
+    ...questionFields(comment),
     actor_type: comment.author_type,
     actor_id: comment.author_id,
     created_at: comment.created_at,

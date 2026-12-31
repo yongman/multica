@@ -14,6 +14,7 @@ import type { User } from "@multica/core/types";
 import { api, ApiError } from "./api";
 import { clearToken, getToken, setToken } from "./secure-storage";
 import { useMentionDraftStore } from "./stores/mention-draft-store";
+import { useQuestionDrafts } from "./stores/question-drafts-store";
 import { useChatDraftsStore } from "./stores/chat-drafts-store";
 import { currentSessionEpoch, invalidateSessionEpoch, sessionEpochChanged } from "./session-epoch";
 import { useWorkspaceStore } from "./workspace-store";
@@ -71,6 +72,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         // in flight has to learn the credential is dead now, not once the
         // Keychain write lands.
         invalidateSessionEpoch();
+        useQuestionDrafts.setState({ cards: {} });
         retireTaskPush();
         await clearToken();
         api.setToken(null);
@@ -91,6 +93,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     // a renewal still in flight for the previous account must not write its
     // result over this one.
     invalidateSessionEpoch();
+    useQuestionDrafts.setState({ cards: {} });
     retireTaskPush();
     const epoch = currentSessionEpoch();
     await setToken(token);
@@ -107,6 +110,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     // below is async, so until it lands a concurrent read still returns the
     // token being removed — the epoch is what makes this instant.
     invalidateSessionEpoch();
+    useQuestionDrafts.setState({ cards: {} });
     useMentionDraftStore.setState(useMentionDraftStore.getInitialState());
     useChatDraftsStore.setState(useChatDraftsStore.getInitialState());
     resetListPreferences();

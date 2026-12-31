@@ -11,6 +11,7 @@ import { queryOptions, replaceEqualDeep, type QueryClient } from "@tanstack/reac
 import { api } from "@/data/api";
 import { hasPendingLabels } from "@/data/issue-edit";
 import { recordIssueDetailRead } from "@/data/realtime/issue-ws-updaters";
+import { captureQuestionRead } from "@/data/stores/question-drafts-store";
 import { issueKeys } from "./issue-keys";
 import { fetchAllIssues, fetchIssuePage } from "./all-issues";
 
@@ -89,7 +90,31 @@ export const childIssuesOptions = (wsId: string | null, id: string) =>
 export const issueTimelineOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.timeline(wsId, id),
-    queryFn: ({ signal }) => api.listTimeline(id, { signal }),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const accept = wsId && captureQuestionRead(wsId, id, signal);
+      const entries = await api.listTimeline(id, { signal });
+      if (!accept || signal.aborted || !entries.some(entry => entry.question)) return entries;
+
+      // Wait for Query to commit this fetch. A cancelled GET can still
+      // return data, and setQueryData also emits success for local patches.
+      const cache = client.getQueryCache();
+      const query = cache.find({ queryKey, exact: true });
+      if (!query) return entries;
+      const unsubscribe = cache.subscribe(event => {
+        if (event.query !== query) return;
+        if (event.type === "removed") return unsubscribe();
+        if (event.type !== "updated") return;
+        const { action } = event;
+        if (action.type === "error" || action.type === "fetch") return unsubscribe();
+        if (action.type !== "success" || action.manual) return;
+        unsubscribe();
+        accept(entries);
+      });
+      signal.addEventListener("abort", unsubscribe, { once: true });
+      return entries;
+    },
+    // A question may have closed or reopened while this issue was unmounted.
+    staleTime: 0,
     enabled: !!wsId && !!id,
   });
 

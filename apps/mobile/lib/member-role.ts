@@ -7,9 +7,12 @@ import type { MemberRole, MemberWithUser } from "@multica/core/types";
 export function memberRoleOf(
   members: readonly MemberWithUser[] | undefined,
   userId: string | null | undefined,
+  requireResolved = false,
 ): MemberRole | null {
   if (!members || !userId) return null;
-  return members.find((m) => m.user_id === userId)?.role ?? null;
+  const member = members.find(m => m.user_id === userId);
+  if (requireResolved && member && "role_unresolved" in member) return null;
+  return member?.role ?? null;
 }
 
 /**
