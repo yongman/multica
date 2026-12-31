@@ -82,6 +82,10 @@ export function useIssueRealtime(
       const isLoadedChild = (id: string | null | undefined) =>
         qc.getQueryData<Issue[]>(childrenKey)?.some((child) => child.id === id) ?? false;
 
+      const refreshRacingTimeline = () => {
+        const key = issueKeys.timeline(wsId, issueId);
+        if (qc.getQueryState(key)?.fetchStatus === "fetching") void refreshQuery(qc, key);
+      };
       const invalidateThisIssue = () => {
         void refreshQuery(qc, issueKeys.detail(wsId, issueId));
         void refreshQuery(qc, issueKeys.timeline(wsId, issueId));
@@ -151,6 +155,7 @@ export function useIssueRealtime(
         // ----- Comments / activity -----
         ws.on("comment:created", (payload) => {
           if (payload.comment.issue_id !== issueId) return;
+          refreshRacingTimeline();
           appendTimelineEntry(
             qc,
             wsId,
@@ -161,6 +166,7 @@ export function useIssueRealtime(
         }),
         ws.on("comment:updated", (payload) => {
           if (payload.comment.issue_id !== issueId) return;
+          refreshRacingTimeline();
           const entry = commentToTimelineEntry(payload.comment);
           replaceCommentTimelineEntry(qc, wsId, issueId, entry);
           // Edits and tombstoning deletes can advance the owner issue
@@ -190,6 +196,7 @@ export function useIssueRealtime(
         }),
         ws.on("comment:deleted", (payload) => {
           if (payload.issue_id !== issueId) return;
+          refreshRacingTimeline();
           // A comment with replies is tombstoned (comment:updated), never
           // removed, so any cached reply of a removed comment is stale (older
           // servers cascaded the delete). Sweep them so buildTimelineRows

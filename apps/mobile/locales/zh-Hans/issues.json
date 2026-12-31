@@ -1,4 +1,25 @@
 {
+  "question": {
+    "open": "选择回答",
+    "answered": "已回答",
+    "dismissed": "已关闭",
+    "skipped": "已跳过",
+    "single": "单选",
+    "multiple": "多选",
+    "recommended": "推荐",
+    "other": "其他回答",
+    "note": "补充说明（可选）",
+    "partial": "提交后，整张卡片将关闭，包括跳过的问题。",
+    "limit": "每条回答和补充说明最多 2000 字。",
+    "submit": "提交回答",
+    "dismiss": "关闭并跳过",
+    "dismiss_hint": "所有人都将无法回答，智能体也不会继续执行。",
+    "forbidden": "需要运行此智能体的权限。",
+    "unavailable": "此问题暂不可用。",
+    "conflict": "问题或智能体暂不可用，请稍后重试。",
+    "failed": "无法确认提交结果，请检查网络后重试。",
+    "saved_without_run": "回答已保存。请在此讨论中回复以启动智能体。"
+  },
   "tabs": {
     "all": "全部",
     "created": "我创建的",

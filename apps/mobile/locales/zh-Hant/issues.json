@@ -1,4 +1,25 @@
 {
+  "question": {
+    "open": "選擇回答",
+    "answered": "已回答",
+    "dismissed": "已關閉",
+    "skipped": "已略過",
+    "single": "單選",
+    "multiple": "多選",
+    "recommended": "推薦",
+    "other": "其他回答",
+    "note": "補充說明（選填）",
+    "partial": "送出後，整張卡片將關閉，包括略過的問題。",
+    "limit": "每則回答和補充說明最多 2000 字。",
+    "submit": "送出回答",
+    "dismiss": "關閉並略過",
+    "dismiss_hint": "所有人都將無法回答，AI 代理也不會繼續執行。",
+    "forbidden": "需要執行此AI 代理的權限。",
+    "unavailable": "此問題暫時無法使用。",
+    "conflict": "問題或AI 代理暫時無法使用，請稍後再試。",
+    "failed": "無法確認送出結果，請檢查網路後再試。",
+    "saved_without_run": "回答已儲存。請在此討論中回覆以啟動AI 代理。"
+  },
   "tabs": {
     "all": "全部",
     "created": "我建立的",

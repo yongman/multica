@@ -37,6 +37,7 @@ import type {
   TaskQueuedPayload,
   TaskDispatchPayload,
 } from "@multica/core/types";
+import { QuickActionsSchema } from "../schemas";
 import { chatKeys } from "@/data/queries/chat";
 import { refreshQuery } from "./query-refresh";
 
@@ -154,7 +155,7 @@ export function applyChatDoneToCache(
       // (MUL-4351).
       message_kind: payload.message_kind ?? "message",
       ...(payload.quick_actions !== undefined
-        ? { quick_actions: payload.quick_actions }
+        ? { quick_actions: QuickActionsSchema.parse(payload.quick_actions) }
         : {}),
     };
     if (projectScope) appendProjectMessage(qc, projectScope, assistantMsg);
@@ -204,8 +205,13 @@ export async function applyChatQuickActionsToCache(
   qc: QueryClient,
   payload: ChatQuickActionsPayload,
 ) {
-  const actions = payload.quick_actions ?? [];
+  const actions = QuickActionsSchema.parse(payload.quick_actions);
   if (actions.length === 0) return;
+  const key = chatKeys.messages(payload.chat_session_id);
+  // The supplement can land before history has loaded the assistant row.
+  if (!qc.getQueryData<ChatMessage[]>(key)?.some(message => message.id === payload.message_id)) {
+    return refreshQuery(qc, key);
+  }
   // chat:done's invalidate may still have a messages refetch in flight that
   // read the assistant row BEFORE the daemon persisted these actions. Cancel it
   // first so its actions-less response can't land after — and overwrite — the

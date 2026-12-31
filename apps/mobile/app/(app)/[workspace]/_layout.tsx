@@ -265,6 +265,10 @@ export default function WorkspaceLayout() {
           options={SHEET_OPTIONS}
         />
         <Stack.Screen
+          name="issue/[id]/comment/[commentId]/question"
+          options={SHEET_OPTIONS}
+        />
+        <Stack.Screen
           name="issue/[id]/comment/[commentId]/select-text"
           options={SHEET_OPTIONS}
         />

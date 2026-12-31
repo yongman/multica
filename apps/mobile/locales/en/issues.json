@@ -1,4 +1,25 @@
 {
+  "question": {
+    "open": "Choose answers",
+    "answered": "Answered",
+    "dismissed": "Dismissed",
+    "skipped": "Skipped",
+    "single": "Choose one",
+    "multiple": "Choose any that apply",
+    "recommended": "Recommended",
+    "other": "Other answer",
+    "note": "Additional note (optional)",
+    "partial": "Submitting closes the entire card, including skipped questions.",
+    "limit": "Limit each answer and note to 2,000 characters.",
+    "submit": "Submit answers",
+    "dismiss": "Dismiss without answering",
+    "dismiss_hint": "This closes the question for everyone. The agent will stop here.",
+    "forbidden": "You need permission to run this agent.",
+    "unavailable": "This question is unavailable.",
+    "conflict": "The question or agent is unavailable. Try again later.",
+    "failed": "Couldn’t confirm the update. Check your connection and try again.",
+    "saved_without_run": "Answer saved. Reply in the thread to start the agent."
+  },
   "tabs": {
     "all": "All",
     "created": "Created",

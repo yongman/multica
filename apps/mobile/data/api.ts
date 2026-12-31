@@ -83,7 +83,6 @@ import {
   IssueTableRowsResponseSchema,
   ListIssuesResponseSchema,
   ListIssueStatusesResponseSchema,
-  TimelineEntriesSchema,
   WorkspaceSubscriptionSummarySchema,
 } from "@multica/core/api/schemas";
 import type {
@@ -96,6 +95,9 @@ import {
   AgentTaskListSchema,
   AttachmentListSchema,
   AttachmentSchema,
+  AnswerReceiptSchema,
+  type AnswerReceipt,
+  IssueTimelineSchema,
   ChatMessageListSchema,
   ChatMessagesPageSchema,
   type ChatCursor,
@@ -151,6 +153,7 @@ import type { ZodType } from "zod";
 import { getCurrentSlug } from "./workspace-store";
 import { parseWithFallback } from "@/lib/parse-response";
 import { createRequestId } from "@/lib/request-id";
+import type { QuestionSubmission } from "./question";
 import { buildCommentUpdateBody } from "./revision";
 
 import { getServerConfig, initializeServerConfig, useServerConfigStore } from "./server-config-store";
@@ -773,7 +776,7 @@ class ApiClient {
   ): Promise<TimelineEntry[]> {
     return this.fetchValidated(
       `/api/issues/${issueId}/timeline`,
-      TimelineEntriesSchema,
+      IssueTimelineSchema,
       EMPTY_TIMELINE_ENTRIES,
       { ...opts, endpoint: "GET /api/issues/:id/timeline" },
     );
@@ -841,6 +844,34 @@ class ApiClient {
       EMPTY_AGENT_TASK_LIST,
       { ...opts, endpoint: "GET /api/issues/:id/task-runs" },
     );
+  }
+
+  async answerQuestion(workspaceId: string, issueId: string, commentId: string, submission: QuestionSubmission) {
+    const result = await this.fetchValidatedWith<AnswerReceipt | null>(
+      `/api/comments/${commentId}/question-answer`, AnswerReceiptSchema, null,
+      { method: "POST", headers: { "X-Workspace-ID": workspaceId }, body: JSON.stringify(submission) },
+      { endpoint: "answerQuestion" },
+    );
+    if (!result || !result.answer.id || result.question.id !== commentId || !result.question.question ||
+        result.question.issue_id !== issueId || result.answer.issue_id !== issueId ||
+        !result.question.question_answered_at || result.question.question_dismissed ||
+        result.question.question_answer_comment_id !== result.answer.id || result.answer.parent_id !== commentId ||
+        result.answer.question_answer?.question_comment_id !== commentId) {
+      throw new ApiError("Invalid question answer receipt", 0);
+    }
+    return result;
+  }
+
+  async dismissQuestion(workspaceId: string, issueId: string, commentId: string) {
+    const question = await this.fetchValidatedWith<Comment | null>(
+      `/api/comments/${commentId}/question-dismiss`, CommentSchema, null,
+      { method: "POST", headers: { "X-Workspace-ID": workspaceId } },
+      { endpoint: "dismissQuestion" },
+    );
+    if (!question?.question_dismissed || !question.question || question.id !== commentId || question.issue_id !== issueId) {
+      throw new ApiError("Invalid question dismissal receipt", 0);
+    }
+    return { question };
   }
 
   async createComment(

@@ -1527,3 +1527,28 @@ it.each(["prepend", "expand before measurement", "expand after measurement", "tw
     expect(scrollToEnd).not.toHaveBeenCalled();
   },
 );
+
+it("reviews a follow-up before sending, retries the same prompt and clears it on a new turn", async () => {
+  const { ChatMessageList } = await import("@/components/chat/chat-message-list");
+  const send = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  const action = { label: "Export", prompt: "Export the current orders" };
+  const draw = (id: string) => render(createElement(ChatMessageList, {
+    messages: [{ id, content: "Ready", chat_session_id: "chat", role: "assistant", task_id: null,
+      created_at: "2026-01-01", quick_actions: [action] }],
+    loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(), onQuickAction: send,
+  }));
+  const press = async (text: string) => act(async () => {
+    const label = Array.from(document.querySelectorAll("span")).find(node => node.textContent === text);
+    label!.parentElement!.click();
+  });
+  await draw("one");
+  await press(action.label);
+  expect(document.body.textContent).toContain(action.prompt);
+  expect(send).not.toHaveBeenCalled();
+  await press("composer.send");
+  await press("common:actions.retry");
+  expect(send.mock.calls).toEqual([[action], [action]]);
+  await press(action.label);
+  await draw("two");
+  expect(document.body.textContent).not.toContain(action.prompt);
+});

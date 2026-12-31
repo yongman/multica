@@ -56,6 +56,7 @@ import { THEME } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { continuousCorners } from "@/lib/radius";
 import { useT } from "@/lib/i18n";
+import { QuestionCard } from "./question-card";
 import { ReactionBar } from "./reaction-bar";
 import { useCommentLongPress } from "./comment-context-menu";
 import { useCommentSelectStore } from "@/data/comment-select-store";
@@ -141,6 +142,11 @@ export const CommentCard = memo(function CommentCard({
   }
 
   const visibleReplies = replies.filter((reply) => !isDeletedComment(reply));
+  const answerFor = (question: TimelineEntry) => {
+    if (!question.question_answer_comment_id) return;
+    const answer = visibleReplies.find(reply => reply.id === question.question_answer_comment_id)?.question_answer;
+    return answer?.question_comment_id === question.id ? answer : undefined;
+  };
   // A deleted reply renders nothing, so a notification pointing at one has no
   // row to flash. Flash the comment just above where it was instead — the
   // expansion above still keys off the original id, which is in this thread
@@ -194,6 +200,7 @@ export const CommentCard = memo(function CommentCard({
           ) : null}
           <CommentBody
             entry={entry}
+            answer={answerFor(entry)}
             tight={tight && !visibleReplies.length}
             attachments={attachments}
             issueId={issueId}
@@ -209,6 +216,7 @@ export const CommentCard = memo(function CommentCard({
             <View key={reply.id} className="min-w-0 max-w-full border-t border-border/60 pt-3">
               <CommentBody
                 entry={reply}
+                answer={answerFor(reply)}
                 tight={tight && reply === visibleReplies.at(-1)}
                 attachments={attachments}
                 issueId={issueId}
@@ -424,6 +432,7 @@ function ReplyHighlightOverlay() {
 }
 
 const CommentBody = memo(function CommentBody({
+  answer,
   tight,
   entry,
   attachments,
@@ -436,6 +445,7 @@ const CommentBody = memo(function CommentBody({
   attachments?: Attachment[];
   issueId: string;
   issueIdentifier: string | undefined;
+  answer?: TimelineEntry["question_answer"];
   onPressChange?: (entryId: string, pressed: boolean) => void;
 }) {
   // When this comment is the active selection target, drop the long-press
@@ -526,6 +536,8 @@ const CommentBody = memo(function CommentBody({
     );
   }
 
+  const question = !isSelecting && entry.actor_type === "agent" ? entry.question : null;
+  const content = question ? question.text : entry.content;
   const body = (
     <View className="min-w-0 max-w-full gap-2">
       <View className="flex-row items-center gap-2">
@@ -554,14 +566,17 @@ const CommentBody = memo(function CommentBody({
           </Pressable>
         ) : null}
       </View>
-      {entry.content ? (
+      {content ? (
         <Markdown
-          content={entry.content}
+          content={content}
           compact={tight}
           attachments={attachments}
           selectable={isSelecting}
         />
       ) : null}
+      {question && (
+        <QuestionCard issueId={issueId} entry={entry} question={question} answer={answer} />
+      )}
       <CommentAttachmentList
         attachments={entry.attachments}
         content={entry.content}

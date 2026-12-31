@@ -49,7 +49,10 @@ function connect() {
       handlers.set(event, handler);
       return () => {};
     }),
-    onReconnect: vi.fn(() => () => {}),
+    onReconnect: vi.fn((handler: EventHandler) => {
+      handlers.set("reconnect", handler);
+      return () => {};
+    }),
   };
   state.subscriptionSetups[0](ws, wsId);
   return (event: string, payload: unknown) => {
@@ -92,6 +95,33 @@ describe("useIssueRealtime owner issue revision on comment deletes", () => {
   beforeEach(() => {
     state.qc = new QueryClient();
     state.subscriptionSetups.length = 0;
+  });
+
+  it("reconciles question creation during first load, dismissal and reopening on reconnect", async () => {
+    const queryKey = issueKeys.timeline(wsId, issueId);
+    const question = { questions: [{ id: "scope", title: "Scope?", type: "single", options: [
+      { id: "all", label: "All" }, { id: "current", label: "Current" },
+    ] }] };
+    const comment = { ...tombstonePayload().comment, deleted_at: null, author_type: "agent", question };
+    const entry = { type: "comment", id: comment.id, question, revision: 2 };
+    const queryFn = vi.fn<() => Promise<typeof entry[]>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce([entry])
+      .mockResolvedValueOnce([{ ...entry, revision: 4 }]);
+    const observer = new QueryObserver(state.qc, { queryKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      useIssueRealtime(issueId);
+      const emit = connect();
+      emit("comment:created", { comment });
+      await vi.waitFor(() => expect(state.qc.getQueryData(queryKey)).toEqual([entry]));
+      emit("comment:updated", { comment: { ...comment, revision: 3, question_dismissed: true } });
+      expect(state.qc.getQueryData(queryKey)).toMatchObject([{ question, question_dismissed: true }]);
+      emit("reconnect", {});
+      await vi.waitFor(() => expect(state.qc.getQueryData(queryKey)).toEqual([{ ...entry, revision: 4 }]));
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("replaces a pending first load when an agent creates the first child", async () => {

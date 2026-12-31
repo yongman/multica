@@ -5,6 +5,7 @@
  * My Issues stores one Issue array per scope/filter and patches all matching keys;
  * the workspace list stores a single client-filtered Issue array.
  */
+import { questionFields } from "../question";
 import {
   hashKey,
   type Query,
@@ -726,6 +727,7 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
   return {
     type: "comment",
     id: comment.id,
+    ...questionFields(comment),
     actor_type: comment.author_type,
     actor_id: comment.author_id,
     created_at: comment.created_at,

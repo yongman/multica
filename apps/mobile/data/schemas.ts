@@ -9,6 +9,8 @@
  * then they live here so mobile satisfies its "Parse, don't cast" rule
  * (root CLAUDE.md "API Response Compatibility") for these endpoints.
  */
+import { TimelineEntriesSchema } from "@multica/core/api/schemas";
+import { questionFields } from "./question";
 import { z } from "zod";
 import type {
   Agent,
@@ -96,7 +98,18 @@ export const CommentSchema = z.object({
   source_task_id: z.string().nullable().optional(),
   // Tombstone marker (#8296); a malformed value reads as a live comment.
   deleted_at: z.string().nullable().optional().catch(undefined),
-}).loose() as unknown as z.ZodType<Comment>;
+}).loose().transform(comment => ({ ...comment, ...questionFields(comment) })) as unknown as z.ZodType<Comment>;
+
+export const IssueTimelineSchema = TimelineEntriesSchema.transform(entries => entries.map(entry =>
+  entry.type === "comment" ? { ...entry, ...questionFields(entry) } : entry,
+));
+
+export const AnswerReceiptSchema = z.object({
+  question: CommentSchema,
+  answer: CommentSchema,
+  agent_started: z.boolean().optional(),
+});
+export type AnswerReceipt = z.infer<typeof AnswerReceiptSchema>;
 
 export const EMPTY_COMMENT: Comment = {
   id: "",
@@ -278,6 +291,11 @@ export const EMPTY_CHAT_SESSION_LIST: ChatSession[] = [];
 const ChatMessageKindSchema = z.enum([
   "message", "no_response", "wakeup", "project_kickoff", "project_checkin", "project_notice",
 ]);
+export const QuickActionsSchema = z.array(z.object({
+  label: z.string().min(1),
+  prompt: z.string().min(1),
+  primary: z.boolean().optional(),
+}).loose()).catch([]);
 export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(),
   chat_session_id: z.string(),
@@ -295,11 +313,7 @@ export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   // One malformed optional suggestion must not erase an otherwise valid
   // conversation. The server validates these too; this is mixed-version and
   // corrupted-cache defense at the mobile boundary.
-  quick_actions: z.array(z.object({
-    label: z.string(),
-    prompt: z.string(),
-    primary: z.boolean().optional(),
-  }).loose()).catch([]).optional().default([]),
+  quick_actions: QuickActionsSchema.optional().default([]),
 }).loose();
 
 export const ChatMessageListSchema = z.array(ChatMessageSchema).default([]);

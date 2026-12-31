@@ -117,6 +117,8 @@ export function ChatMessageList({
   );
 
   const lastId = messages.at(-1)?.id;
+  // Keep the selection mounted through optimistic sends so a rollback can retry it.
+  const followUpId = messages.findLast(message => !message.id.startsWith("optimistic-"))?.id;
   const lastQueued = queuedMessages.at(-1)?.task_id;
   const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
   const { listRef, viewport, followAppend, trackConfirmation } = useListViewport<ChatMessage>(
@@ -238,7 +240,7 @@ export function ChatMessageList({
           message={item}
           tight={layout !== "standard" && item === messages.at(-1)}
           onSelectText={setSelection}
-          onQuickAction={onQuickAction}
+          onQuickAction={item.id === followUpId ? onQuickAction : undefined}
           quickActionsDisabled={quickActionsDisabled}
         />
       )}
@@ -543,13 +545,14 @@ function AssistantRow({
       {body}
     </Pressable>
   );
-  if (!onQuickAction || (message.quick_actions?.length ?? 0) === 0) {
+  if (isNoResponse || !onQuickAction || (message.quick_actions?.length ?? 0) === 0) {
     return messageBody;
   }
   return (
     <View className="gap-2">
       {messageBody}
       <QuickActions
+        key={message.id}
         actions={message.quick_actions ?? []}
         disabled={quickActionsDisabled}
         onSelect={onQuickAction}
@@ -567,57 +570,66 @@ function QuickActions({
   disabled: boolean;
   onSelect: (action: ChatQuickAction) => void | Promise<unknown>;
 }) {
-  const [submitting, setSubmitting] = useState(false);
   const { t } = useT("chat");
-  const blocked = disabled || submitting;
-
-  const handleSelect = async (action: ChatQuickAction) => {
-    if (blocked) return;
-    setSubmitting(true);
+  const [choice, setChoice] = useState<ChatQuickAction>();
+  const [state, setState] = useState<"idle" | "sending" | "failed">("idle");
+  const busy = useRef(false);
+  const blocked = disabled || state === "sending";
+  const selected = actions.find(action => action.label === choice?.label && action.prompt === choice.prompt);
+  const send = async () => {
+    if (!selected || blocked || busy.current) return;
+    busy.current = true;
+    setState("sending");
     try {
-      await onSelect(action);
+      await onSelect(selected);
+      setChoice(undefined);
+      setState("idle");
     } catch {
-      // The send path rolls back its optimistic message. Keep the action usable
-      // so a transient request failure can be retried.
+      setState("failed");
     } finally {
-      setSubmitting(false);
+      busy.current = false;
     }
   };
 
   return (
-    <View
-      className="flex-row flex-wrap gap-2 pt-0.5"
-      accessibilityLabel={t("a11y.suggested_followups")}
-    >
+    <View className="min-w-0 gap-2" accessibilityLabel={t("a11y.suggested_followups")}>
       {actions.slice(0, 3).map((action, index) => (
         <Pressable
           key={`${action.label}-${index}`}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: blocked }}
+          accessibilityRole="radio"
+          accessibilityState={{ disabled: blocked, checked: selected === action }}
           disabled={blocked}
-          onPress={() => void handleSelect(action)}
+          onPress={() => {
+            if (blocked) return;
+            setChoice(selected === action ? undefined : action);
+            setState("idle");
+          }}
           className={cn(
-            "min-h-10 max-w-full flex-row items-center gap-1 rounded-full border px-3 active:opacity-70",
-            action.primary
-              ? "border-primary/30 bg-primary/10"
-              : "border-border bg-background",
+            "min-h-12 flex-row items-center gap-2 rounded-lg border px-3 py-2 active:opacity-70",
+            selected === action ? "border-brand bg-brand/10" : "border-border bg-background",
             blocked && "opacity-50",
           )}
         >
-          <Text
-            numberOfLines={1}
-            className={cn(
-              "shrink text-sm font-medium",
-              action.primary ? "text-primary" : "text-foreground",
-            )}
-          >
-            {action.label}
-          </Text>
-          {action.primary ? (
-            <Text className="text-sm font-medium text-primary">↗</Text>
-          ) : null}
+          <View className={cn("size-4 rounded-full border", selected === action ? "border-brand bg-brand" : "border-muted-foreground")} />
+          <Text className={cn("min-w-0 flex-1 text-sm", action.primary && "font-semibold")}>{action.label}</Text>
         </Pressable>
       ))}
+      {selected && (
+        <>
+          {selected.prompt !== selected.label && <Text className="text-sm text-muted-foreground">{selected.prompt}</Text>}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: blocked }}
+            disabled={blocked}
+            className={cn("min-h-11 items-center justify-center rounded-lg bg-primary px-3", blocked && "opacity-50")}
+            onPress={send}
+          >
+            <Text className="text-sm font-medium text-primary-foreground">
+              {state === "sending" ? t("common:states.sending") : state === "failed" ? t("common:actions.retry") : t("composer.send")}
+            </Text>
+          </Pressable>
+        </>
+      )}
     </View>
   );
 }

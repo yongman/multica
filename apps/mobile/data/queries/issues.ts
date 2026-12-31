@@ -90,6 +90,8 @@ export const issueTimelineOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: issueKeys.timeline(wsId, id),
     queryFn: ({ signal }) => api.listTimeline(id, { signal }),
+    // A question may have closed or reopened while this issue was unmounted.
+    staleTime: 0,
     enabled: !!wsId && !!id,
   });
 

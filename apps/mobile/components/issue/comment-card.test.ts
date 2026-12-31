@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/data/api";
 import { invalidateSessionEpoch } from "@/data/session-epoch";
 import CommentSelectTextRoute from "@/app/(app)/[workspace]/issue/[id]/comment/[commentId]/select-text";
+import { QuestionCard } from "./question-card";
 import { CommentCard } from "./comment-card";
 
 const selection = vi.hoisted(() => ({
@@ -151,6 +152,21 @@ function renderBody(id: string, parent = root) {
   const body = find(card, (node) => node.props.entry?.id === id)!;
   return (body.type as (props: unknown) => Element)(body.props);
 }
+
+it("opens the original question from the timeline and renders only its prose above the card", () => {
+  const body = renderBody(root.id, { ...root, actor_type: "agent", question: {
+    text: "Export settings", questions: [{ id: "scope", type: "single", title: "Which orders?", allow_other: true,
+      options: [{ id: "all", label: "All" }, { id: "some", label: "Current" }] }],
+  } });
+  expect(find(body, node => node.type === "Markdown")?.props.content).toBe("Export settings");
+  const card = find(body, node => node.type === QuestionCard)!;
+  if (!isValidElement<React.ComponentProps<typeof QuestionCard>>(card)) throw new Error("Missing question card");
+  QuestionCard(card.props).props.onPress();
+  expect(selection.push).toHaveBeenCalledWith({
+    pathname: "/[workspace]/issue/[id]/comment/[commentId]/question",
+    params: { workspace: "demo", id: "issue", commentId: "root" },
+  });
+});
 
 it("skips untouched threads on append and refreshes changed replies, selections and attachments", () => {
   const props = { entry: root, replies, issueId: "issue", issueIdentifier: undefined };
