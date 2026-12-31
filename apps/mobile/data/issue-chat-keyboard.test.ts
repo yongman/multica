@@ -225,7 +225,12 @@ vi.mock("@/components/ui/tabs", () => ({
   TabsTrigger: ({ children }: Box) => children,
 }));
 vi.mock("@/data/realtime/use-issue-realtime", () => ({ useIssueRealtime: vi.fn() }));
-vi.mock("@/data/mutations/issues", () => ({ useDeleteIssue: vi.fn(), useToggleCommentReaction: () => ({}), useCreateComment: () => ({ mutateAsync: createComment }) }));
+vi.mock("@/data/mutations/issues", async (original) => ({
+  ...await original<typeof import("@/data/mutations/issues")>(),
+  useDeleteIssue: vi.fn(),
+  useToggleCommentReaction: () => ({}),
+  useCreateComment: () => ({ mutateAsync: createComment }),
+}));
 vi.mock("@/data/mutations/pins", () => ({ useCreatePin: vi.fn(), useDeletePin: vi.fn() }));
 vi.mock("@/components/issue/agent-header-badge", () => ({ AgentHeaderBadge: () => null }));
 vi.mock("@/components/issue/issue-header-card", () => ({ IssueHeaderCard: () => null }));
