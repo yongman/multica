@@ -647,6 +647,9 @@ function syncIssueLists(qc: QueryClient, wsId: string | null, confirmed?: { prev
   return newerRevision;
 }
 
+export const issueUpdateKey = (wsId: string | null, issueId: string) =>
+  ["updateIssue", wsId, issueId] as const;
+
 /** Merge predictable edits optimistically. Only the server resolves description
  * bases, hidden media markers and workflow side effects. */
 export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
@@ -654,7 +657,7 @@ export function useUpdateIssue(issueId: string, { requireOpen = false } = {}) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
 
   return useSessionMutation({
-    mutationKey: ["updateIssue", wsId, issueId] as const,
+    mutationKey: issueUpdateKey(wsId, issueId),
     mutationFn: async (patch: UpdateIssueRequest, session) => {
       if (!wsId || useWorkspaceStore.getState().currentWorkspaceId !== wsId) {
         throw new Error("Workspace changed");
