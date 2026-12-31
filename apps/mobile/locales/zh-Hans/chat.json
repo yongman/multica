@@ -103,6 +103,10 @@
     "show": "显示详情"
   },
   "sessions": {
+    "choose": "选择聊天",
+    "search": "搜索标题或智能体",
+    "no_matches": "没有匹配的聊天。",
+    "load_error": "无法加载聊天列表。",
     "title": "聊天",
     "empty": "还没有聊天。",
     "archived": "已归档",

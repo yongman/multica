@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import IssueChat from "@/app/(app)/[workspace]/issue/[id]/chat";
+import ChatSessions from "@/app/(app)/[workspace]/chat-sessions";
 import ChatTab from "@/app/(app)/[workspace]/(tabs)/chat";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
@@ -23,14 +24,16 @@ const fixture = {
   calls: [] as { workspace: string | null; content: string; submission_id?: string }[],
   nextSend: vi.fn(),
   createSession: vi.fn(),
+  listSessions: vi.fn(),
   fetchMessages: vi.fn(),
   fetchPending: vi.fn(),
   read: vi.fn(),
 };
 
+vi.mock("@/components/ui/actor-avatar", () => ({ ActorAvatar: () => null }));
 vi.mock("@/components/chat/chat-message-list", () => ({
-  ChatMessageList: ({ messages, pendingTask }: { messages: ChatMessage[]; pendingTask?: ChatPendingTask }) =>
-    createElement("output", null, JSON.stringify({
+  ChatMessageList: ({ messages, pendingTask, agent }: { messages: ChatMessage[]; pendingTask?: ChatPendingTask; agent?: { id: string } }) =>
+    createElement("output", { "data-agent": agent?.id }, JSON.stringify({
       ids: messages.map(m => m.id),
       pending: pendingTask?.task_id ?? null,
     })),
@@ -78,6 +81,9 @@ beforeEach(() => {
   hasPinnedSession = false;
   fixture.nextSend.mockReset();
   fixture.createSession.mockReset().mockResolvedValue(sideSession);
+  fixture.listSessions.mockReset();
+  host.params = undefined;
+  host.replace.mockReset();
   host.typeText.mockReset();
   host.pickAgent.mockReset();
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -88,6 +94,8 @@ beforeEach(() => {
       return Response.json(session);
     }
     if (path === "/api/chat/sessions") {
+      const response = fixture.listSessions(new Headers(init.headers).get("X-Workspace-ID"));
+      if (response) return response;
       const unread = answered && !fixture.read.mock.calls.length;
       const side = { ...sideSession, has_unread: unread, unread_count: unread ? 1 : 0 };
       const sessions = created ? [side] : [];
@@ -131,7 +139,9 @@ beforeEach(() => {
     id: host.issueId, workspace_id: "test", identifier: "OPS7-0042",
   });
   client.setQueryData([...memberListOptions("test").queryKey], [{ user_id: "owner", role: "member" }]);
-  client.setQueryData([...agentListOptions("test").queryKey], ["a", "b"].map(id => ({ id, runtime_id: "runtime", owner_id: "owner" })));
+  client.setQueryData([...agentListOptions("test").queryKey], ["a", "b"].map(id => ({
+    id, name: id === "a" ? "Planner" : "Designer", runtime_id: "runtime", owner_id: "owner",
+  })));
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -142,15 +152,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function Workspace({ screen }: { screen: "issue" | "back" | "history" }) {
+type Screen = "issue" | "back" | "history" | "picker";
+function Workspace({ screen }: { screen: Screen }) {
   useChatSessionsRealtime();
   useChatUnreadMessageCount("test");
+  if (screen === "picker") return createElement(ChatSessions);
   if (screen === "issue") return createElement(IssueChat);
   if (screen === "history") return createElement(ChatTab);
   return null;
 }
 
-async function renderScreen(screen: "issue" | "back" | "history") {
+async function renderScreen(screen: Screen) {
   await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Workspace, { screen }))));
 }
 
@@ -385,4 +397,138 @@ it("keeps an issue reference for a session created after Back", async () => {
   await press("send");
   expectSettled();
   expect(fixture.calls[0].content).toBe(`${issueLink}\n\nFollow up`);
+});
+
+async function openPicker() {
+  host.params = { workspace: "test", issueId: host.issueId };
+  await renderScreen("picker");
+}
+
+async function clickRow(label: string) {
+  const button = [...document.querySelectorAll("button")].find(row => row.textContent?.includes(label));
+  expect(button, label).toBeDefined();
+  await act(async () => button!.click());
+}
+
+async function chooseChat(label: string, sessionId?: string) {
+  await clickRow(label);
+  const params = { workspace: "test", id: host.issueId, ...(sessionId && { sessionId }) };
+  expect(host.replace).toHaveBeenLastCalledWith({ pathname: "/[workspace]/issue/[id]/chat", params });
+  host.params = params;
+  await renderScreen("issue");
+  expectSettled();
+}
+
+it("retries a failed list, distinguishes empty chats, and creates only on explicit send", async () => {
+  fixture.listSessions.mockReturnValueOnce(new Response(null, { status: 503 }));
+  await openPicker();
+  expect(document.body.textContent).toContain("sessions.load_error");
+  expect(document.body.textContent).not.toContain("sessions.empty");
+  await clickRow("common:actions.retry");
+  expect(fixture.listSessions.mock.calls).toEqual([["test"], ["test"]]);
+  expect(document.body.textContent).toContain("sessions.empty");
+  await chooseChat("sessions.new_chat");
+  await act(async () => host.pickAgent({ id: "b" }));
+  await press("message");
+  await act(async () => host.typeText("Why?"));
+  expect(fixture.createSession).not.toHaveBeenCalled();
+  expect(fixture.calls).toHaveLength(0);
+  await press("send");
+  expect(fixture.createSession).toHaveBeenCalledExactlyOnceWith({ agent_id: "b", title: sideSession.title });
+  expect(fixture.calls).toHaveLength(1);
+  expect(fixture.calls[0].content).toBe(firstMessage.content);
+});
+
+it("retries a malformed list and lets the user remove the suggested issue after a failed send", async () => {
+  created = true;
+  fixture.listSessions.mockReturnValueOnce(Response.json({ invalid: true }));
+  await openPicker();
+  expect(document.body.textContent).toContain("sessions.load_error");
+  await clickRow("common:actions.retry");
+  await chooseChat(sideSession.title, "side");
+  fixture.nextSend.mockRejectedValueOnce(Error("offline"));
+  await act(async () => host.typeText("Question"));
+  await press("send");
+  expect(fixture.calls[0].content).toBe(`${issueLink} Question`);
+  expect(drafts.getState().drafts.side).toBe("Question");
+  expect(mentions.getState().scoped.side).toHaveLength(1);
+  await act(async () => mentions.getState().remove("issue", host.issueId, "side"));
+  await press("send");
+  expect(fixture.calls[1].content).toBe("Question");
+  expect(fixture.createSession).not.toHaveBeenCalled();
+});
+
+it("searches by agent and title, cancels, then resumes the exact chat with its promoted draft", async () => {
+  created = true;
+  answered = true;
+  hasPinnedSession = true;
+  const scope = "promoted";
+  drafts.getState().openDirectDraft("side", scope);
+  drafts.getState().setDraft(scope, "Existing draft");
+  drafts.getState().setAttachments(scope, [{
+    id: "file", localId: "file", filename: "spec.txt", mimeType: "text/plain", localUri: "file:///spec", status: "completed",
+  }]);
+  const previous = { type: "issue", id: "previous", name: "OPS-1" } as const;
+  mentions.getState().toggle(previous, scope);
+  await openPicker();
+  expect(document.body.textContent).toContain("Planner");
+  expect(document.body.textContent).toContain("Designer");
+  expect(document.body.textContent).toContain("sessions.new_chat");
+  await act(async () => host.typeText(" desiGner "));
+  expect(document.body.textContent).not.toContain("Pinned");
+  expect(document.body.textContent).toContain(sideSession.title);
+  await act(async () => host.typeText("nothing"));
+  expect(document.body.textContent).toContain("sessions.no_matches");
+  await renderScreen("back");
+  expect(host.replace).not.toHaveBeenCalled();
+  expect(fixture.fetchMessages).not.toHaveBeenCalled();
+  expect(mentions.getState().scoped[scope]).toEqual([previous]);
+
+  await openPicker();
+  await act(async () => host.typeText("0042"));
+  expect(document.body.textContent).not.toContain("Planner");
+  await chooseChat(sideSession.title, "side");
+  expect(displayedChat().ids).toEqual(["reply"]);
+  expect(document.querySelector("output")?.dataset.agent).toBe("b");
+  expect(fixture.fetchMessages).toHaveBeenCalledExactlyOnceWith("test");
+  expect(picker.getState().selectRequest).toBeNull();
+  await renderScreen("back");
+  await openPicker();
+  await chooseChat("Pinned", "other");
+  expect(document.querySelector("output")?.dataset.agent).toBe("a");
+  expect(displayedChat().ids).toEqual([]);
+  await act(async () => host.typeText("Other draft"));
+  await renderScreen("back");
+  await openPicker();
+  await chooseChat(sideSession.title, "side");
+  expect(fixture.calls).toHaveLength(0);
+  expect(drafts.getState().drafts[scope]).toBe("Existing draft");
+  expect(mentions.getState().scoped[scope]).toEqual([previous, { type: "issue", id: host.issueId, name: sideSession.title }]);
+  await press("send");
+  expect(fixture.createSession).not.toHaveBeenCalled();
+  expect(fixture.calls).toHaveLength(1);
+  expect(fixture.calls[0]).toMatchObject({
+    workspace: "test", attachment_ids: ["file"],
+    content: `[OPS-1](mention://issue/previous) ${issueLink} Existing draft\n\n!file[spec.txt](/api/attachments/file/download)`,
+  });
+  expect(drafts.getState().drafts).toEqual({ other: "Other draft" });
+});
+
+it("ignores foreign and project chats, and never substitutes a chat missing at open", async () => {
+  fixture.listSessions.mockReturnValueOnce(Response.json([
+    sideSession,
+    { ...sideSession, id: "foreign", title: "Foreign", workspace_id: "another" },
+    { ...sideSession, id: "private", title: "Private", creator_id: "another" },
+    { ...sideSession, id: "lead", title: "Lead", is_project_main: true },
+  ]));
+  await openPicker();
+  expect(document.body.textContent).not.toMatch(/Foreign|Private|Lead/);
+  await clickRow(sideSession.title);
+  host.params = host.replace.mock.lastCall![0].params;
+  await act(async () => { client.setQueryData(chatKeys.sessions("test"), []); });
+  await renderScreen("issue");
+  expect(document.body.textContent).toContain("composer.unavailable");
+  expect(fixture.fetchMessages).not.toHaveBeenCalled();
+  expect(fixture.createSession).not.toHaveBeenCalled();
+  expect(fixture.calls).toHaveLength(0);
 });

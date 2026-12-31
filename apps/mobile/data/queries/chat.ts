@@ -15,7 +15,7 @@
  * Reconnect invalidates are scoped to each owning realtime hook.
  */
 import { infiniteQueryOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
-import type { ChatPendingTask, TaskMessagePayload } from "@multica/core/types";
+import type { ChatPendingTask, ChatSession, TaskMessagePayload } from "@multica/core/types";
 import { useChatDraftsStore, type ProjectSendIntent } from "@/data/stores/chat-drafts-store";
 import type { ChatCursor } from "@/data/schemas";
 import { projectChatScope, type ProjectChatBinding } from "@/lib/project-chat";
@@ -69,10 +69,15 @@ export function isTaskMessageTaskId(
 export const chatSessionsOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: chatKeys.sessions(wsId),
-    queryFn: ({ signal }) => api.listChatSessions({ signal }),
+    queryFn: ({ signal }) => api.listChatSessions({ signal, workspaceId: wsId ?? undefined }),
     enabled: !!wsId,
     staleTime: Infinity,
   });
+
+export function canResumeIssueChat(session: ChatSession, wsId: string | null, userId?: string) {
+  return !!session.id && !!session.agent_id && session.workspace_id === wsId &&
+    session.creator_id === userId && !session.is_project_main && session.status !== "archived";
+}
 
 export const chatMessagesOptions = (sessionId: string | null, workspaceId?: string) =>
   queryOptions({

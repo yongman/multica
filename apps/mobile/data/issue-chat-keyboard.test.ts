@@ -5,7 +5,7 @@ import { act, createContext, createElement, useEffect, useImperativeHandle, useR
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { host } from "./direct-chat-test-host";
+import { host, SessionList } from "./direct-chat-test-host";
 import { AgentSchema, EMPTY_ISSUE_FALLBACK } from "./schemas";
 import { useWorkspaceStore } from "./workspace-store";
 import { useReplyTargetStore } from "./stores/reply-target-store";
@@ -28,7 +28,7 @@ function history(session: string) {
     }),
   }));
 }
-const directSession = { id: "direct", agent_id: "one", workspace_id: "test", creator_id: "owner" };
+const directSession = { id: "direct", title: "Planning", agent_id: "one", workspace_id: "test", creator_id: "owner" };
 const createComment = vi.fn();
 const scrollToEnd = vi.fn();
 const getLayout = vi.fn<() => { y: number; height: number } | undefined>();
@@ -139,6 +139,7 @@ vi.doMock("react-native-keyboard-controller", async () => {
   };
 });
 vi.doMock("react-native", () => ({
+  FlatList: SessionList,
   Platform: { OS: "android" },
   View: function TestView({ ref, children, style, className, onLayout }: Box & { ref?: Ref<unknown> }) {
     useImperativeHandle(ref, () => ({ measure: measureInner }));
@@ -150,8 +151,9 @@ vi.doMock("react-native", () => ({
   Modal: ({ visible, children }: Box & { visible: boolean }) => visible ? createElement("section", null, children) : null,
   ScrollView: ({ children, horizontal, style }: Box & { horizontal: boolean }) =>
     createElement("div", { id: horizontal ? "chips" : "scroll", style }, children),
-  Pressable: ({ children, onPress, accessibilityLabel, style }: Box & { onPress: () => void; accessibilityLabel?: string }) =>
-    createElement("div", { onClick: onPress, id: accessibilityLabel, style }, children),
+  Pressable: ({ children, onPress, accessibilityLabel, accessibilityRole, style }: Box & {
+    onPress: () => void; accessibilityLabel?: string; accessibilityRole?: string;
+  }) => createElement("div", { onClick: onPress, id: accessibilityLabel, role: accessibilityRole, style }, children),
   TextInput: ({ ref, style, value, multiline, onChangeText }: {
     ref: Ref<HTMLTextAreaElement>;
     style: { flexShrink: number; minHeight: number; maxHeight: number };
@@ -169,7 +171,7 @@ vi.doMock("react-native", () => ({
   Keyboard: { dismiss: dismissKeyboard }, Alert: { alert: vi.fn() }, ActivityIndicator: () => null,
 }));
 vi.doMock("expo-router", () => ({
-  router: { navigate }, useNavigation: () => navigation,
+  router: { navigate, replace: navigate }, useNavigation: () => navigation,
   Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() },
   useFocusEffect: vi.fn(), useIsFocused: () => true,
   useLocalSearchParams: () => navigate.mock.lastCall?.[0].params ?? { workspace: "test", id: issue.id, tab: "chat" },
@@ -189,7 +191,7 @@ vi.doMock("@tanstack/react-query", async () => ({
     if (queryKey[0] === "members") return { isFetchedAfterMount: true, data: [{ user_id: "owner", role: "member" }] };
     if (queryKey[2] === "detail") return { data: issue };
     if (queryKey[2] === "timeline") return { data: comments };
-    if (queryKey[2] === "sessions") return { data: [directSession, { ...directSession, id: "second" }] };
+    if (queryKey[2] === "sessions") return { data: [directSession, { ...directSession, id: "second", title: "Other" }] };
     if (queryKey[1] === "messages" && queryKey[2]) {
       return { data: history(queryKey[2]) };
     }
@@ -264,6 +266,7 @@ vi.mock("@shopify/flash-list", () => ({
 }));
 
 const { default: IssueChat } = await import("@/app/(app)/[workspace]/issue/[id]/chat");
+const { default: ChatSessions } = await import("@/app/(app)/[workspace]/chat-sessions");
 const { default: ChatTab } = await import("@/app/(app)/[workspace]/(tabs)/chat");
 const { default: ProjectDetail } = await import("@/app/(app)/[workspace]/project/[id]");
 const { default: IssueDetail } = await import("@/app/(app)/[workspace]/issue/[id]");
@@ -299,11 +302,18 @@ async function render(screen: ReactNode) {
   measureContent = undefined;
   await act(async () => root.render(createElement(QueryClientProvider, { client }, screen)));
 }
-async function openIssue() {
+async function openIssuePicker() {
   await render(createElement(IssueDetail));
   await act(async () => document.getElementById("menu.issue_actions")!.click());
   const [{ options }, select] = menu.mock.lastCall!;
   await act(async () => select(options.indexOf("menu.chat")));
+  expect(navigate).toHaveBeenCalledWith({ pathname: "/[workspace]/chat-sessions", params: { workspace: "test", issueId: issue.id } });
+  await render(createElement(ChatSessions));
+}
+async function openIssue() {
+  await openIssuePicker();
+  const newChat = [...document.querySelectorAll("button")].find(button => button.textContent === "sessions.new_chat");
+  await act(async () => newChat!.click());
   expect(navigate).toHaveBeenCalledWith({ pathname: "/[workspace]/issue/[id]/chat", params: { workspace: "test", id: issue.id } });
   await render(createElement(IssueChat));
   const second = [...document.querySelectorAll<HTMLElement>("section #scroll > div")].find(row => row.textContent?.includes("two"))!;
@@ -343,6 +353,30 @@ async function composeWithChips(pill = "composer.message") {
   });
   return text;
 }
+
+it("accounts for the sheet header during search and keeps the resumed draft above the keyboard", async () => {
+  useChatDraftsStore.getState().setDraft("direct", "Keep this draft");
+  await openIssuePicker();
+  await act(async () => host.typeText("Planning"));
+  const container = await measure(frame.safe);
+  expect(await keyboard(320, container)).toBe(160);
+  const chat = document.querySelector<HTMLElement>('[role="button"]')!;
+  expect(chat.textContent).toContain("Planning");
+  await act(async () => chat.click());
+  expect(navigate).toHaveBeenLastCalledWith({
+    pathname: "/[workspace]/issue/[id]/chat",
+    params: { workspace: "test", id: issue.id, sessionId: "direct" },
+  });
+  await render(createElement(IssueChat));
+  expect(document.querySelector("section")).toBeNull();
+  const height = await measure(frame.safe);
+  for (const ime of [0, 320, 0]) {
+    expect(await keyboard(ime, height)).toBe(frame.height - frame.top - Math.max(ime, frame.safe));
+    expect(document.querySelector("textarea")?.value).toBe("Keep this draft");
+    expect(document.getElementById("chips")?.textContent).toContain(issue.identifier);
+    expect(document.getElementById("history")?.textContent).toContain("hello 11");
+  }
+});
 
 it.each([[568, 88, 24], [640, 103, 0], [780, 80, 48]])("fits the issue composer in a %i dp window", async (height, top, safe) => {
   Object.assign(frame, { height, top, safe });

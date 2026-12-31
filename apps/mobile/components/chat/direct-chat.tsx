@@ -79,6 +79,7 @@ import {
   useMarkChatSessionRead,
 } from "@/data/mutations/chat";
 import { useChatDraftsStore, type ChatIssue } from "@/data/stores/chat-drafts-store";
+import { mentionsFor, useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
 import { useChatSessionRealtime } from "@/data/realtime/use-chat-session-realtime";
 import {
@@ -113,8 +114,9 @@ function withIssueReference(content: string, issue: ChatIssue) {
   return content.startsWith(reference) ? content : `${reference}\n\n${content}`;
 }
 
-export function DirectChat({ issue, headerHeight, tabBarHeight }: {
+export function DirectChat({ issue, issueSessionId, headerHeight, tabBarHeight }: {
   issue?: ChatIssue;
+  issueSessionId?: string;
   headerHeight?: number;
   tabBarHeight?: number;
 }) {
@@ -126,7 +128,8 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const userId = useAuthStore((s) => s.user?.id);
 
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [localSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeSessionId = issueSessionId ?? localSessionId;
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
@@ -213,7 +216,7 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
 
   // Pin the recipient before editing so a directory refresh cannot silently
   // redirect the first message to a different agent.
-  if (issue && memberRole && !selectedAgentId) {
+  if (issue && !activeSessionId && memberRole && !selectedAgentId) {
     const first = availableAgents.find(isAgentRuntimeBound);
     if (first) {
       setSelectedAgentId(first.id);
@@ -280,6 +283,18 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
   const pendingIssue = useChatDraftsStore((s) =>
     activeSessionId ? s.pendingIssues[activeSessionId] : undefined,
   );
+  // Seed the existing draft once per visit. The composer owns removal,
+  // serialization and rollback, including for a promoted new-chat draft.
+  const seeded = useRef(false);
+  useLayoutEffect(() => {
+    if (!issueSessionId || !issue || seeded.current || !memberRole || memberRole === "guest") return;
+    seeded.current = true;
+    const store = useMentionDraftStore.getState();
+    if (pendingIssue?.id === issue.id || mentionsFor(store, draftKey).some(
+      (chip) => chip.type === "issue" && chip.id === issue.id,
+    )) return;
+    store.toggle({ type: "issue", id: issue.id, name: issue.identifier }, draftKey);
+  }, [issueSessionId, issue, memberRole, draftKey, pendingIssue]);
   const checkingOpening = !!pendingIssue && (transcript.isFetching || pending.isFetching);
   const sending = checkingOpening || !!pendingTask?.task_id;
   useEffect(() => {
@@ -633,7 +648,8 @@ export function DirectChat({ issue, headerHeight, tabBarHeight }: {
   if (issue && (memberQuery.isLoading || agentQuery.isLoading)) {
     return <ActivityIndicator className="flex-1" />;
   }
-  if (issue && (!memberRole || memberRole === "guest" || !availableAgents.some(isAgentRuntimeBound))) {
+  if (issue && (!memberRole || memberRole === "guest" ||
+    (!issueSessionId && !availableAgents.some(isAgentRuntimeBound)))) {
     return (
       <View className="flex-1 bg-background items-center justify-center gap-3">
         <Text>{memberRole === "guest" ? t("alerts.no_permission_title") : t("picker.empty")}</Text>

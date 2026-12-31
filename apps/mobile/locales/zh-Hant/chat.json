@@ -103,6 +103,10 @@
     "show": "顯示詳情"
   },
   "sessions": {
+    "choose": "選擇聊天",
+    "search": "搜尋標題或 AI 代理",
+    "no_matches": "沒有符合的聊天。",
+    "load_error": "無法載入聊天清單。",
     "title": "聊天",
     "empty": "還沒有聊天。",
     "archived": "已歸檔",

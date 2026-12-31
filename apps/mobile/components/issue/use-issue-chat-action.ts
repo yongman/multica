@@ -26,8 +26,8 @@ export function useIssueChatAction(issue?: Issue) {
     if (current.current !== id || !navigation.isFocused() || sessionEpochChanged(epoch) ||
       currentWorkspaceId !== wsId || !currentWorkspaceSlug) return;
     router.navigate({
-      pathname: "/[workspace]/issue/[id]/chat",
-      params: { workspace: currentWorkspaceSlug, id },
+      pathname: "/[workspace]/chat-sessions",
+      params: { workspace: currentWorkspaceSlug, issueId: id },
     });
   };
 }

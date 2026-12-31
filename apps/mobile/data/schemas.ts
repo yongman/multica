@@ -284,9 +284,7 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.object({
   updated_at: z.string().default(""),
 }).loose();
 
-export const ChatSessionListSchema = z.array(ChatSessionSchema).default([]);
-
-export const EMPTY_CHAT_SESSION_LIST: ChatSession[] = [];
+export const ChatSessionListSchema = z.array(ChatSessionSchema);
 
 const ChatMessageKindSchema = z.enum([
   "message", "no_response", "wakeup", "project_kickoff", "project_checkin", "project_notice",
