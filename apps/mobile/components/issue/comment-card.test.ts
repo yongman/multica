@@ -20,6 +20,7 @@ const selection = vi.hoisted(() => ({
   focused: true,
   workspace: "workspace",
   role: "member",
+  cards: {} as Record<string, { checking: string }>,
   keepReplies: true as boolean | undefined,
   push: vi.fn(),
   copy: vi.fn(),
@@ -93,7 +94,10 @@ vi.mock("@/data/mutations/issues", () => ({
   useCreateComment: () => ({}),
   useToggleCommentReaction: () => ({}),
 }));
-vi.mock("@/data/stores/question-drafts-store", () => ({ questionScope: () => "scope", useQuestionDrafts: () => undefined }));
+vi.mock("@/data/stores/question-drafts-store", () => ({
+  questionScope: (_ws: string, _issue: string, id: string) => id,
+  useQuestionDrafts: (select: (state: typeof selection) => unknown) => select(selection),
+}));
 vi.mock("@/data/auth-store", () => ({ useAuthStore: (select: (value: unknown) => unknown) => select({ user: { id: "user" } }) }));
 vi.mock("@/data/workspace-store", () => ({
   useWorkspaceStore: Object.assign(
@@ -153,6 +157,17 @@ function renderBody(id: string, parent = root) {
   const body = find(card, (node) => node.props.entry?.id === id)!;
   return (body.type as (props: unknown) => Element)(body.props);
 }
+
+it("hides only the provisional answer's Markdown until the question is confirmed", () => {
+  const provisional = { ...replies[1], question_answer: { question_comment_id: "reply", answers: [], note: "Check" } };
+  const props = { entry: root, replies: [replies[0], provisional], issueId: "issue", issueIdentifier: undefined };
+  selection.cards = { reply: { checking: "verifying" } };
+  const pending = CommentCard(props) as Element;
+  selection.cards = {};
+  expect(find(pending, node => node.props.entry === replies[0])).toBeDefined();
+  expect(find(pending, node => node.props.entry === provisional)).toBeUndefined();
+  expect(find(CommentCard(props) as Element, node => node.props.entry === provisional)).toBeDefined();
+});
 
 it("opens the original question from the timeline and renders only its prose above the card", () => {
   const body = renderBody(root.id, { ...root, actor_type: "agent", question: {

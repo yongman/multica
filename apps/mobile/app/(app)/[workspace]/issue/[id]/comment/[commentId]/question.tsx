@@ -12,7 +12,7 @@ import { useQuestionRequest } from "@/data/mutations/question";
 import { issueTimelineOptions } from "@/data/queries/issues";
 import { answerMatchesQuestion, questionStatus } from "@/data/question";
 import { useIssueRealtime } from "@/data/realtime/use-issue-realtime";
-import { questionScope, setQuestionDraft, useQuestionDrafts } from "@/data/stores/question-drafts-store";
+import { questionScope, useQuestionDrafts } from "@/data/stores/question-drafts-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useChatLayout } from "@/lib/use-chat-layout";
 import { Markdown } from "@/lib/markdown";
@@ -41,27 +41,32 @@ function QuestionSheet({ wsId, issueId, commentId }: { wsId: string; issueId: st
   const mapped = answer && entry?.question && answer.question_comment_id === commentId &&
     answerMatchesQuestion(entry.question, answer) ? answer : undefined;
   const status = questionStatus(entry ?? {});
-  const settled = timeline.isSuccess && timeline.fetchStatus === "idle" && !request.pending && !draft?.checking;
-  const checking = !!draft?.checking || (status !== "open" && !!draft?.input && !settled);
+  const checking = !!draft?.checking;
+  const verifying = draft?.checking === "verifying";
+  const needsRefresh = timeline.isError || (verifying && !timeline.isFetching);
+  const retryRead = needsRefresh && (
+    <Button variant="outline" disabled={timeline.isFetching} onPress={() => void timeline.refetch()}>
+      <Text>{t("question.refresh")}</Text>
+    </Button>
+  );
   const { scope, lostRace, clearError } = request;
   useEffect(() => {
-    if (!settled) return;
-    if (lostRace && status === "open") clearError();
-    if (draft?.input && status !== "open") setQuestionDraft(scope);
-    if (draft?.savedWithoutRun && draft.savedWithoutRun !== entry?.question_answer_comment_id) setQuestionDraft(scope);
-  }, [scope, draft, settled, lostRace, clearError, status, entry?.question_answer_comment_id]);
+    if (lostRace && status === "open" && timeline.isSuccess && timeline.fetchStatus === "idle") clearError();
+  }, [lostRace, clearError, status, timeline.isSuccess, timeline.fetchStatus]);
   const code = request.error instanceof ApiError ? request.error.status : undefined;
   const error = code === 403 ? t("question.forbidden") : code === 404 ? t("question.unavailable")
     : code === 409 ? t("question.conflict") : request.error ? t("question.failed") : undefined;
   const title = checking
-    ? error ?? t(timeline.isError ? "question.failed" : "common:states.saving")
+    ? error ?? t(verifying ? "question.failed" : "common:states.saving")
     : t(`question.${status}`);
   const headerHeight = useHeaderHeight();
   const { keyboardStyle, measureHeader, measureContent, contentRef } = useChatLayout(commentId, headerHeight);
   const scroll = useRef<ScrollView>(null);
   useEffect(() => {
-    if (status !== "open" && !checking) scroll.current?.scrollTo({ y: 0, animated: false });
-  }, [status, checking]);
+    if ((status !== "open" && !checking) || (verifying && needsRefresh)) {
+      scroll.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [status, checking, verifying, needsRefresh]);
   const body = useRef<View>(null);
   const focused = useRef<Pick<TextInput, "measureLayout"> | null>(null);
   // A keyboard frame can resize the viewport after focus. Keep the input near
@@ -79,14 +84,12 @@ function QuestionSheet({ wsId, issueId, commentId }: { wsId: string; issueId: st
       <View ref={contentRef} className="flex-1" onLayout={Platform.OS === "android" ? measureContent : undefined}>
         <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onLayout={revealField}>
           <View ref={body} collapsable={false} className="gap-4 px-4 pb-8 pt-3">
-            {timeline.isError && (
-              <Button variant="outline" onPress={() => void timeline.refetch()}><Text>{t("common:actions.retry")}</Text></Button>
-            )}
             {timeline.isPending ? <ActivityIndicator /> : entry?.question && entry.actor_type === "agent" ? (
               <>
                 <Text accessibilityLiveRegion="polite" className="text-lg font-semibold">
                   {title}
                 </Text>
+                {retryRead}
                 {lostRace && status !== "open" && (
                   <Text accessibilityRole="alert">{t("question.already_handled")}</Text>
                 )}
@@ -100,12 +103,17 @@ function QuestionSheet({ wsId, issueId, commentId }: { wsId: string; issueId: st
                   answer={checking ? undefined : mapped}
                   pending={request.pending || checking}
                   error={checking ? undefined : error}
-                  submit={status === "open" && canAnswer && !timeline.isError ? request.submit : undefined}
+                  submit={canAnswer && (checking || (status === "open" && !timeline.isError)) ? request.submit : undefined}
                   focus={field => { focused.current = field; revealField(); }}
                 />
                 {!checking && !mapped && reply?.content && <Markdown content={reply.content} attachments={reply.attachments} />}
               </>
-            ) : <Text>{t("question.unavailable")}</Text>}
+            ) : (
+              <>
+                <Text>{t("question.unavailable")}</Text>
+                {retryRead}
+              </>
+            )}
           </View>
         </ScrollView>
       </View>

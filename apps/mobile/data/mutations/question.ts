@@ -4,7 +4,6 @@ import { api, ApiError } from "../api";
 import { issueKeys } from "../queries/issue-keys";
 import { questionStatus, type QuestionSubmission } from "../question";
 import { CommentSchema } from "../schemas";
-import { currentSessionEpoch, sessionEpochChanged } from "../session-epoch";
 import { questionScope, setQuestionDraft, useQuestionDrafts } from "../stores/question-drafts-store";
 import { useSessionMutation } from "../use-session-mutation";
 import { appendTimelineEntry, commentToTimelineEntry, replaceCommentTimelineEntry } from "../realtime/issue-ws-updaters";
@@ -65,20 +64,12 @@ export function useQuestionRequest(wsId: string, issueId: string, commentId: str
       if (winner) {
         apply({ question: winner });
         setQuestionDraft(scope);
+      } else {
+        const draft = useQuestionDrafts.getState().cards[scope];
+        setQuestionDraft(scope, { ...draft, checking: "verifying" });
       }
     },
-    onSettled: (_, error) => {
-      const refresh = refreshQuery(qc, key);
-      // Surface the rejection immediately, but keep the card locked until a
-      // fresh read replaces any temporary answer observed during dispatch.
-      const draft = useQuestionDrafts.getState().cards[scope];
-      if (!error || !draft?.checking) return;
-      const epoch = currentSessionEpoch();
-      void refresh.then(() => {
-        if (sessionEpochChanged(epoch) || useQuestionDrafts.getState().cards[scope] !== draft) return;
-        setQuestionDraft(scope, draft.input ? { input: draft.input } : undefined);
-      });
-    },
+    onSettled: () => { void refreshQuery(qc, key); },
   });
   const winner = closedConflict(request.error, issueId, commentId);
   return {
@@ -93,7 +84,7 @@ export function useQuestionRequest(wsId: string, issueId: string, commentId: str
       if (!entry?.question || entry.deleted_at || questionStatus(entry) !== "open") return;
       const draft = useQuestionDrafts.getState().cards[scope];
       if (draft?.checking || qc.isMutating({ mutationKey })) return;
-      setQuestionDraft(scope, { ...draft, checking: true });
+      setQuestionDraft(scope, { ...draft, checking: "sending" });
       request.mutate(submission);
     },
   };

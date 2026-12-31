@@ -19,6 +19,8 @@
     "already_handled": "此问题已被处理，你的提交未生效。",
     "conflict": "问题或智能体暂不可用，请稍后重试。",
     "failed": "无法确认提交结果，请检查网络后重试。",
+    "unconfirmed": "等待确认提交结果",
+    "refresh": "刷新问题状态",
     "saved_without_run": "回答已保存。请在此讨论中回复以启动智能体。"
   },
   "tabs": {

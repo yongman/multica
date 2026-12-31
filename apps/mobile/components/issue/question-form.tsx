@@ -3,7 +3,7 @@ import type { AgentQuestion, AgentQuestionAnswer, AgentQuestionItem, Attachment 
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { TextField } from "@/components/ui/text-field";
-import { setQuestionDraft, useQuestionDrafts } from "@/data/stores/question-drafts-store";
+import { editQuestionDraft, useQuestionDrafts } from "@/data/stores/question-drafts-store";
 import type { QuestionSubmission } from "@/data/question";
 import { Markdown } from "@/lib/markdown";
 import { useT } from "@/lib/i18n";
@@ -22,10 +22,11 @@ interface Props {
 
 export function QuestionForm({ scope, question, attachments, answer, pending, error, submit, focus }: Props) {
   const { t } = useT("issues");
-  const inputDraft = useQuestionDrafts(state => state.cards[scope]?.input);
+  const card = useQuestionDrafts(state => state.cards[scope]);
+  const inputDraft = card?.input;
   const draft = inputDraft?.answers ?? [];
   const note = inputDraft?.note ?? "";
-  const setNote = (text: string) => setQuestionDraft(scope, { input: { answers: draft, note: text } });
+  const setNote = (text: string) => editQuestionDraft(scope, { answers: draft, note: text });
   const answers = draft.filter(a => a.option_ids.length || a.other?.trim()).map(a => ({
     question_id: a.question_id, option_ids: a.option_ids,
     ...(a.other?.trim() ? { other: a.other.trim() } : {}),
@@ -37,7 +38,7 @@ export function QuestionForm({ scope, question, attachments, answer, pending, er
       ...draft.filter(a => a.question_id !== item.id),
       { question_id: item.id, option_ids: optionIds, other },
     ];
-    setQuestionDraft(scope, { input: { answers: next, note } });
+    editQuestionDraft(scope, { answers: next, note });
   };
   const input = (label: string, value: string, change: (text: string) => void) => (
     <TextField
@@ -100,6 +101,12 @@ export function QuestionForm({ scope, question, attachments, answer, pending, er
         );
       })}
       {answer?.note && <Text selectable>{answer.note}</Text>}
+      {answer?.annotations?.map(({ quote, note }, index) => (
+        <View key={index} className="gap-1">
+          <Text selectable className="border-l-2 border-border pl-3 text-muted-foreground">{quote}</Text>
+          <Markdown content={note} />
+        </View>
+      ))}
       {submit && (
         <View className="gap-3">
           {input(t("question.note"), note, setNote)}
@@ -111,7 +118,8 @@ export function QuestionForm({ scope, question, attachments, answer, pending, er
           )}
           <Button disabled={!canSubmit || pending || tooLong}
             onPress={() => submit({ answers, ...(note.trim() ? { note: note.trim() } : {}) })}>
-            <Text>{pending ? t("common:states.saving") : t("question.submit")}</Text>
+            <Text>{card?.checking === "verifying" ? t("question.unconfirmed")
+              : pending ? t("common:states.saving") : t("question.submit")}</Text>
           </Button>
           <Button variant="ghost" disabled={pending} onPress={() => Alert.alert(
             t("question.dismiss"), t("question.dismiss_hint"), [

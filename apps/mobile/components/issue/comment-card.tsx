@@ -51,6 +51,7 @@ import {
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useFailedCommentsStore } from "@/data/stores/failed-comments-store";
+import { questionScope, useQuestionDrafts } from "@/data/stores/question-drafts-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -141,7 +142,15 @@ export const CommentCard = memo(function CommentCard({
     if (autoExpandTarget) setExpanded(true, true);
   }
 
-  const visibleReplies = replies.filter((reply) => !isDeletedComment(reply));
+  // The server can withdraw the Markdown reply along with the structured
+  // answer if dispatch fails. Hide both until the write is confirmed.
+  const wsId = useWorkspaceStore(s => s.currentWorkspaceId);
+  const answerDrafts = useQuestionDrafts(state => replies.some(reply => reply.question_answer) ? state.cards : undefined);
+  const visibleReplies = replies.filter(reply => {
+    const questionId = reply.question_answer?.question_comment_id;
+    if (questionId && wsId && answerDrafts?.[questionScope(wsId, issueId, questionId)]?.checking) return false;
+    return !isDeletedComment(reply);
+  });
   const answerFor = (question: TimelineEntry) => {
     if (!question.question_answer_comment_id) return;
     const answer = visibleReplies.find(reply => reply.id === question.question_answer_comment_id)?.question_answer;

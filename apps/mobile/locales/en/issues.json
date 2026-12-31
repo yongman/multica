@@ -19,6 +19,8 @@
     "already_handled": "Someone already handled this question. Your submission was declined.",
     "conflict": "The question or agent is unavailable. Try again later.",
     "failed": "Couldn’t confirm the update. Check your connection and try again.",
+    "unconfirmed": "Awaiting confirmation",
+    "refresh": "Refresh question status",
     "saved_without_run": "Answer saved. Reply in the thread to start the agent."
   },
   "tabs": {

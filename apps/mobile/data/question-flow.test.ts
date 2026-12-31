@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { TimelineEntry } from "@multica/core/types";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import QuestionRoute from "@/app/(app)/[workspace]/issue/[id]/comment/[commentId]/question";
-import { useQuestionDrafts } from "./stores/question-drafts-store";
+import { QuestionCard } from "@/components/issue/question-card";
+import { questionScope, useQuestionDrafts } from "./stores/question-drafts-store";
+import { issueTimelineOptions } from "./queries/issues";
+import { invalidateIssueAfterReconnect, replaceCommentTimelineEntry } from "./realtime/issue-ws-updaters";
 import { issueKeys } from "./queries/issue-keys";
 import { invalidateSessionEpoch } from "./session-epoch";
 import { api } from "./api";
@@ -390,4 +393,254 @@ it("includes the agent's introduction when opened directly", async () => {
   await act(async () => { qc.setQueryData(key, [{ ...row, question: { ...question, text } }]); });
   await shows(text);
   expect(document.querySelector("p")?.textContent).toBe(text);
+});
+
+// Read the same Query and render the same card as the parent issue timeline
+// while the sheet is closed. Keep the Query active between snapshots.
+async function returnToThread() {
+  function Thread() {
+    const { data } = useQuery(issueTimelineOptions("ws", "issue"));
+    const entry = data?.find(item => item.id === "q");
+    if (!entry?.question) return null;
+    const reply = data?.find(item => item.id === entry.question_answer_comment_id);
+    return createElement(QuestionCard, {
+      issueId: "issue", entry, question: entry.question, answer: reply?.question_answer,
+    });
+  }
+  await act(async () => root.render(createElement(QueryClientProvider, { client: qc }, createElement(Thread))));
+  await shows("Which orders?");
+}
+
+it("hides a withdrawn answer in the thread after the follow-up GET fails", async () => {
+  const write = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await press(2);
+  await press(3);
+  await enter(0, "CSV");
+  await enter(1, "Email me");
+  await press(4);
+  await shows("common:states.saving");
+  history = savedHistory;
+  await returnToThread();
+  await vi.waitFor(() => expect(qc.getQueryData<TimelineEntry[]>(key)?.[0].question_answer_comment_id).toBe("r"));
+  await shows("common:states.saving");
+  history = [{ ...row, revision: 3 }];
+  fetchMock.mockResolvedValueOnce(Response.json({ error: "offline" }, { status: 503 }));
+  write.resolve(Response.json({ error: "withdrawn" }, { status: 503 }));
+  await vi.waitFor(() => expect(qc.getQueryState(key)?.status).toBe("error"));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  const threadAfterWithdrawal = document.body.textContent;
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.open");
+  await render();
+  await shows("question.submit");
+  expect(Array.from(document.querySelectorAll("input"), field => field.value)).toEqual(["CSV", "Email me"]);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(threadAfterWithdrawal).not.toContain("question.answered");
+  expect(threadAfterWithdrawal).not.toContain("Current");
+  expect(threadAfterWithdrawal).toContain("question.unconfirmed");
+});
+
+it("keeps submission locked when reconnect replaces the recovery GET", async () => {
+  const write = Promise.withResolvers<Response>();
+  const firstRead = Promise.withResolvers<Response>();
+  const newRead = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await press(4);
+  await shows("common:states.saving");
+  fetchMock.mockReturnValueOnce(firstRead.promise);
+  write.resolve(Response.json({ error: "withdrawn" }, { status: 503 }));
+  await shows("question.failed");
+  expect(buttons()[4].disabled).toBe(true);
+  const requests = fetchMock.mock.calls.length;
+  fetchMock.mockReturnValueOnce(newRead.promise);
+  await act(async () => { invalidateIssueAfterReconnect(qc, "ws", "issue"); });
+  await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(requests));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(qc.isFetching({ queryKey: key })).toBe(1);
+  const locked = buttons()[4].disabled;
+  const repeated = Promise.withResolvers<Response>();
+  post.mockReturnValue(repeated.promise);
+  await press(4);
+  const writesBeforeFreshHistory = post.mock.calls.length;
+  history = savedHistory;
+  firstRead.resolve(Response.json([row]));
+  newRead.resolve(Response.json(history));
+  repeated.resolve(Response.json({ question: closed }, { status: 409 }));
+  await shows("question.answered");
+  post.mockReset();
+  expect(buttons().every(button => button.disabled)).toBe(true);
+  expect.soft(locked).toBe(true);
+  expect.soft(writesBeforeFreshHistory).toBe(1);
+});
+
+it.each(["failed", "cancelled", "paused"])("retries only the read after a %s recovery GET", async interruption => {
+  const write = Promise.withResolvers<Response>();
+  const read = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await enter(1, "Keep this");
+  await press(5);
+  const confirmDismissal = host.alert.mock.lastCall![2][1].onPress;
+  await act(async () => confirmDismissal());
+  await shows("common:states.saving");
+  try {
+    if (interruption === "paused") onlineManager.setOnline(false);
+    else fetchMock.mockReturnValueOnce(read.promise);
+    write.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+    await vi.waitFor(() => expect(qc.getQueryState(key)?.fetchStatus).toBe(
+      interruption === "paused" ? "paused" : "fetching",
+    ));
+    if (interruption === "failed") read.resolve(Response.json({}, { status: 503 }));
+    if (interruption === "cancelled") {
+      await act(async () => { await qc.cancelQueries({ queryKey: key }); });
+      read.resolve(Response.json(savedHistory));
+    }
+    await shows("question.refresh");
+    expect(host.scroll).toHaveBeenCalledWith({ y: 0, animated: false });
+    expect(buttons().slice(1).every(button => button.disabled)).toBe(true);
+    await act(async () => confirmDismissal());
+    expect(post).toHaveBeenCalledTimes(1);
+    // An unrelated cache patch cannot release the write guard.
+    await act(async () => { qc.setQueryData(key, [{ ...row, revision: 2 }]); });
+    await shows("question.unconfirmed");
+    if (interruption === "paused") await act(async () => onlineManager.setOnline(true));
+    else await press(0);
+    await shows("question.submit");
+    expect(buttons()[4].disabled).toBe(false);
+    expect(buttons()[1].getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelectorAll("input")[1].value).toBe("Keep this");
+    expect(post).toHaveBeenCalledTimes(1);
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+it("retires a draft on a newer comment event, ignoring obsolete closures", async () => {
+  await press(0);
+  await returnToThread();
+  const current = qc.getQueryData<TimelineEntry[]>(key)![0];
+  const scope = questionScope("ws", "issue", "q");
+  await act(async () => {
+    replaceCommentTimelineEntry(qc, "ws", "issue", { ...current, revision: 4 });
+    replaceCommentTimelineEntry(qc, "ws", "issue", { ...current, revision: 3, question_dismissed: true });
+  });
+  expect(useQuestionDrafts.getState().cards[scope].input?.answers).toHaveLength(1);
+  await act(async () => {
+    replaceCommentTimelineEntry(qc, "ws", "issue", { ...current, revision: 5, question_dismissed: true });
+    replaceCommentTimelineEntry(qc, "ws", "issue", { ...current, revision: 6 });
+  });
+  expect(useQuestionDrafts.getState().cards[scope]).toBeUndefined();
+});
+
+it("retires a draft on confirmed closure in the thread before the answer is deleted", async () => {
+  await press(0);
+  await enter(1, "Old note");
+  await returnToThread();
+  await shows("question.open");
+  history = savedHistory;
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.answered");
+  expect(document.body.textContent).toContain("Current");
+  history = [{ ...row, revision: 3 }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.open");
+  await render();
+  await shows("question.submit");
+  expect(post).not.toHaveBeenCalled();
+  expect.soft(buttons()[0].getAttribute("aria-checked")).toBe("false");
+  expect.soft(document.querySelectorAll("input")[1].value).toBe("");
+  expect.soft(buttons()[4].disabled).toBe(true);
+});
+
+it.each([
+  {},
+  { note: "  " },
+  { annotations: [{ quote: " ", note: "Explain" }] },
+  { annotations: [{ quote: "All", note: "\n" }] },
+])("rejects empty receipts and falls back to recorded Markdown for empty answers %j", async fields => {
+  const empty = { ...answer, question_answer: { question_comment_id: "q", answers: [], ...fields } };
+  post.mockResolvedValueOnce(Response.json({ ...receipt, answer: empty }, { status: 201 }));
+  const accepted = await api.answerQuestion("ws", "issue", "q", { answers }).then(() => true, () => false);
+  history = [closed, { ...savedHistory[1], ...empty, content: "Recorded answer from the server" }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.answered");
+  expect.soft(accepted).toBe(false);
+  expect.soft(document.body.textContent).toContain("Recorded answer from the server");
+  expect.soft(document.body.textContent).not.toContain("question.skipped");
+});
+
+it.each([
+  { note: "Keep the current filter" },
+  { annotations: [{ quote: "All orders", note: "Only paid orders" }] },
+])("accepts and displays a reply consisting only of %j", async extra => {
+  const reply = { ...answer, question_answer: { question_comment_id: "q", answers: [], ...extra } };
+  post.mockResolvedValueOnce(Response.json({ ...receipt, answer: reply }, { status: 201 }));
+  await expect(api.answerQuestion("ws", "issue", "q", { answers })).resolves.toMatchObject({ answer: reply });
+  history = [closed, { ...savedHistory[1], ...reply }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.answered");
+  expect(document.body.textContent).toContain(extra.note ?? extra.annotations![0].note);
+});
+
+it("keeps the introduction through a retry, a guest view and a closed question", async () => {
+  const text = "Read the **scope** before submitting.";
+  const description = { ...question, text };
+  history = [{ ...row, question: description }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows(text);
+  await press(1);
+  post.mockResolvedValueOnce(Response.json({ error: "agent unavailable" }, { status: 409 }));
+  await press(4);
+  await shows("question.conflict");
+  expect(document.querySelector("p")?.textContent).toBe(text);
+  expect(buttons()[4].disabled).toBe(false);
+  host.guest = true;
+  await render();
+  expect(buttons().every(button => button.disabled)).toBe(true);
+  expect(document.querySelector("p")?.textContent).toBe(text);
+  history = [{ ...closed, question: description }, savedHistory[1]];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.answered");
+  expect(document.querySelector("p")?.textContent).toBe(text);
+});
+
+it("shows the recovery instruction in the thread only for the matching answer", async () => {
+  const write = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await press(4);
+  await shows("common:states.saving");
+  await returnToThread();
+  history = savedHistory;
+  write.resolve(Response.json(receipt, { status: 201 }));
+  await shows("question.saved_without_run");
+  history = [{ ...closed, revision: 4, question_answer_comment_id: "replacement" },
+    { ...savedHistory[1], id: "replacement", question_answer: { ...answer.question_answer, note: "New" } }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(document.body.textContent).not.toContain("question.saved_without_run");
+  });
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("isolates the form draft by workspace, issue, comment and login", async () => {
+  await press(0);
+  await enter(1, "Original note");
+  const original = questionScope("ws", "issue", "q");
+  const cards = useQuestionDrafts.getState().cards;
+  expect(cards[original].input?.note).toBe("Original note");
+  expect(cards[questionScope("other", "issue", "q")]).toBeUndefined();
+  expect(cards[questionScope("ws", "other", "q")]).toBeUndefined();
+  expect(cards[questionScope("ws", "issue", "other")]).toBeUndefined();
+  await act(async () => root.render(null));
+  invalidateSessionEpoch();
+  expect(cards[questionScope("ws", "issue", "q")]).toBeUndefined();
+  await render();
+  await shows("question.submit");
+  expect(document.querySelectorAll("input")[1].value).toBe("");
+  expect(buttons()[4].disabled).toBe(true);
 });

@@ -43,7 +43,8 @@ export function QuestionCard({ issueId, question, entry, answer }: {
         );
       })}
       <Text className="text-sm font-medium text-muted-foreground">
-        {checking ? t("common:states.saving") : t(`question.${status}`)} ›
+        {checking === "verifying" ? t("question.unconfirmed")
+          : checking ? t("common:states.saving") : t(`question.${status}`)} ›
       </Text>
       {savedWithoutRun && savedWithoutRun === entry.question_answer_comment_id && (
         <Text accessibilityRole="alert" className="text-sm">{t("question.saved_without_run")}</Text>

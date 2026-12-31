@@ -54,6 +54,8 @@ export type QuestionSubmission = { answers: AgentQuestionAnswerItem[]; note?: st
 // Validate the links, too. An unknown option must not be shown as a skipped
 // question. A note-only answer legitimately has an empty answers array.
 export function answerMatchesQuestion(question: AgentQuestion, answer: AgentQuestionAnswer) {
+  if (answer.annotations?.some(({ quote, note }) => !quote.trim() || !note.trim())) return false;
+  if (!answer.answers.length && !answer.note?.trim() && !answer.annotations?.length) return false;
   const seen = new Set<string>();
   return answer.answers.every(({ question_id, option_ids, other }) => {
     const item = question.questions.find(q => q.id === question_id);

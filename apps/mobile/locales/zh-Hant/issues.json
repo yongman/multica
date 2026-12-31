@@ -19,6 +19,8 @@
     "already_handled": "此問題已由他人處理，你的變更未生效。",
     "conflict": "問題或 AI 代理暫時無法使用，請稍後再試。",
     "failed": "無法確認送出結果，請檢查網路後再試。",
+    "unconfirmed": "等待確認送出結果",
+    "refresh": "重新整理問題狀態",
     "saved_without_run": "回答已儲存。請在此討論中回覆以啟動 AI 代理。"
   },
   "tabs": {
