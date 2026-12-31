@@ -5,6 +5,8 @@ import { vi } from "vitest";
 process.env.EXPO_PUBLIC_API_URL = "https://api.example.test";
 export const host = {
   issueId: "00000000-0000-4000-8000-000000000011",
+  params: undefined as Record<string, string> | undefined,
+  replace: vi.fn(),
   pickAgent: vi.fn<(agent: { id: string }) => void>(),
   typeText: vi.fn<(text: string) => void>(),
 };
@@ -14,7 +16,17 @@ function Button({ accessibilityLabel, onPress, disabled, children }: ButtonProps
   return createElement("button", { onClick: onPress, disabled, id: accessibilityLabel }, children);
 }
 function Container({ children }: { children: ReactNode }) { return children; }
+export function SessionList({ data, renderItem, ListEmptyComponent }: {
+  data: { id: string }[];
+  renderItem: (row: { item: { id: string } }) => ReactNode;
+  ListEmptyComponent: ReactNode;
+}) {
+  return data.length ? data.map(item =>
+    createElement("div", { key: item.id }, renderItem({ item })),
+  ) : ListEmptyComponent;
+}
 vi.mock("react-native", () => ({
+  FlatList: SessionList,
   View: Container, ActivityIndicator: Container, Pressable: Button, Platform: { OS: "android" },
   TextInput: ({ onChangeText }: { onChangeText: (text: string) => void }) => {
     host.typeText.mockImplementation(onChangeText);
@@ -32,8 +44,8 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("expo-router/react-navigation", () => ({ useHeaderHeight: () => 0 }));
 vi.mock("expo-router/tabs", () => ({ useBottomTabBarHeight: () => 72 }));
 vi.mock("expo-router", () => ({
-  useNavigation: () => ({}), router: {}, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
-  useLocalSearchParams: () => ({ workspace: "test", id: host.issueId }),
+  useNavigation: () => ({}), router: { replace: host.replace }, Stack: { Screen: () => null }, useFocusEffect: vi.fn(), useIsFocused: () => true,
+  useLocalSearchParams: () => host.params ?? { workspace: "test", id: host.issueId },
 }));
 vi.mock("@/components/ui/button", () => ({ Button }));
 vi.mock("expo-haptics", () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: {} }));

@@ -56,8 +56,8 @@ it.each([["todo", true], ["done", true], ["todo", false]] as const)(
     expect(state.navigate).not.toHaveBeenCalled();
     await choose(options.indexOf("menu.chat"));
     expect(state.navigate).toHaveBeenCalledWith({
-      pathname: "/[workspace]/issue/[id]/chat",
-      params: { workspace: "team", id: "current" },
+      pathname: "/[workspace]/chat-sessions",
+      params: { workspace: "team", issueId: "current" },
     });
     expect(state.update).not.toHaveBeenCalled();
     expect(options.includes("common:actions.done")).toBe(status === "todo" && allow);

@@ -103,6 +103,10 @@
     "show": "Show details"
   },
   "sessions": {
+    "choose": "Choose a chat",
+    "search": "Search by title or agent",
+    "no_matches": "No matching chats.",
+    "load_error": "Couldn’t load chats.",
     "title": "Chats",
     "empty": "No chats yet.",
     "archived": "archived",

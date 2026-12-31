@@ -111,7 +111,6 @@ import {
   EMPTY_ATTACHMENT_LIST,
   EMPTY_CHAT_MESSAGE_LIST,
   EMPTY_CHAT_PENDING_TASK,
-  EMPTY_CHAT_SESSION_LIST,
   EMPTY_COMMENT,
   EMPTY_INBOX_LIST,
   EMPTY_INBOX_UNREAD_SUMMARY,
@@ -1265,17 +1264,16 @@ class ApiClient {
   }
 
   async listChatSessions(
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; workspaceId?: string },
   ): Promise<ChatSession[]> {
-    const raw = await this.fetch<unknown>("/api/chat/sessions", {
-      signal: opts?.signal,
-    });
-    return parseWithFallback(
-      raw,
-      ChatSessionListSchema,
-      EMPTY_CHAT_SESSION_LIST,
-      { endpoint: "GET /api/chat/sessions" },
+    const sessions = await this.fetchValidatedWith<ChatSession[] | null>(
+      "/api/chat/sessions", ChatSessionListSchema, null, {
+        signal: opts?.signal,
+        headers: opts?.workspaceId ? { "X-Workspace-ID": opts.workspaceId } : undefined,
+      },
     );
+    if (!sessions) throw new ApiError("Invalid chat session list", 0);
+    return sessions;
   }
 
   async createChatSession(
