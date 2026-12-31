@@ -21,7 +21,7 @@ import { useHeaderHeight } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "@/components/ui/keyboard-avoiding-view";
 import { useChatLayout } from "@/lib/use-chat-layout";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import type { Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -40,7 +40,7 @@ import {
 import { api, ApiError } from "@/data/api";
 import { currentSessionEpoch, sessionEpochChanged } from "@/data/session-epoch";
 import { refreshInboxList, refreshInboxUnreadSummary } from "@/data/realtime/inbox-ws-updaters";
-import { useDeleteIssue } from "@/data/mutations/issues";
+import { issueUpdateKey, useDeleteIssue, useUpdateIssue } from "@/data/mutations/issues";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
 import { useAuthStore } from "@/data/auth-store";
@@ -52,6 +52,8 @@ import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useT } from "@/lib/i18n";
 import { useActionSheet } from "@/lib/use-action-sheet";
 import { useIsGuest } from "@/lib/use-is-guest";
+import { isOpenIssueCategory, issueStatusCategory } from "@/lib/issue-status";
+import { useIssueStatuses } from "@/lib/use-issue-statuses";
 
 export default function IssueDetail() {
   const { showActionSheetWithOptions } = useActionSheet();
@@ -212,6 +214,8 @@ export default function IssueDetail() {
   useLayoutEffect(() => { moreAction.current = onPressMore; }, [onPressMore]);
   const identifier = issue?.identifier;
   const hasIssue = !!issue;
+  const status = issue?.id === id && issue.workspace_id === wsId ? issue.status : undefined;
+  const category = issue?.status_category;
   const screenOptions = useMemo(() => ({
     title: identifier ?? t("navigation:routes.issue"),
     headerBackTitle: t("common:actions.back"),
@@ -236,6 +240,15 @@ export default function IssueDetail() {
                   accessibilityLabel={t("detail.jump_bottom")}
                   onPress={() => timelineRef.current?.jumpToBottom()}
                 />
+                {!guest && wsId && status && (
+                  <AndroidIssueDoneButton
+                    key={`${wsId}:${id}`}
+                    wsId={wsId}
+                    issueId={id}
+                    status={status}
+                    category={category}
+                  />
+                )}
               </View>
             )}
             <IconButton
@@ -246,7 +259,7 @@ export default function IssueDetail() {
           </View>
         )
       : undefined,
-  }), [identifier, hasIssue, id, guest, t]);
+  }), [identifier, hasIssue, id, guest, wsId, status, category, t]);
 
   const content = issue && (
     <View ref={contentRef} className="flex-1" onLayout={android ? measureContent : undefined}>
@@ -298,6 +311,54 @@ export default function IssueDetail() {
         </View>
       ) : content}
     </View>
+  );
+}
+
+function AndroidIssueDoneButton({ wsId, issueId, status, category }: {
+  wsId: string;
+  issueId: string;
+  status: Issue["status"];
+  category: Issue["status_category"];
+}) {
+  const { t } = useT("issues");
+  const catalog = useIssueStatuses();
+  const update = useUpdateIssue(issueId, { requireOpen: true });
+  const qc = useQueryClient();
+  const mutationKey = issueUpdateKey(wsId, issueId);
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const current = issueStatusCategory({ status, status_category: category ?? catalog.entryOf(status)?.category });
+  const disabled = busy || !isOpenIssueCategory(current);
+  const focus = useRef<symbol | null>(null);
+  useFocusEffect(useCallback(() => {
+    focus.current = Symbol();
+    return () => { focus.current = null; };
+  }, []));
+
+  async function complete() {
+    const opening = focus.current;
+    const epoch = currentSessionEpoch();
+    const isCurrent = () => opening && opening === focus.current && !sessionEpochChanged(epoch) &&
+      useWorkspaceStore.getState().currentWorkspaceId === wsId;
+    // A second tap can arrive before React renders the pending state.
+    if (disabled || !isCurrent() || qc.isMutating({ mutationKey })) return;
+    try {
+      // Every project workflow includes the built-in done key.
+      await update.mutateAsync({ status: "done" });
+    } catch (error) {
+      if (!isCurrent()) return;
+      Alert.alert(t("form.save_failed"), error instanceof Error ? error.message : t("common:states.error"));
+    }
+  }
+
+  return (
+    <IconButton
+      name={busy ? "hourglass-outline" : "checkmark"}
+      className="size-11"
+      accessibilityLabel={t("common:actions.done")}
+      accessibilityState={{ busy, disabled }}
+      disabled={disabled}
+      onPress={complete}
+    />
   );
 }
 
