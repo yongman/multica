@@ -153,7 +153,7 @@ import type { ZodType } from "zod";
 import { getCurrentSlug } from "./workspace-store";
 import { parseWithFallback } from "@/lib/parse-response";
 import { createRequestId } from "@/lib/request-id";
-import type { QuestionSubmission } from "./question";
+import { answerMatchesQuestion, type QuestionSubmission } from "./question";
 import { buildCommentUpdateBody } from "./revision";
 
 import { getServerConfig, initializeServerConfig, useServerConfigStore } from "./server-config-store";
@@ -856,7 +856,8 @@ class ApiClient {
         result.question.issue_id !== issueId || result.answer.issue_id !== issueId ||
         !result.question.question_answered_at || result.question.question_dismissed ||
         result.question.question_answer_comment_id !== result.answer.id || result.answer.parent_id !== commentId ||
-        result.answer.question_answer?.question_comment_id !== commentId) {
+        result.answer.question_answer?.question_comment_id !== commentId ||
+        !answerMatchesQuestion(result.question.question, result.answer.question_answer)) {
       throw new ApiError("Invalid question answer receipt", 0);
     }
     return result;

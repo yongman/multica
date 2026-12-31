@@ -10,39 +10,58 @@ import { Text } from "@/components/ui/text";
 import { ApiError } from "@/data/api";
 import { useQuestionRequest } from "@/data/mutations/question";
 import { issueTimelineOptions } from "@/data/queries/issues";
-import { questionStatus } from "@/data/question";
+import { answerMatchesQuestion, questionStatus } from "@/data/question";
 import { useIssueRealtime } from "@/data/realtime/use-issue-realtime";
+import { questionScope, setQuestionDraft, useQuestionDrafts } from "@/data/stores/question-drafts-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useChatLayout } from "@/lib/use-chat-layout";
-import { useIsGuest } from "@/lib/use-is-guest";
+import { Markdown } from "@/lib/markdown";
+import { useCurrentMemberRole } from "@/lib/use-is-guest";
 import { useT } from "@/lib/i18n";
 
 export default function QuestionRoute() {
   const { id, commentId } = useLocalSearchParams<{ id: string; commentId: string }>();
   const wsId = useWorkspaceStore(s => s.currentWorkspaceId);
   if (!wsId) return <ActivityIndicator />;
-  return <QuestionSheet key={`${wsId}:${id}:${commentId}`} wsId={wsId} issueId={id} commentId={commentId} />;
+  return <QuestionSheet key={questionScope(wsId, id, commentId)} wsId={wsId} issueId={id} commentId={commentId} />;
 }
 
 function QuestionSheet({ wsId, issueId, commentId }: { wsId: string; issueId: string; commentId: string }) {
   const { t } = useT("issues");
-  const guest = useIsGuest();
+  const role = useCurrentMemberRole({ requireResolved: true });
+  const canAnswer = role === "member" || role === "admin" || role === "owner";
   const timeline = useQuery(issueTimelineOptions(wsId, issueId));
   useIssueRealtime(issueId);
   const request = useQuestionRequest(wsId, issueId, commentId);
   const entry = timeline.data?.find(row => row.type === "comment" && row.id === commentId && !row.deleted_at);
-  const answer = timeline.data?.find(row => row.id === entry?.question_answer_comment_id &&
-    !row.deleted_at && row.question_answer?.question_comment_id === commentId)?.question_answer;
+  const draft = useQuestionDrafts(state => state.cards[request.scope]);
+  const reply = timeline.data?.find(row => row.type === "comment" && !row.deleted_at &&
+    row.id === entry?.question_answer_comment_id && row.parent_id === commentId);
+  const answer = reply?.question_answer;
+  const mapped = answer && entry?.question && answer.question_comment_id === commentId &&
+    answerMatchesQuestion(entry.question, answer) ? answer : undefined;
   const status = questionStatus(entry ?? {});
+  const settled = timeline.isSuccess && timeline.fetchStatus === "idle" && !request.pending && !draft?.checking;
+  const checking = !!draft?.checking || (status !== "open" && !!draft?.input && !settled);
+  const { scope, lostRace, clearError } = request;
+  useEffect(() => {
+    if (!settled) return;
+    if (lostRace && status === "open") clearError();
+    if (draft?.input && status !== "open") setQuestionDraft(scope);
+    if (draft?.savedWithoutRun && draft.savedWithoutRun !== entry?.question_answer_comment_id) setQuestionDraft(scope);
+  }, [scope, draft, settled, lostRace, clearError, status, entry?.question_answer_comment_id]);
   const code = request.error instanceof ApiError ? request.error.status : undefined;
   const error = code === 403 ? t("question.forbidden") : code === 404 ? t("question.unavailable")
     : code === 409 ? t("question.conflict") : request.error ? t("question.failed") : undefined;
+  const title = checking
+    ? error ?? t(timeline.isError ? "question.failed" : "common:states.saving")
+    : t(`question.${status}`);
   const headerHeight = useHeaderHeight();
   const { keyboardStyle, measureHeader, measureContent, contentRef } = useChatLayout(commentId, headerHeight);
   const scroll = useRef<ScrollView>(null);
   useEffect(() => {
-    if (status !== "open" && !request.pending) scroll.current?.scrollTo({ y: 0, animated: false });
-  }, [status, request.pending]);
+    if (status !== "open" && !checking) scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [status, checking]);
   const body = useRef<View>(null);
   const focused = useRef<Pick<TextInput, "measureLayout"> | null>(null);
   // A keyboard frame can resize the viewport after focus. Keep the input near
@@ -66,20 +85,25 @@ function QuestionSheet({ wsId, issueId, commentId }: { wsId: string; issueId: st
             {timeline.isPending ? <ActivityIndicator /> : entry?.question && entry.actor_type === "agent" ? (
               <>
                 <Text accessibilityLiveRegion="polite" className="text-lg font-semibold">
-                  {request.pending ? t("common:states.saving") : t(`question.${status}`)}
+                  {title}
                 </Text>
-                {request.savedWithoutRun && request.savedWithoutRun === entry.question_answer_comment_id && (
+                {lostRace && status !== "open" && (
+                  <Text accessibilityRole="alert">{t("question.already_handled")}</Text>
+                )}
+                {draft?.savedWithoutRun && draft.savedWithoutRun === entry.question_answer_comment_id && (
                   <Text accessibilityRole="alert">{t("question.saved_without_run")}</Text>
                 )}
                 <QuestionForm
-                  key={request.pending ? "open" : status}
+                  scope={scope}
                   question={entry.question}
-                  answer={answer}
-                  pending={request.pending}
-                  error={error}
-                  submit={status === "open" && !guest && !timeline.isError ? request.submit : undefined}
+                  attachments={entry.attachments}
+                  answer={checking ? undefined : mapped}
+                  pending={request.pending || checking}
+                  error={checking ? undefined : error}
+                  submit={status === "open" && canAnswer && !timeline.isError ? request.submit : undefined}
                   focus={field => { focused.current = field; revealField(); }}
                 />
+                {!checking && !mapped && reply?.content && <Markdown content={reply.content} attachments={reply.attachments} />}
               </>
             ) : <Text>{t("question.unavailable")}</Text>}
           </View>

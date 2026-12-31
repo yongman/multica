@@ -14,11 +14,12 @@
     "submit": "送出回答",
     "dismiss": "關閉並略過",
     "dismiss_hint": "所有人都將無法回答，AI 代理也不會繼續執行。",
-    "forbidden": "需要執行此AI 代理的權限。",
+    "forbidden": "需要執行此 AI 代理的權限。",
     "unavailable": "此問題暫時無法使用。",
-    "conflict": "問題或AI 代理暫時無法使用，請稍後再試。",
+    "already_handled": "此問題已由他人處理，你的變更未生效。",
+    "conflict": "問題或 AI 代理暫時無法使用，請稍後再試。",
     "failed": "無法確認送出結果，請檢查網路後再試。",
-    "saved_without_run": "回答已儲存。請在此討論中回覆以啟動AI 代理。"
+    "saved_without_run": "回答已儲存。請在此討論中回覆以啟動 AI 代理。"
   },
   "tabs": {
     "all": "全部",

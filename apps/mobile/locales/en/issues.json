@@ -16,6 +16,7 @@
     "dismiss_hint": "This closes the question for everyone. The agent will stop here.",
     "forbidden": "You need permission to run this agent.",
     "unavailable": "This question is unavailable.",
+    "already_handled": "Someone already handled this question. Your submission was declined.",
     "conflict": "The question or agent is unavailable. Try again later.",
     "failed": "Couldn’t confirm the update. Check your connection and try again.",
     "saved_without_run": "Answer saved. Reply in the thread to start the agent."

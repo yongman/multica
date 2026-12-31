@@ -1,15 +1,18 @@
-import { useState } from "react";
 import { Alert, Pressable, View, type TextInput } from "react-native";
-import type { AgentQuestion, AgentQuestionAnswer, AgentQuestionAnswerItem, AgentQuestionItem } from "@multica/core/types";
+import type { AgentQuestion, AgentQuestionAnswer, AgentQuestionItem, Attachment } from "@multica/core/types";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { TextField } from "@/components/ui/text-field";
+import { setQuestionDraft, useQuestionDrafts } from "@/data/stores/question-drafts-store";
 import type { QuestionSubmission } from "@/data/question";
+import { Markdown } from "@/lib/markdown";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 interface Props {
+  scope: string;
   question: AgentQuestion;
+  attachments?: Attachment[];
   answer?: AgentQuestionAnswer | null;
   pending: boolean;
   error?: string;
@@ -17,10 +20,12 @@ interface Props {
   focus: (field: Pick<TextInput, "measureLayout"> | null) => void;
 }
 
-export function QuestionForm({ question, answer, pending, error, submit, focus }: Props) {
+export function QuestionForm({ scope, question, attachments, answer, pending, error, submit, focus }: Props) {
   const { t } = useT("issues");
-  const [draft, setDraft] = useState<AgentQuestionAnswerItem[]>([]);
-  const [note, setNote] = useState("");
+  const inputDraft = useQuestionDrafts(state => state.cards[scope]?.input);
+  const draft = inputDraft?.answers ?? [];
+  const note = inputDraft?.note ?? "";
+  const setNote = (text: string) => setQuestionDraft(scope, { input: { answers: draft, note: text } });
   const answers = draft.filter(a => a.option_ids.length || a.other?.trim()).map(a => ({
     question_id: a.question_id, option_ids: a.option_ids,
     ...(a.other?.trim() ? { other: a.other.trim() } : {}),
@@ -28,10 +33,11 @@ export function QuestionForm({ question, answer, pending, error, submit, focus }
   const canSubmit = answers.length > 0 || !!note.trim();
   const tooLong = [note, ...answers.map(a => a.other ?? "")].some(text => Array.from(text.trim()).length > 2000);
   const update = (item: AgentQuestionItem, optionIds: string[], other?: string) => {
-    setDraft(previous => [
-      ...previous.filter(a => a.question_id !== item.id),
+    const next = [
+      ...draft.filter(a => a.question_id !== item.id),
       { question_id: item.id, option_ids: optionIds, other },
-    ]);
+    ];
+    setQuestionDraft(scope, { input: { answers: next, note } });
   };
   const input = (label: string, value: string, change: (text: string) => void) => (
     <TextField
@@ -48,6 +54,7 @@ export function QuestionForm({ question, answer, pending, error, submit, focus }
   );
   return (
     <View className="gap-5">
+      {question.text && <Markdown content={question.text} attachments={attachments} />}
       {question.questions.map(item => {
         const multiple = item.type === "multiple";
         const value = (submit ? draft : answer?.answers)?.find(a => a.question_id === item.id);

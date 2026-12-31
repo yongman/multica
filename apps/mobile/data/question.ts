@@ -1,4 +1,4 @@
-import type { AgentQuestionFields, AgentQuestionAnswerItem } from "@multica/core/types";
+import type { AgentQuestion, AgentQuestionAnswer, AgentQuestionFields, AgentQuestionAnswerItem } from "@multica/core/types";
 import { z } from "zod";
 
 const id = z.string().min(1);
@@ -50,3 +50,19 @@ export function questionStatus(entry: AgentQuestionFields) {
 }
 
 export type QuestionSubmission = { answers: AgentQuestionAnswerItem[]; note?: string };
+
+// Validate the links, too. An unknown option must not be shown as a skipped
+// question. A note-only answer legitimately has an empty answers array.
+export function answerMatchesQuestion(question: AgentQuestion, answer: AgentQuestionAnswer) {
+  const seen = new Set<string>();
+  return answer.answers.every(({ question_id, option_ids, other }) => {
+    const item = question.questions.find(q => q.id === question_id);
+    if (!item || seen.has(question_id)) return false;
+    seen.add(question_id);
+    const written = !!other?.trim();
+    const count = option_ids.length + Number(written);
+    if (!count || (item.type === "single" && count !== 1) || (written && !item.allow_other)) return false;
+    return new Set(option_ids).size === option_ids.length &&
+      option_ids.every(id => item.options.some(option => option.id === id));
+  });
+}

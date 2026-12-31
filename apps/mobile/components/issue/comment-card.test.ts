@@ -93,6 +93,7 @@ vi.mock("@/data/mutations/issues", () => ({
   useCreateComment: () => ({}),
   useToggleCommentReaction: () => ({}),
 }));
+vi.mock("@/data/stores/question-drafts-store", () => ({ questionScope: () => "scope", useQuestionDrafts: () => undefined }));
 vi.mock("@/data/auth-store", () => ({ useAuthStore: (select: (value: unknown) => unknown) => select({ user: { id: "user" } }) }));
 vi.mock("@/data/workspace-store", () => ({
   useWorkspaceStore: Object.assign(

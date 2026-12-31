@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { TimelineEntry } from "@multica/core/types";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import QuestionRoute from "@/app/(app)/[workspace]/issue/[id]/comment/[commentId]/question";
+import { useQuestionDrafts } from "./stores/question-drafts-store";
 import { issueKeys } from "./queries/issue-keys";
 import { invalidateSessionEpoch } from "./session-epoch";
 import { api } from "./api";
@@ -15,10 +16,12 @@ vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1" } } }))
 vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
 vi.mock("expo-router", () => ({ useLocalSearchParams: () => ({ id: "issue", commentId: host.id }) }));
 vi.mock("expo-router/react-navigation", () => ({ useHeaderHeight: () => 56 }));
+vi.mock("@/data/auth-store", () => ({ useAuthStore: () => "guest-user" }));
 vi.mock("@/data/workspace-store", () => ({ getCurrentSlug: () => "workspace", useWorkspaceStore: () => "ws" }));
-vi.mock("@/lib/use-is-guest", () => ({ useIsGuest: () => host.guest }));
+vi.mock("@/lib/use-is-guest", () => ({ useCurrentMemberRole: () => host.guest ? "guest" : "member" }));
 vi.mock("@/lib/use-chat-layout", () => ({ useChatLayout: () => ({}) }));
 vi.mock("@/lib/use-ws-subscriptions", () => ({ useWSSubscriptions: vi.fn() }));
+vi.mock("@/lib/markdown", () => ({ Markdown: ({ content }: { content: string }) => createElement("p", null, content) }));
 vi.mock("@/lib/i18n", () => ({ useT: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/ui/keyboard-avoiding-view", () => ({ KeyboardAvoidingView: "main" }));
 vi.mock("@/components/ui/text", () => ({ Text: ({ children }: { children: ReactNode }) => createElement("span", null, children) }));
@@ -80,6 +83,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fetchMock);
   vi.clearAllMocks();
+  useQuestionDrafts.setState({ cards: {} });
   host.id = "q";
   host.guest = false;
   history = [row, { ...row, id: "another" }];
@@ -180,4 +184,210 @@ it("reveals the focused field again when the keyboard shrinks the sheet", async 
   await act(async () => input.blur());
   host.layout();
   expect(host.scroll).toHaveBeenCalledTimes(2);
+});
+
+const savedHistory = [
+  { ...closed, revision: 2 },
+  { ...answer, type: "comment", actor_type: "member", actor_id: "u", created_at: "later", revision: 1 },
+];
+
+it("retains the draft after interim closure, 503 withdrawal and delayed reconciliation", async () => {
+  const write = Promise.withResolvers<Response>();
+  const afterWithdrawal = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await press(2);
+  await press(3);
+  await enter(0, "CSV");
+  await enter(1, "Email me");
+  await press(4);
+  await shows("common:states.saving");
+  history = savedHistory;
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  expect(qc.getQueryData<TimelineEntry[]>(key)?.find(entry => entry.id === "q")?.question_answer_comment_id).toBe("r");
+  fetchMock.mockReturnValueOnce(afterWithdrawal.promise);
+  write.resolve(Response.json({ error: "withdrawn" }, { status: 503 }));
+  await vi.waitFor(() => expect(qc.isFetching({ queryKey: key })).toBe(1));
+  // Allow any queued React updates to render while the next GET is held.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  const duringRefresh = document.body.textContent;
+  history = [{ ...row, revision: 3 }];
+  afterWithdrawal.resolve(Response.json(history));
+  await shows("question.submit");
+  expect.soft(duringRefresh).not.toContain("question.answered");
+  expect.soft(duringRefresh).toContain("question.failed");
+  expect.soft(buttons()[1].getAttribute("aria-checked")).toBe("true");
+  expect.soft(buttons()[2].getAttribute("aria-checked")).toBe("true");
+  expect.soft(buttons()[3].getAttribute("aria-checked")).toBe("true");
+  expect.soft(Array.from(document.querySelectorAll("input"), input => input.value)).toEqual(["CSV", "Email me"]);
+  expect.soft(buttons()[4].disabled).toBe(false);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("reports saved without run if the sheet closes before the 201 arrives", async () => {
+  const write = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await press(2);
+  await press(3);
+  await enter(0, "CSV");
+  await enter(1, "Email me");
+  await press(4);
+  await shows("common:states.saving");
+  await act(async () => root.render(null));
+  history = savedHistory;
+  write.resolve(Response.json(receipt, { status: 201 }));
+  await vi.waitFor(() => expect(qc.isMutating()).toBe(0));
+  expect(qc.getQueryData<TimelineEntry[]>(key)?.find(entry => entry.id === "q")?.question_answer_comment_id).toBe("r");
+  await render();
+  await shows("question.answered");
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("question.saved_without_run");
+  expect(buttons().every(button => button.disabled)).toBe(true);
+  await act(async () => root.render(null));
+  invalidateSessionEpoch();
+  await render();
+  await shows("question.answered");
+  expect(document.body.textContent).not.toContain("question.saved_without_run");
+});
+
+it("distinguishes a lost race from a successful submission in the closed form", async () => {
+  await press(0);
+  history = savedHistory;
+  post.mockResolvedValueOnce(Response.json({ question: closed }, { status: 409 }));
+  await press(4);
+  await shows("question.answered");
+  expect(buttons()[1].getAttribute("aria-checked")).toBe("true");
+  expect(buttons().every(button => button.disabled)).toBe(true);
+  expect(document.body.textContent).toContain("question.already_handled");
+  await act(async () => root.render(null));
+  await render();
+  await shows("question.answered");
+  expect(document.body.textContent).not.toContain("question.already_handled");
+});
+
+it("removes old conflict feedback after a subsequent confirmed reopen", async () => {
+  await press(0);
+  history = savedHistory;
+  post.mockResolvedValueOnce(Response.json({ question: closed }, { status: 409 }));
+  await press(4);
+  await shows("question.answered");
+  history = [{ ...row, revision: 3 }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.submit");
+  expect(document.body.textContent).not.toContain("question.conflict");
+  expect(document.body.textContent).not.toContain("question.already_handled");
+});
+
+it.each([[403, "forbidden"], [404, "unavailable"], [409, "conflict"], [503, "failed"]] as const)(
+  "simple HTTP %s on an open card keeps a retryable draft and shows the status", async (status, label) => {
+    await press(1);
+    await enter(0, "CSV");
+    await enter(1, "Email me");
+    post.mockResolvedValueOnce(new Response("request refused", { status }));
+    await press(4);
+    await shows(`question.${label}`);
+    expect(buttons()[1].getAttribute("aria-checked")).toBe("true");
+    expect(Array.from(document.querySelectorAll("input"), input => input.value)).toEqual(["CSV", "Email me"]);
+    expect(document.body.textContent).not.toContain("question.answered");
+    if (status === 503) expect(buttons()[4].disabled).toBe(false);
+    expect(post).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("a note alone is sufficient and explicitly closes all skipped items", async () => {
+  await enter(1, "  My note  ");
+  await shows("question.partial");
+  post.mockResolvedValueOnce(Response.json({ error: "unavailable" }, { status: 409 }));
+  await press(4);
+  await shows("question.conflict");
+  const write = fetchMock.mock.calls.find(([, init]) => init.method === "POST");
+  expect(JSON.parse(String(write?.[1].body))).toEqual({ answers: [], note: "My note" });
+});
+
+it("confirmation exposes a cancel action and a missing dismissal route keeps the draft", async () => {
+  await press(0);
+  await press(5);
+  expect(post).not.toHaveBeenCalled();
+  expect(host.alert.mock.lastCall![2][0].style).toBe("cancel");
+  expect(host.alert.mock.lastCall![2][1].style).toBe("destructive");
+  post.mockResolvedValueOnce(new Response("404 page not found", { status: 404 }));
+  await act(async () => host.alert.mock.lastCall![2][1].onPress());
+  await shows("question.unavailable");
+  expect(buttons()[0].getAttribute("aria-checked")).toBe("true");
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { question_id: "scope", option_ids: ["unrecognized"] },
+  { question_id: "unknown", option_ids: ["a"] },
+  { question_id: "scope", option_ids: ["a", "b"] },
+])("rejects an invalid receipt and keeps the historical Markdown for $question_id", async unknown => {
+  const invalid = { ...answer, question_answer: { question_comment_id: row.id, answers: [unknown] } };
+  post.mockResolvedValueOnce(Response.json({ question: closed, answer: invalid, agent_started: true }, { status: 201 }));
+  await expect(api.answerQuestion("ws", "issue", "q", { answers })).rejects.toMatchObject({ status: 0 });
+  history = [closed, { ...savedHistory[1], ...invalid, content: "Historical export choice" }];
+  await act(async () => { await qc.refetchQueries({ queryKey: key }); });
+  await shows("question.answered");
+  expect(document.querySelector("p")?.textContent).toBe("Historical export choice");
+  expect(document.body.textContent).not.toContain("question.skipped");
+  expect(buttons().every(button => button.disabled)).toBe(true);
+});
+
+it.each(["guest", "unknown", "failed"])("requires resolved membership before allowing writes (%s)", async outcome => {
+  await act(async () => root.render(null));
+  const roleModule = await import("@/lib/use-is-guest");
+  const realRole = await vi.importActual<typeof roleModule>("@/lib/use-is-guest");
+  const role = vi.spyOn(roleModule, "useCurrentMemberRole").mockImplementation(realRole.useCurrentMemberRole);
+  const members = Promise.withResolvers<Awaited<ReturnType<typeof api.listMembers>>>();
+  const list = vi.spyOn(api, "listMembers").mockReturnValueOnce(members.promise);
+  try {
+    await render();
+    await shows("Which orders?");
+    expect(list).toHaveBeenCalledTimes(1);
+    const whileLoading = buttons().filter(button => !button.disabled).length;
+    const { MemberListSchema } = await import("./schemas");
+    if (outcome === "failed") members.reject(new Error("offline"));
+    else members.resolve(MemberListSchema.parse([{ id: "m", user_id: "guest-user", role: outcome }]));
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(qc.isFetching({ queryKey: ["members", "ws"] })).toBe(0);
+      expect(buttons().every(button => button.disabled)).toBe(true);
+    });
+    expect(post).not.toHaveBeenCalled();
+    expect(whileLoading).toBe(0);
+  } finally {
+    await act(async () => root.render(null));
+    list.mockRestore();
+    role.mockRestore();
+  }
+});
+
+it("restores the original draft across navigation while a rejected write is being reconciled", async () => {
+  const write = Promise.withResolvers<Response>();
+  post.mockReturnValueOnce(write.promise);
+  await press(1);
+  await enter(0, "CSV");
+  await enter(1, "For billing");
+  await press(4);
+  await shows("common:states.saving");
+  await act(async () => root.render(null));
+  write.resolve(Response.json({ error: "withdrawn" }, { status: 503 }));
+  await vi.waitFor(() => expect(qc.isMutating()).toBe(0));
+  await render();
+  await shows("question.submit");
+  expect(buttons()[1].getAttribute("aria-checked")).toBe("true");
+  expect(Array.from(document.querySelectorAll("input"), input => input.value)).toEqual(["CSV", "For billing"]);
+  await act(async () => root.render(null));
+  invalidateSessionEpoch();
+  await render();
+  await shows("question.submit");
+  expect(buttons()[4].disabled).toBe(true);
+});
+
+it("includes the agent's introduction when opened directly", async () => {
+  const text = "Include only orders with consent.";
+  await act(async () => { qc.setQueryData(key, [{ ...row, question: { ...question, text } }]); });
+  await shows(text);
+  expect(document.querySelector("p")?.textContent).toBe(text);
 });

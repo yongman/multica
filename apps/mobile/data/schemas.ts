@@ -680,12 +680,16 @@ export const MemberWithUserSchema: z.ZodType<MemberWithUser> = z.object({
   user_id: z.string().default(""),
   // `guest` (MUL-9420) must survive parsing: folded into `member`, a guest
   // would be offered every member control the server then refuses.
-  role: z.enum(["owner", "admin", "member", "guest"]).catch("member"),
+  role: z.enum(["owner", "admin", "member", "guest"]).nullable().catch(null),
   created_at: z.string().default(""),
   name: z.string().default(""),
   email: z.string().default(""),
   avatar_url: z.string().nullable().default(null),
-}).loose();
+}).loose().transform(member => {
+  // Preserve the display fallback while letting writes require a known role.
+  if (member.role === null) return { ...member, role: "member" as const, role_unresolved: true };
+  return { ...member, role: member.role };
+});
 
 export const MemberListSchema = z.array(MemberWithUserSchema).default([]);
 export const EMPTY_MEMBER_LIST: MemberWithUser[] = [];

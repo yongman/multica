@@ -118,7 +118,12 @@ export function ChatMessageList({
 
   const lastId = messages.at(-1)?.id;
   // Keep the selection mounted through optimistic sends so a rollback can retry it.
-  const followUpId = messages.findLast(message => !message.id.startsWith("optimistic-"))?.id;
+  // The server inserts this divider within a turn. Other project notices
+  // (including a change of lead) end the previous agent's suggestions.
+  const followUpId = messages.findLast(message =>
+    !message.id.startsWith("optimistic-") &&
+    !(message.message_kind === "project_notice" && message.content.trim() === "Earlier context organized"),
+  )?.id;
   const lastQueued = queuedMessages.at(-1)?.task_id;
   const rowsKey = `${messages[0]?.id}:${messages.length}:${lastId}:${queuedMessages.length}:${lastQueued}`;
   const { listRef, viewport, followAppend, trackConfirmation } = useListViewport<ChatMessage>(

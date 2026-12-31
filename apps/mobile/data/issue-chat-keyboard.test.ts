@@ -1552,3 +1552,25 @@ it("reviews a follow-up before sending, retries the same prompt and clears it on
   await draw("two");
   expect(document.body.textContent).not.toContain(action.prompt);
 });
+
+it("keeps suggestions across compaction but stops at a lead change or another turn", async () => {
+  const { ChatMessageList } = await import("@/components/chat/chat-message-list");
+  const send = vi.fn();
+  const message = { id: "a", content: "Ready", chat_session_id: "chat", role: "assistant" as const, task_id: null,
+    created_at: "2026-01-01", quick_actions: [{ label: "Export", prompt: "Export" }] };
+  const notice = { ...message, id: "compact", message_kind: "project_notice" as const,
+    content: "Earlier context organized", quick_actions: [] };
+  const props = { loading: false, hasSessions: true, agent: null, onPickPrompt: vi.fn(), onQuickAction: send };
+  await render(createElement(ChatMessageList, { ...props, messages: [message] }));
+  expect(document.body.textContent).toContain("Export");
+  await render(createElement(ChatMessageList, { ...props, messages: [message, notice] }));
+  expect(document.body.textContent).toContain(notice.content);
+  expect(document.body.textContent).toContain("Export");
+  const leadChange = { ...notice, id: "lead", content: "Lead agent changed" };
+  const next = { ...message, id: "next", role: "user" as const, content: "Continue", quick_actions: [] };
+  for (const boundary of [leadChange, next]) {
+    await render(createElement(ChatMessageList, { ...props, messages: [message, boundary, notice] }));
+    expect(document.body.textContent).not.toContain("Export");
+  }
+  expect(send).not.toHaveBeenCalled();
+});
